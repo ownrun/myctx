@@ -9,7 +9,6 @@ use myctx_connector_host::{ConnectedAccountsHandle, Connections};
 use myctx_database::Database;
 use myctx_database::changes::Changes;
 use myctx_database::db::DbPools;
-use myctx_database::records::Records;
 use myctx_database::self_check::check_connection;
 use myctx_identity::OAuthState;
 use myctx_mcp::ToolDeps;
@@ -23,6 +22,7 @@ use crate::options::{http_options, mcp_options};
 /// All wired runtime components needed to assemble the HTTP application router.
 pub struct ServerComponents {
     pub config: Arc<Config>,
+    pub database: Database,
     pub pools: DbPools,
     pub keys: Keys,
     pub oauth: Arc<OAuthState>,
@@ -34,6 +34,7 @@ pub struct ServerComponents {
 pub fn build_app(components: ServerComponents) -> Result<Router> {
     let ServerComponents {
         config,
+        database,
         pools,
         keys,
         oauth,
@@ -41,19 +42,16 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         connected_accounts,
     } = components;
 
-    let records = Records::new(pools.clone(), keys.clone());
     let changes = Changes::new(pools.clone(), keys.clone(), config.server.trash_days);
     let search = Search::new(
         Arc::new(search_options(&config)),
         pools.clone(),
         keys.clone(),
     );
-    let database = Database::new(pools.clone());
     let connections = Connections::new(pools.clone(), keys, crate::connectors::connectors());
     let mcp = myctx_mcp::streamable_http_service(ToolDeps {
         options: Arc::new(mcp_options(&config)?),
         database: database.clone(),
-        records: records.clone(),
         changes: changes.clone(),
         search: search.clone(),
         connections: connections.clone(),
@@ -64,7 +62,6 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let has_stores = !config.files.stores.is_empty();
     myctx_web_server::router(WebServer {
         options: Arc::new(http_options(&config)),
-        records,
         changes,
         search,
         database,
@@ -193,8 +190,10 @@ blob_dir = "{}"
             blob_dir.path().to_path_buf(),
         )?);
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
+        let database = Database::new(pools.clone(), Keys::default());
         let files = Arc::new(FilesState::new(
             Arc::new(file_options(&config)),
+            database.clone(),
             pools.clone(),
             Keys::default(),
             blobs,
@@ -202,6 +201,7 @@ blob_dir = "{}"
 
         let app = build_app(ServerComponents {
             config: config.clone(),
+            database,
             pools,
             keys: Keys::default(),
             oauth,
@@ -906,8 +906,10 @@ recipients = ["{pub_rec}"]
             std::time::Duration::from_secs(30),
         );
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
+        let database = Database::new(pools.clone(), Keys::default());
         let files = Arc::new(FilesState::with_registry(
             Arc::new(file_options(&config)),
+            database.clone(),
             pools.clone(),
             Keys::default(),
             registry.clone(),
@@ -915,6 +917,7 @@ recipients = ["{pub_rec}"]
 
         let app = build_app(ServerComponents {
             config,
+            database,
             pools,
             keys: Keys::default(),
             oauth,

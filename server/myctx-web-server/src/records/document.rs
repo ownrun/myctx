@@ -131,7 +131,7 @@ async fn get_api_content_document(
     let (offset, max_chars) = text_page(&query);
     let caller = session.caller().with_reason("Opened in web console");
     let params = detail_params(document_id, query.version, offset, max_chars);
-    let opened = documents_domain::open_document(&state.records, &caller, params).await;
+    let opened = documents_domain::open_document(&state.database, &caller, params).await;
     let mut opened = match opened {
         Ok(opened) => opened,
         // Uniform 404 across nonexistent IDs, hidden versions, and other users' private spaces.
@@ -139,7 +139,7 @@ async fn get_api_content_document(
             code: ErrorCode::NotFound,
             ..
         }) => {
-            if let Some(purge_at) = restorable_until(&state.records, &caller, document_id).await? {
+            if let Some(purge_at) = restorable_until(&state.database, &caller, document_id).await? {
                 let details = serde_json::json!(InTrashView { purge_at });
                 let message = "This is in the trash. You can restore it there.";
                 return Err(
@@ -340,7 +340,7 @@ async fn patch_api_content_document(
     let caller = session.caller().with_reason(validated.reason);
     let params = detail_params(document_id, None, 0, i32::MAX);
     let raw = documents_domain::patch_document(
-        &state.records,
+        &state.database,
         &caller,
         document_id,
         validated.expected_revision,

@@ -9,6 +9,7 @@ use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
+use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_sealing::Keys;
 use myctx_transfers::security::resolve_and_enforce_upload_policy;
@@ -731,6 +732,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     );
     let failing = FileTransfers::new(
         Arc::new(test_file_options()),
+        Database::new(failing_pools.clone(), Keys::default()),
         failing_pools,
         Keys::default(),
         FileStore::new(blobs.clone()),

@@ -19,6 +19,7 @@ use myctx_admin::users::{
 };
 use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_config::Config;
+use myctx_database::Database;
 use myctx_database::RowTimestamp;
 use myctx_identity::{OAuthState, encode_identity_id};
 use myctx_server::options::{file_options, oauth_options};
@@ -334,14 +335,17 @@ blob_dir = "{blob_dir}"
 
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), env.pools.clone())?);
         let blobs = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
+        let database = Database::new(env.pools.clone(), env.keys.clone());
         let files = Arc::new(FilesState::new(
             Arc::new(file_options(&config)),
+            database.clone(),
             env.pools.clone(),
             env.keys.clone(),
             blobs,
         ));
         let app = build_app(ServerComponents {
             config: config.clone(),
+            database,
             pools: env.pools.clone(),
             keys: env.keys.clone(),
             oauth: oauth.clone(),

@@ -110,7 +110,7 @@ pub struct KnownUser {
 
 /// Enabled accounts by username. Nobody without `context:read`.
 pub async fn list_known_users(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
 ) -> Result<Vec<KnownUser>, ServiceError> {
     sqlx::query(
@@ -505,7 +505,7 @@ async fn mutate_scoped_member_role(
 
 /// List circles visible to the caller, with member rosters and active document counts.
 pub async fn list_circles(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     include_archived: bool,
     order: MemberOrder,
@@ -583,7 +583,7 @@ pub async fn list_circles(
 
 /// One circle of the caller.
 pub async fn get_circle(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     circle: &CircleName,
     detail_options: CircleDetailOptions,
@@ -599,7 +599,7 @@ fn taken(primary_key: &'static str, text: &str) -> impl FnOnce(sqlx::Error) -> S
 }
 
 pub async fn create_circle(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     name: CircleName,
     description: String,
@@ -644,7 +644,7 @@ pub async fn create_circle(
 }
 
 pub async fn update_circle(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     name: CircleName,
     description: Option<String>,
@@ -735,7 +735,7 @@ pub async fn archive_circle(
 }
 
 pub async fn set_circle_archived(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     name: CircleName,
     archive: bool,
@@ -787,7 +787,7 @@ pub async fn add_to_circle(
 }
 
 pub async fn invite_circle_member(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     params: InviteCircleMemberParams,
     detail_options: CircleDetailOptions,
@@ -832,7 +832,7 @@ pub async fn change_circle_role(
 }
 
 pub async fn set_circle_member_role(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     circle: CircleName,
     member: Username,
@@ -851,7 +851,7 @@ pub async fn set_circle_member_role(
 }
 
 pub async fn remove_circle_member(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     circle: CircleName,
     member: Username,
@@ -911,7 +911,7 @@ pub async fn remove_from_circle(
 }
 
 pub async fn leave_circle(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     circle: CircleName,
 ) -> Result<LeaveCircleResult, ServiceError> {

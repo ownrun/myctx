@@ -101,7 +101,7 @@ pub struct AgentRecordsPage {
 }
 
 pub async fn save(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     id: AgentId,
     limits: AgentLimits,
@@ -140,7 +140,7 @@ pub async fn set_access(
 }
 
 pub async fn directory(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
 ) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
     pools.with_read_tx(caller, |tx| Box::pin(all(tx))).await
@@ -171,7 +171,7 @@ pub async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceErr
 }
 
 pub async fn new_agents_limited(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
 ) -> Result<bool, ServiceError> {
     pools
@@ -187,7 +187,7 @@ pub async fn new_agents_limited(
 }
 
 pub async fn limit_new_agents(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     limited: bool,
 ) -> Result<(), ServiceError> {
@@ -209,7 +209,7 @@ pub async fn limit_new_agents(
 }
 
 pub async fn records(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     id: AgentId,
     page: AgentRecordsFilter,

@@ -17,7 +17,6 @@ use myctx_connector_host::Connections;
 use myctx_database::Database;
 use myctx_database::auth::audit::AuthAuditAction;
 use myctx_database::changes::Changes;
-use myctx_database::records::Records;
 use myctx_identity::OAuthState;
 use myctx_identity::options::{IntrospectionClientSecret, OAuthOptions};
 use myctx_search::Search;
@@ -158,14 +157,13 @@ fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
     let pools = env.pools.clone();
     router(WebServer {
         options: Arc::new(web),
-        records: Records::new(pools.clone(), env.keys.clone()),
         changes: Changes::new(
             pools.clone(),
             env.keys.clone(),
             env.config.server.trash_days,
         ),
         search: Search::new(Arc::default(), pools.clone(), env.keys.clone()),
-        database: Database::new(pools.clone()),
+        database: Database::new(pools.clone(), env.keys.clone()),
         connections: Connections::new(pools.clone(), env.keys.clone(), mock_connectors()),
         oauth: Arc::new(OAuthState::new(options, pools)?),
         files: env.files.clone(),

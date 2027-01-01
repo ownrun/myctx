@@ -688,16 +688,16 @@ fn tests_are_left_out(#[case] code: &str, #[case] expected: &str) {
 #[case::part_of_a_crate_name("pub use error::from_sqlx;", false)]
 #[case::glob_of_keys("pub use myctx_sealing::*;", true)]
 #[case::module("pub use myctx_database::db;", true)]
-#[case::as_ref("impl AsRef<DbPools> for Records {", true)]
+#[case::as_ref("impl AsRef<DbPools> for Database {", true)]
 #[case::borrow(
     "impl<T> Borrow<DbPools>\n    for Files<T>\nwhere\n    T: Copy,\n{",
     true
 )]
-#[case::deref("impl Deref for Records {\n    type Target = DbPools;\n}", true)]
-#[case::from_a_service("impl From<Records> for DbPools {", true)]
-#[case::from_the_database("impl From<DbPools> for Records {", false)]
+#[case::deref("impl Deref for Database {\n    type Target = DbPools;\n}", true)]
+#[case::from_a_service("impl From<Database> for DbPools {", true)]
+#[case::from_the_database("impl From<DbPools> for Database {", false)]
 #[case::trait_of_a_transaction("impl UploadTx for UserTx {}", false)]
-#[case::own_methods("impl Records {\n    fn pools(&self) -> &DbPools {", false)]
+#[case::own_methods("impl Database {\n    fn pools(&self) -> &DbPools {", false)]
 #[case::private_field(
     "pub struct Files {\n    pools: DbPools,\n    pub(crate) keys: Keys,\n}",
     false

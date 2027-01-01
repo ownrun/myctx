@@ -124,7 +124,7 @@ async fn archive_or_restore(
     };
     let reason = reason_or_default(req.reason.as_ref(), default_reason);
     let caller = session.caller().with_reason(reason);
-    let done = archive_records(&state.records, &caller, records, archive)
+    let done = archive_records(&state.database, &caller, records, archive)
         .await
         .map_err(reload_first)?;
     Ok(changed_records(done))
@@ -209,7 +209,7 @@ async fn post_api_content_document_link(
     let caller = session.caller().with_reason(validated.reason);
 
     let saved = upsert_document_link(
-        &state.records,
+        &state.database,
         &caller,
         validated.from_id,
         validated.to_id,
@@ -243,7 +243,7 @@ async fn delete_api_content_document_link(
     let caller = session.caller().with_reason(validated.reason);
 
     delete_document_link(
-        &state.records,
+        &state.database,
         &caller,
         validated.from_id,
         validated.to_id,
@@ -272,7 +272,7 @@ async fn restore_record_version(
     let caller = session
         .caller()
         .with_reason(req.reason.map_or(default_reason, AuditReason::into_inner));
-    let restored = restore_version(&state.records, &caller, id, req.expected_revision, version)
+    let restored = restore_version(&state.database, &caller, id, req.expected_revision, version)
         .await
         .map_err(reload_first)?;
     Ok(mutation(id, restored.revision, restored.changed))
@@ -313,7 +313,7 @@ async fn put_records_sensitive(
             },
         ));
     }
-    let done = set_sensitive(&state.records, &caller, &records, true)
+    let done = set_sensitive(&state.database, &caller, &records, true)
         .await
         .map_err(reload_first)?;
     Ok(changed_records(done))

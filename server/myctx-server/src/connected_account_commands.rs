@@ -16,6 +16,7 @@ use myctx_connector_host::{
 use myctx_connector_imap::{
     ImapTransport as _, LiveImapTransport, check_login, settings_of, validate_and_normalize,
 };
+use myctx_database::Database;
 use myctx_database::auth::users::{find_enabled_user, find_enabled_user_by_name};
 use myctx_database::db::DbPools;
 use myctx_database::records::texts::key_error;
@@ -49,6 +50,7 @@ async fn start_engine() -> Result<(DbPools, ConnectedAccountSyncEngine)> {
     config.secrets.drop_private_keys();
     let engine = ConnectedAccountSyncEngine::new(
         sync_options(&config),
+        Database::new(pools.clone(), keys.clone()),
         pools.clone(),
         keys,
         store,

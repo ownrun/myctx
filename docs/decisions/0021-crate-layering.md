@@ -204,10 +204,11 @@ Each function of `myctx-database` shows in its signature with whose rights it ru
   ([decision 0018](0018-locking.md#22-slow-work)).
 - **A function for a person takes a `Caller`,** which says who asks. Some need the rights of the server inside, such as
   the list of sign-ins of a person. Such a function checks itself that it acts only for this person, and says so.
-- **There are two values to call functions with.** Web addresses and tools hold the first one. Its functions check
-  everything themselves. `myctx-server` gives the second one only to workflows and jobs, because its functions trust who
-  calls them: they work without a person, save a file by the checksum of its stored bytes, or return the opened login of
-  a connected account. The last two take the `Caller` too. With the checksum alone, a tool could take the file of somebody else.
+- **There are two values to call functions with.** Web addresses and tools hold the first one, `Database`. Its
+  functions check everything themselves, so workflows use it for these too. `myctx-server` gives the second one only
+  to workflows and jobs, because its functions trust who calls them: they work without a person, save a file by the
+  checksum of its stored bytes, or return the opened login of a connected account. The last two take the `Caller` too.
+  With the checksum alone, a tool could take the file of somebody else.
 - **Few places create a `Caller`:** `myctx-identity` after a sign-in, `myctx-transfers` for a file link,
   one module of `myctx-database` to try what an assistant asks for and undo it before it asks the person,
   the command of an administrator that connects a system for a person, and the jobs of the server,
@@ -421,8 +422,8 @@ The topics `auth`, `access`, `records` and `changes` have moved. `myctx-caller` 
 as before. Until a topic moves, new code for it goes to the crate that has it now. Each step is a pull request of
 its own:
 
-1. `Records` and `Changes` go away, and `Database` gets the keys and the days in the trash. The two topics moved in one
-   step, because their modules use each other, and in several steps private functions would have been public for a while.
+1. `Changes` goes away, and `Database` gets the days in the trash. `records` and `changes` moved in one step, because
+   their modules use each other: in several steps, private functions would have been public for a while.
 2. The queries of uploads, connected accounts and search move. `records` gets the function that notes where the bytes of
    a file are, and `connected_accounts` the settings of assistants for each account and the clean-up of its own links.
 3. Each workflow gets an error of its own, and `ServiceError` loses what only they need. Then `Caller` and the errors

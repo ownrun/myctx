@@ -7,6 +7,7 @@ use myctx_config::Config;
 use myctx_config::search::search_options;
 use myctx_config::stores;
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
+use myctx_database::Database;
 use myctx_database::auth::users::EnabledUser;
 use myctx_database::db::DbPools;
 use myctx_database::options::PoolOptions;
@@ -90,6 +91,7 @@ pub(crate) async fn open_keys(pools: &DbPools, main_key: Option<&AgeIdentities>)
 /// What the server and the worker both need.
 struct Runtime {
     config: Arc<Config>,
+    database: Database,
     pools: DbPools,
     keys: Keys,
     enabled_users: Vec<EnabledUser>,
@@ -125,8 +127,10 @@ impl Runtime {
         }
         let config = Arc::new(config);
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
+        let database = Database::new(pools.clone(), keys.clone());
         let files = Arc::new(FilesState::with_registry(
             Arc::new(file_options(&config)),
+            database.clone(),
             pools.clone(),
             keys.clone(),
             store_registry,
@@ -134,6 +138,7 @@ impl Runtime {
         let sync = if config.connectors.are_on(keys.id().is_some()) {
             Some(Arc::new(ConnectedAccountSyncEngine::new(
                 sync_options(&config),
+                database.clone(),
                 pools.clone(),
                 keys.clone(),
                 files.transfers.store().clone(),
@@ -144,6 +149,7 @@ impl Runtime {
         };
         Ok(Self {
             config,
+            database,
             pools,
             keys,
             enabled_users,
@@ -267,6 +273,7 @@ pub async fn serve(
     };
     let Runtime {
         config,
+        database,
         pools,
         keys,
         enabled_users,
@@ -278,6 +285,7 @@ pub async fn serve(
     let connectors_enabled = sync.is_some();
     let app = build_app(ServerComponents {
         config: config.clone(),
+        database,
         pools: pools.clone(),
         keys,
         oauth,

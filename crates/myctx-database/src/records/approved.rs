@@ -2,13 +2,13 @@
 use myctx_caller::{Caller, ServiceError};
 use myctx_types::RecordUuid;
 
+use crate::Database;
 use crate::access::approvals::{ApprovedRecord, read_approved};
-use crate::records::Records;
 use crate::records::texts::StoredText;
 
 /// Read a record with an approval that is in force, and log it.
 pub async fn open_approved(
-    Records { pools, keys, .. }: &Records,
+    Database { pools, keys, .. }: &Database,
     caller: &Caller,
     id: RecordUuid,
     version: Option<i32>,

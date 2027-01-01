@@ -243,7 +243,7 @@ impl ConnectedAccountSyncEngine {
             })
             .collect();
         if !sizes.is_empty() {
-            let budget = upload_budget(&self.records, caller, target).await?;
+            let budget = upload_budget(&self.database, caller, target).await?;
             budget.check_content(&title, body.as_ref().expose())?;
             budget.check_size(sizes.iter().sum())?;
         }

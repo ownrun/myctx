@@ -48,7 +48,7 @@ pub async fn manage_record_links(
     let output = match action {
         ManageRecordLinksAction::Link => {
             let saved =
-                upsert_document_link(&deps.records, &caller, from_id, to_id, relation, note)
+                upsert_document_link(&deps.database, &caller, from_id, to_id, relation, note)
                     .await?;
             ManageRecordLinksOutput {
                 action: action.as_str(),
@@ -62,7 +62,7 @@ pub async fn manage_record_links(
         }
         ManageRecordLinksAction::Unlink => {
             delete_document_link(
-                &deps.records,
+                &deps.database,
                 &caller,
                 from_id,
                 to_id,

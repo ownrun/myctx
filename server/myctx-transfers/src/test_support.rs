@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_blobs::LocalPlaintextBlobStore;
+use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_sealing::Keys;
 use myctx_test_basics::TestTempDir;
@@ -47,6 +48,7 @@ pub fn local_files() -> anyhow::Result<LocalFiles> {
     let blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
     let state = Arc::new(FilesState::new(
         Arc::new(test_options()),
+        Database::new(pools.clone(), Keys::default()),
         pools,
         Keys::default(),
         blobs,

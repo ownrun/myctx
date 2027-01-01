@@ -87,7 +87,7 @@ pub async fn get_record(
     let caller = &auth.caller;
 
     let mut rec = documents_domain::get_document_detail(
-        &deps.records,
+        &deps.database,
         caller,
         GetDocumentParams {
             lookup,
@@ -107,7 +107,7 @@ pub async fn get_record(
     }
     if rec.text.is_none() {
         let caller = auth.caller.with_reason("Read an approved record");
-        let approved = open_approved(&deps.records, &caller, rec.id, requested_version).await?;
+        let approved = open_approved(&deps.database, &caller, rec.id, requested_version).await?;
         if let Some(approved) = approved {
             rec.show_approved(approved, page.clone(), requested_version.is_some());
         }
@@ -157,7 +157,7 @@ pub async fn get_record(
     };
 
     let versions = if input.include_versions.unwrap_or(false) {
-        history::list(&deps.records, caller, rec.id)
+        history::list(&deps.database, caller, rec.id)
             .await?
             .map(|history| Versions {
                 versions_has_more: history.has_more,

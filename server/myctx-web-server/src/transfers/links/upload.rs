@@ -9,6 +9,7 @@ use axum::response::{Html, IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use myctx_caller::ServiceError;
+use myctx_database::Database;
 use myctx_database::records::files::contents::UploadedFileResult;
 use myctx_database::records::quotas::{UploadBudget, upload_budget};
 use myctx_transfers::{
@@ -77,6 +78,7 @@ fn track_progress(body: Body) -> (Body, impl FnMut() -> bool) {
 pub async fn post_upload_file(
     State(LinksState {
         files: state,
+        database,
         public_base_url,
     }): State<LinksState>,
     Path(tok): Path<UploadToken>,
@@ -113,7 +115,7 @@ pub async fn post_upload_file(
         .run_with_progress(
             async {
                 let _permit = state.transfers.acquire().await?;
-                upload_from_link(&state, &reservation, LinkBody::Form(multipart)).await
+                upload_from_link(&state, &database, &reservation, LinkBody::Form(multipart)).await
             },
             progress,
         )
@@ -184,19 +186,24 @@ code{{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}}
 /// into the store, and returns
 /// `201 Created` JSON metadata.
 pub async fn put_upload_raw(
-    State(state): State<Arc<FilesState>>,
+    State(LinksState {
+        files: state,
+        database,
+        ..
+    }): State<LinksState>,
     Path(tok): Path<UploadToken>,
     Query(query): Query<RawUploadQuery>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    raw_upload(&state, &tok, query, headers, body)
+    raw_upload(&state, &database, &tok, query, headers, body)
         .await
         .unwrap_or_else(HttpError::into_response)
 }
 
 async fn raw_upload(
     state: &FilesState,
+    database: &Database,
     tok: &UploadToken,
     query: RawUploadQuery,
     headers: HeaderMap,
@@ -214,7 +221,10 @@ async fn raw_upload(
     let reservation = state.reserve_upload(tok).await?;
 
     let result = reservation
-        .run_with_progress(upload_from_link(state, &reservation, input), progress)
+        .run_with_progress(
+            upload_from_link(state, database, &reservation, input),
+            progress,
+        )
         .await?;
     let mut resp = (StatusCode::CREATED, Json(uploaded_file_view(result))).into_response();
     apply_json_security_headers(resp.headers_mut());
@@ -291,14 +301,13 @@ impl LinkBody {
 /// storage lock through publication. Only a committed upload consumes the link.
 async fn upload_from_link(
     state: &FilesState,
+    database: &Database,
     reservation: &ReservedUpload<'_>,
     input: LinkBody,
 ) -> Result<UploadedFileResult, ServiceError> {
     let cap = reservation.cap();
-    cap.place
-        .preflight(state.transfers.records(), &cap.caller)
-        .await?;
-    let budget = upload_budget(state.transfers.records(), &cap.caller, (&cap.place).into()).await?;
+    cap.place.preflight(database, &cap.caller).await?;
+    let budget = upload_budget(database, &cap.caller, (&cap.place).into()).await?;
     let maximum = state.transfers.options().max_blob_bytes;
     let limit = budget.file_limit(maximum);
     let (file, default_reason) = match input {

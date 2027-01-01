@@ -148,7 +148,7 @@ pub enum RequestAnswer {
 /// What became of a request, for the assistant that made it. `None` for everybody else, and if it ended or never
 /// existed. This changes nothing.
 pub async fn request_answer(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     id: QuestionUuid,
 ) -> Result<Option<RequestAnswer>, ServiceError> {
@@ -181,7 +181,7 @@ pub async fn request_answer(
 /// Which secret this request of the caller is about, if it is about one. This crate cannot know if the password manager
 /// still has it.
 pub async fn asked_secret(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     id: QuestionUuid,
 ) -> Result<Option<AskedSecret>, ServiceError> {

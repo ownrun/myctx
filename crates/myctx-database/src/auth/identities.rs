@@ -123,7 +123,7 @@ pub async fn find_enabled_identity(
 /// All identities of the caller, the oldest first. Only for the person, because it reads them with the
 /// rights of the server.
 pub async fn list_my_identities(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
 ) -> Result<Vec<LinkedIdentity>, ServiceError> {
     let system = pools.system_for_person(caller)?;

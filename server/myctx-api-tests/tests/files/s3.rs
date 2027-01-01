@@ -16,6 +16,7 @@ use myctx_blobs::maintenance::{
 use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
 use myctx_config::stores;
 use myctx_config::{Config, StoreSecrets};
+use myctx_database::Database;
 use myctx_identity::OAuthState;
 use myctx_server::check_blob_stores;
 use myctx_server::options::{file_options, oauth_options};
@@ -358,14 +359,17 @@ recipients = [{recipients_toml}]
         oauth_options(&s3_config),
         env.pools.clone(),
     )?);
+    let database = Database::new(env.pools.clone(), env.keys.clone());
     let s3_files = Arc::new(FilesState::with_registry(
         Arc::new(file_options(&s3_config)),
+        database.clone(),
         env.pools.clone(),
         env.keys.clone(),
         registry.clone(),
     ));
     let s3_app = build_app(ServerComponents {
         config: s3_config.clone(),
+        database,
         pools: env.pools.clone(),
         keys: env.keys.clone(),
         oauth: s3_oauth.clone(),

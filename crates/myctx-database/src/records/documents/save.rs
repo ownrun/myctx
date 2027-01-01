@@ -14,8 +14,8 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
+use crate::Database;
 use crate::access::{MemberOrder, load_document_acl_rows};
-use crate::records::Records;
 use crate::records::documents::archive::{check_edit, lock_record};
 use crate::records::texts::{StoredText, stored_text};
 use crate::tx::UserTx;
@@ -215,7 +215,7 @@ async fn set_document_key(
 
 /// Update an active document or file at the revision that the caller has seen.
 pub async fn update_document(
-    Records { pools, keys }: &Records,
+    Database { pools, keys, .. }: &Database,
     caller: &Caller,
     params: UpdateDocumentParams,
 ) -> Result<SavedDocument, VersionedMutationError> {
@@ -366,7 +366,7 @@ async fn document_to_update(
 
 /// Create a document, or update the active one that `external_key` already names in the space.
 pub async fn upsert_document(
-    Records { pools, keys }: &Records,
+    Database { pools, keys, .. }: &Database,
     caller: &Caller,
     params: UpsertDocumentParams,
 ) -> Result<SavedDocument, ServiceError> {

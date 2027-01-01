@@ -11,6 +11,7 @@ use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use myctx_database::Database;
 use myctx_transfers::FilesState;
 use tower::Service;
 use tower::limit::ConcurrencyLimitLayer;
@@ -37,7 +38,6 @@ where
 {
     let WebServer {
         options,
-        records,
         changes,
         search,
         database,
@@ -54,10 +54,9 @@ where
     };
     let console = Arc::new(ConsoleState {
         options: options.clone(),
-        records,
         changes,
         search,
-        database,
+        database: database.clone(),
         connections,
         oauth,
         connected_accounts,
@@ -66,7 +65,7 @@ where
     let routes = Router::new()
         .merge(sign_in_routes(sign_in.clone()))
         .merge(mcp::router(sign_in, mcp)?)
-        .merge(link_routes(files, &options))
+        .merge(link_routes(files, database, &options))
         .merge(health::router(ready))
         .merge(icons::router())
         .merge(console::router(console));
@@ -91,9 +90,10 @@ fn sign_in_routes(state: SignInState) -> Router {
 }
 
 /// A part of a large upload gets at least 360s, so that slow uplinks can stream 16-64 MiB.
-fn link_routes(files: Arc<FilesState>, options: &HttpOptions) -> Router {
+fn link_routes(files: Arc<FilesState>, database: Database, options: &HttpOptions) -> Router {
     let timeout = options.file_request_timeout;
-    let (standard, multipart_part) = links::split_routers(files, &options.public_base_url);
+    let (standard, multipart_part) =
+        links::split_routers(files, database, &options.public_base_url);
     with_limits(standard, 16, timeout).merge(with_limits(
         multipart_part,
         16,
