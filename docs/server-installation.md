@@ -59,6 +59,24 @@ myctx needs its own PostgreSQL 18 database and three logins. Only the last one b
 
 All three need a direct connection or a pooler in session mode, because myctx uses prepared statements and session locks. The setup limits how many connections the server login may open. The [configuration](../server/myctx-config/src/) refuses pool sizes above that limit.
 
+<a name="protect-config"></a>
+
+### 1.2 Who may read `config.toml`
+
+`config.toml` has the address of the database, and the other secrets of the server if you use them: for sign-in, embeddings and S3. The server does not start if everybody on the machine can use the file, also if the address has no password. Give it to the group of myctx:
+
+```sh
+# Docker Compose, from self-hosting/docker. The user in the image has the group 65532.
+sudo chgrp 65532 config.toml && sudo chmod 640 config.toml
+
+# Host
+sudo chgrp myctx_mcp /etc/myctx/config.toml && sudo chmod 640 /etc/myctx/config.toml
+```
+
+With rootless Docker or Podman, IDs in the container are other IDs on the host. Use the group that 65532 is mapped to.
+
+The secrets are also in each backup of this file, so encrypt your backups. After you change one, restart the server and the worker.
+
 <a name="register-the-oidc-client"></a>
 
 ## 2. Register the OIDC client
@@ -128,10 +146,10 @@ For a fresh installation, start in the repository root. Check `docker volume ls`
 cd self-hosting/docker
 docker compose version
 python3 prepare.py ctx.example.com https://id.example.com myctx-console
-sudo chgrp 65532 config.toml
+sudo chgrp 65532 config.toml && sudo chmod 640 config.toml
 ```
 
-[`prepare.py`](../self-hosting/docker/prepare.py) writes `config.toml`, a private `.env`, `secrets/` and a sample `Caddyfile` without overwriting. `config.toml` has the password of the server for the database, so only you and the group of myctx may read it. With rootless Docker or Podman the group [has another number](#protect-config). Ignore the sample if you use another proxy. Review `registration`, `groups_claim`, `allowed_groups`, and `[auth.external_as]` scopes before first start. [`init-db.sh`](../self-hosting/docker/init-db.sh) sets role passwords only on an empty database.
+[`prepare.py`](../self-hosting/docker/prepare.py) writes `config.toml`, a private `.env`, `secrets/` and a sample `Caddyfile` without overwriting. `config.toml` has the password of the server for the database, so only you can read it until the last line gives it to the group of myctx. With rootless Docker or Podman the group [has another number](#protect-config). Ignore the sample if you use another proxy. Review `registration`, `groups_claim`, `allowed_groups`, and `[auth.external_as]` scopes before first start. [`init-db.sh`](../self-hosting/docker/init-db.sh) sets role passwords only on an empty database.
 
 <a name="choose-an-image"></a>
 
@@ -391,22 +409,6 @@ Semantic search needs pgvector, an embedding provider and explicit enrollment. T
 
 In the [configuration](../self-hosting/config.toml), uncomment both `[embeddings]` and `mode = "fallback"`. This calls the encoder for queries when keyword search misses. Use `"hybrid"` to combine both kinds of results. Leave the section commented for keyword search alone.
 
-<a name="protect-config"></a>
-
-**Protect `config.toml`, because it has the address of the database and other secrets.** The server does not start if everybody on the machine can read the file, also if the address has no password. Give it to the group of myctx:
-
-```sh
-# Docker Compose, from self-hosting/docker. The user in the image has the group 65532.
-sudo chgrp 65532 config.toml && sudo chmod 640 config.toml
-
-# Host
-sudo chgrp myctx_mcp /etc/myctx/config.toml && sudo chmod 640 /etc/myctx/config.toml
-```
-
-With rootless Docker or Podman, IDs in the container are other IDs on the host. Use the group that 65532 is mapped to.
-
-The secrets are also in each backup of this file, so encrypt your backups. After you change one, restart the server and the worker.
-
 **Choose who runs the model.** The recommended model is BGE-M3, and [several companies host it](research/embedding-hosts.md). Each receives the text of enrolled notes and queries, so read its privacy terms first. Name the host and give it a key:
 
 ```toml
@@ -447,9 +449,8 @@ Use HTTPS without credentials, query or fragment. HTTP works only on loopback. I
 If you already have data, [back up and test the upgrade](operations/search.md#compose-with-semantic-search) before changing the live deployment. Use the startup commands in that runbook after steps 1-3.
 
 1. In `self-hosting/docker`, edit the generated `config.toml` as above. Set `COMPOSE_FILE=docker-compose.yml:compose.embeddings.yaml` in `.env`, [combining overlays](#compose-overlays) if needed.
-2. If the provider needs a token, [protect the file](#protect-config) first.
-3. Put the provider into the same file, as above.
-4. For a fresh database, run `docker compose config -q` and [start PostgreSQL and myctx](#start-postgresql-and-myctx). On an empty volume the embeddings overlay runs [`enable-vector.sql`](../self-hosting/docker/enable-vector.sql) automatically.
+2. Put the provider into the same file, as above.
+3. For a fresh database, run `docker compose config -q` and [start PostgreSQL and myctx](#start-postgresql-and-myctx). On an empty volume the embeddings overlay runs [`enable-vector.sql`](../self-hosting/docker/enable-vector.sql) automatically.
 
 Check that the query returns `vector` and the service passes its configuration checks.
 
@@ -468,7 +469,7 @@ Install pgvector for your PostgreSQL version. From the checkout root, enable it 
 sudo -u postgres psql -d context -v ON_ERROR_STOP=1 < self-hosting/docker/enable-vector.sql
 ```
 
-On a fresh installation, continue with [database migrations](#prepare-postgresql). When [installing the service](#start-the-service), set the mode and the provider in `/etc/myctx/config.toml`. On an installation that you have already, [protect the file](#protect-config) first.
+On a fresh installation, continue with [database migrations](#prepare-postgresql). When [installing the service](#start-the-service), set the mode and the provider in `/etc/myctx/config.toml`.
 
 <a name="enroll-and-verify"></a>
 

@@ -185,16 +185,20 @@
 
 **Every installation: move the address of the database into `config.toml`.** `MYCTX_DB_URL` and `MYCTX_DB_URL_FILE` are gone, and the server does not start while one of them is set. `DATABASE_URL` of the database owner stays as it is.
 
-```toml
-[server]
-db_url = "postgresql:///context?host=/run/postgresql"
-```
+1. **First [protect `config.toml`](docs/server-installation.md#protect-config).** In v0.2.0 everybody on the machine could read the one of Docker Compose. Do it also if your address has no password, or the server does not start.
+2. Write the address into it, also if it was in a file:
 
-- Write your own address there, also if it was in a file. Then [protect `config.toml`](docs/server-installation.md#protect-config), also if the address has no password.
-- **Docker Compose:** the address is in `secrets/db_url`. Use the new `docker-compose.yml`, which no longer reads that file, and delete the file.
-- **Standalone stack, Coolify and Dokploy:** the settings are in the Compose file under `MYCTX_CONFIG_TOML`. Move the address from `MYCTX_DB_URL` there as it is, with `${...}`, in quotes.
-- **Railway:** the same, in the variable `MYCTX_CONFIG_TOML` of the service `myctx`.
-- **Host:** the address is in `myctx.service`, and in `myctx-worker.service` if you have a worker. Take the line `MYCTX_DB_URL` out of both and out of `/etc/myctx/env`, and run `sudo systemctl daemon-reload`.
+   ```toml
+   [server]
+   db_url = "postgresql:///context?host=/run/postgresql"
+   ```
+
+3. Remove the old variable:
+
+   - **Docker Compose:** the address is in `secrets/db_url`. Use the new `docker-compose.yml`, which no longer reads that file, and delete the file.
+   - **Standalone stack, Coolify and Dokploy:** there is no file to protect. The settings are in the Compose file under `MYCTX_CONFIG_TOML`. Move the address from `MYCTX_DB_URL` there as it is, with `${...}`, in quotes.
+   - **Railway:** the same, in the variable `MYCTX_CONFIG_TOML` of the service `myctx`.
+   - **Host:** the address is in `myctx.service`, and in `myctx-worker.service` if you have a worker. A `%` has to be written twice there, so write each `%%` as one `%` in `config.toml`. Take the lines with `MYCTX_DB_URL` and `MYCTX_DB_URL_FILE` out of both units and out of `/etc/myctx/env`, delete the file if there was one, and run `sudo systemctl daemon-reload`.
 
 <a name="embeddings-in-the-config"></a>
 

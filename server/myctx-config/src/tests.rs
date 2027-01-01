@@ -563,6 +563,7 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
     let main_toml = fs::read_to_string(&main_example_path)
         .with_context(|| format!("missing {}", main_example_path.display()))?;
     let main_cfg = Config::from_toml_and_secrets(&main_toml, RuntimeSecrets::default())?;
+    assert!(main_cfg.server.db_url.is_some());
     assert_eq!(main_cfg.auth.external_as.provider_id.as_str(), "rauthy");
     assert_eq!(
         main_cfg.auth.external_as.required_scopes,
@@ -592,6 +593,7 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
         })
         .collect();
     let rauthy_cfg = Config::from_toml_and_secrets(&rauthy_toml, RuntimeSecrets::default())?;
+    assert!(rauthy_cfg.server.db_url.is_some());
     assert_eq!(
         rauthy_cfg.auth.external_as.required_scopes.join(" "),
         "context:read context:write"

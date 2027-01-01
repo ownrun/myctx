@@ -97,7 +97,7 @@ If startup was interrupted, fix the cause and run `docker compose up -d --wait` 
 
 ## 7. Template maintenance
 
-From the repository root, edit the [Compose template](templates/compose.template) or [public settings](templates/config.toml.in). Regenerate the standalone and provider files with Python 3.11 or newer and commit them together.
+From the repository root, edit the [Compose template](templates/compose.template) or the [settings](templates/config.toml.in). Regenerate the standalone and provider files with Python 3.11 or newer and commit them together.
 
 ```sh
 python3 self-hosting/installer/templates/render.py

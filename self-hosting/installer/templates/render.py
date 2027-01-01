@@ -1,4 +1,4 @@
-"""Render copyable stacks from the common public configuration and Compose template."""
+"""Render copyable stacks from the common settings and Compose template."""
 import argparse
 import json
 from pathlib import Path

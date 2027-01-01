@@ -168,6 +168,8 @@ sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 | Message | What to do |
 | --- | --- |
 | `unknown field` | `config.toml` has a setting that this version does not know. The [changelog](../CHANGELOG.md) lists renamed settings. |
+| `failed to read config file ...: Permission denied` | The user of myctx may not read the file. [Give it to the group of myctx](server-installation.md#protect-config). |
+| `... has a secret, but everybody on this machine can use the file` | [Close `config.toml`](server-installation.md#protect-config) for everybody except you and the group of myctx. |
 | `migration ... is missing, failed or differs in the database` | Run `myctx db migrate` as the [database owner](#run-administration-commands). |
 | `the access rules in the database are not the ones of this myctx version` | Run `myctx db migrate` of the version that you want to start. |
 | `the database has migration ..., which this myctx version does not know` | Start the newer version, or use it to [undo the upgrade](#undo-an-upgrade). |

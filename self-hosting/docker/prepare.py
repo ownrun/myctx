@@ -72,11 +72,12 @@ def main():
         f"CONTEXT_OWNER_PASSWORD={owner}\n"
         f"MYCTX_MCP_PASSWORD={runtime}\n"
     ), 0o600)
-    # It has a password, so the server refuses it if everybody can read it.
-    write_new(Path("config.toml"), config, 0o640)
+    # It has a password. The group of this file can be one of many people until the operator changes it.
+    write_new(Path("config.toml"), config, 0o600)
     write_new(Path("Caddyfile"), proxy.replace("ctx.example.com", args.host), 0o644)
     print(
-        f"Prepared https://{args.host}. Let the server read its settings: sudo chgrp 65532 config.toml\n"
+        f"Prepared https://{args.host}. Let the server read its settings:\n"
+        "  sudo chgrp 65532 config.toml && sudo chmod 640 config.toml\n"
         "Then set MYCTX_IMAGE in .env and run docker compose config -q."
     )
 
