@@ -11,6 +11,7 @@ use crate::sizes::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
     LCB2_RECORD_OVERHEAD_BYTES,
 };
+use crate::upload_state::{CheckpointError, WrappedFileKeyError};
 
 /// Why a file in the `LCB2` format cannot be written or read.
 #[derive(Debug, thiserror::Error)]
@@ -87,6 +88,12 @@ pub enum Lcb2Error {
     OtherSize { expected: u64, found: u64 },
     #[error("LCB2 plaintext_sha256 does not match the expected checksum")]
     OtherHash,
+    /// For an upload in parts.
+    #[error(transparent)]
+    WrappedFileKey(#[from] WrappedFileKeyError),
+    /// For an upload in parts.
+    #[error(transparent)]
+    Checkpoint(#[from] CheckpointError),
     #[error(transparent)]
     Sha256(#[from] Sha256HexError),
     #[error("LCB2 whole-object SHA-256 mismatch against authenticated EOF footer")]

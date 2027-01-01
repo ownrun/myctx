@@ -3,10 +3,10 @@
 //! Never knows: Where the file is, who may read it, or the settings.
 //!
 //! The `LCB2` format divides the contents into chunks of 1 MiB and encrypts each as one record, with a key that is
-//! derived from the key of the file, a [`FileKey`]. A footer at the end has the SHA-256 and that key, encrypted with a key
+//! derived from the key of the file. A footer at the end has the SHA-256 and that key, encrypted with a key
 //! of the store, and the size, which is not encrypted but protected against changes. A store has several such keys over
 //! time, each in a key file that is encrypted for `age` keys, see [`KeyFileContents`]. An upload in parts keeps
-//! its [`FileKey`] and the unfinished SHA-256 between two requests.
+//! the key of its file, encrypted in the same way, and the unfinished SHA-256 between two requests.
 //!
 //! Only a key that was checked can encrypt a file, a [`VerifiedKey`]. It knows its store and its generation, so the file
 //! cannot name others. Nobody gets a chunk before its record was checked. No byte of the formats may change,
@@ -28,7 +28,6 @@ mod store_keys;
 mod upload_state;
 
 pub use byte_ranges::Lcb2RangePlan;
-pub use chunk_records::FileKey;
 pub use decrypt_file::{
     build_lcb2_decrypt_stream, decrypt_lcb2_bytes, decrypt_lcb2_reader_to_writer,
 };
@@ -41,7 +40,4 @@ pub use store_keys::{
     KeyFileContents, KeyFileError, MAX_KEY_FILE_BYTES, MAX_STORE_RECIPIENTS, RecipientPolicy,
     RecoveryKey, StoreKeys, VerifiedKey, inspect_key_file,
 };
-pub use upload_state::{
-    CheckpointError, SHA256_CHECKPOINT_BYTES, deserialize_sha256_checkpoint,
-    serialize_sha256_checkpoint, unwrap_file_key, wrap_file_key,
-};
+pub use upload_state::{SHA256_CHECKPOINT_BYTES, new_wrapped_file_key};

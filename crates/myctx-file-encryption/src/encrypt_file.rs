@@ -10,6 +10,10 @@ use crate::error::Lcb2Error;
 use crate::footer::seal_lcb2_footer;
 use crate::sizes::{LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
 use crate::store_keys::VerifiedKey;
+use crate::upload_state::{
+    CheckpointError, SHA256_CHECKPOINT_BYTES, deserialize_sha256_checkpoint,
+    serialize_sha256_checkpoint, unwrap_file_key,
+};
 
 /// What an encrypted file contains.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,17 +37,29 @@ pub struct Lcb2Encryptor {
 impl Lcb2Encryptor {
     /// Starts a file with a new key.
     pub fn new(key: VerifiedKey, blob_id: BlobId) -> Result<Self, Lcb2Error> {
-        Self::resume(key, blob_id, FileKey::generate(), 0, Sha256::new())
+        Ok(Self {
+            sealer: RecordSealer::resume(key, blob_id, FileKey::generate(), 0, Sha256::new())?,
+            pending: Vec::new(),
+        })
     }
 
-    /// Goes on with a file at `next_chunk`. `hasher` has read all chunks before it.
+    /// Goes on with an upload in parts at `next_chunk`. `wrapped_file_key` is from
+    /// [`new_wrapped_file_key`](crate::new_wrapped_file_key) for the same file and size. `checkpoint` is what
+    /// [`Self::finish_part`] returned for the part before. At the first chunk, a new hash starts without it.
     pub fn resume(
         key: VerifiedKey,
         blob_id: BlobId,
-        file_key: FileKey,
+        total_size_bytes: u64,
+        wrapped_file_key: &[u8],
         next_chunk: u32,
-        hasher: Sha256,
+        checkpoint: Option<&[u8]>,
     ) -> Result<Self, Lcb2Error> {
+        let file_key = unwrap_file_key(&key, blob_id, total_size_bytes, wrapped_file_key)?;
+        let hasher = if next_chunk == 0 {
+            Sha256::new()
+        } else {
+            deserialize_sha256_checkpoint(checkpoint.ok_or(CheckpointError::Missing)?)?
+        };
         Ok(Self {
             sealer: RecordSealer::resume(key, blob_id, file_key, next_chunk, hasher)?,
             pending: Vec::new(),
@@ -82,10 +98,14 @@ impl Lcb2Encryptor {
         Ok(())
     }
 
-    /// Ends a part that others follow. It must end with a full chunk. Returns the hash for [`Self::resume`].
-    pub fn finish_part(mut self, out: &mut Vec<u8>) -> Result<Sha256, Lcb2Error> {
+    /// Ends a part that others follow. It must end with a full chunk. Returns the unfinished hash for
+    /// [`Self::resume`].
+    pub fn finish_part(
+        mut self,
+        out: &mut Vec<u8>,
+    ) -> Result<[u8; SHA256_CHECKPOINT_BYTES], Lcb2Error> {
         self.seal_pending(out)?;
-        Ok(self.sealer.into_hasher())
+        Ok(serialize_sha256_checkpoint(&self.sealer.hasher))
     }
 
     /// Ends the file with its last record and the footer.
@@ -132,11 +152,6 @@ impl RecordSealer {
             next_chunk,
             hasher,
         })
-    }
-
-    /// The hash of all chunks until now.
-    fn into_hasher(self) -> Sha256 {
-        self.hasher
     }
 
     /// Appends the record of a full chunk that another one follows.
@@ -219,7 +234,7 @@ mod tests {
     use super::*;
     use crate::fixed_values::{fixed_file_key, fixed_key, test_blob_id, write_again};
     use crate::sizes::{LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES};
-    use crate::upload_state::{deserialize_sha256_checkpoint, serialize_sha256_checkpoint};
+    use crate::upload_state::{WrappedFileKeyError, new_wrapped_file_key, wrap_file_key};
 
     const MIB: usize = 1 << 20;
 
@@ -265,15 +280,19 @@ mod tests {
         const CHUNKS_PER_PART: usize = 2;
         let contents = contents(len);
         let mut file = Vec::new();
-        let mut checkpoint = serialize_sha256_checkpoint(&Sha256::new());
+        let (key, blob_id) = (fixed_key()?, test_blob_id()?);
+        let size = len as u64;
+        let wrapped = wrap_file_key(&key, blob_id, size, &fixed_file_key()?)?;
+        let mut checkpoint = None;
         let parts: Vec<_> = contents.chunks(CHUNKS_PER_PART * MIB).collect();
         parts.iter().enumerate().try_for_each(|(index, part)| {
             let mut encryptor = Lcb2Encryptor::resume(
-                fixed_key()?,
-                test_blob_id()?,
-                fixed_file_key()?,
+                key.clone(),
+                blob_id,
+                size,
+                &wrapped,
                 (index * CHUNKS_PER_PART) as u32,
-                deserialize_sha256_checkpoint(&checkpoint)?,
+                checkpoint.as_ref().map(<[u8; 106]>::as_slice),
             )?;
             let mut left = part.len();
             part.chunks(piece).try_for_each(|piece| {
@@ -287,11 +306,43 @@ mod tests {
             if index + 1 == parts.len() {
                 encryptor.finish(&mut file)?;
             } else {
-                checkpoint = serialize_sha256_checkpoint(&encryptor.finish_part(&mut file)?);
+                checkpoint = Some(encryptor.finish_part(&mut file)?);
             }
             anyhow::Ok(())
         })?;
         assert!(file == write_again(&file, &contents)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_part_goes_on_only_with_the_key_of_its_upload_and_a_hash_state_that_can_be_read()
+    -> Result<()> {
+        let (key, blob_id) = (fixed_key()?, test_blob_id()?);
+        let size = 3 * LCB2_CHUNK_BYTES;
+        let wrapped = new_wrapped_file_key(&key, blob_id, size)?;
+        let resume = |size, next_chunk, checkpoint| {
+            Lcb2Encryptor::resume(key.clone(), blob_id, size, &wrapped, next_chunk, checkpoint)
+                .err()
+        };
+        let damaged = [0xFF; SHA256_CHECKPOINT_BYTES];
+
+        // Nothing was hashed before the first chunk, so nobody looks at the saved hash.
+        assert!(resume(size, 0, None).is_none());
+        assert!(resume(size, 0, Some(&damaged[..])).is_none());
+        assert!(matches!(
+            resume(size, 2, None),
+            Some(Lcb2Error::Checkpoint(CheckpointError::Missing))
+        ));
+        assert!(matches!(
+            resume(size, 2, Some(&damaged[..])),
+            Some(Lcb2Error::Checkpoint(CheckpointError::Version(0xFFFF)))
+        ));
+        assert!(matches!(
+            resume(size + 1, 0, None),
+            Some(Lcb2Error::WrappedFileKey(WrappedFileKeyError::CannotOpen(
+                _
+            )))
+        ));
         Ok(())
     }
 

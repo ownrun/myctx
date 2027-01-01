@@ -13,18 +13,15 @@ use anyhow::Context as _;
 use bytes::Bytes;
 use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt as _};
-pub use myctx_file_encryption::CheckpointError;
 use myctx_file_encryption::{
-    FileKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2Encryptor,
-    SHA256_CHECKPOINT_BYTES, VerifiedKey, deserialize_sha256_checkpoint, lcb2_chunks,
-    lcb2_ciphertext_len, open_lcb2_footer, serialize_sha256_checkpoint, unwrap_file_key,
-    wrap_file_key,
+    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2Encryptor,
+    SHA256_CHECKPOINT_BYTES, VerifiedKey, lcb2_chunks, lcb2_ciphertext_len, new_wrapped_file_key,
+    open_lcb2_footer,
 };
 use myctx_s3::{ByteRange, ETag};
 pub use myctx_s3::{CompletedPart, S3Error};
 use myctx_types::blob::BlobError;
 use myctx_types::{BlobId, SavedUpload, Sha256Hex, StoreName};
-use sha2::{Digest as _, Sha256};
 
 use crate::encrypted_store::s3::{S3EncryptedBlobStore, UploadCleanupError};
 use crate::options::{RecipientPolicy, S3StoreOptions};
@@ -130,13 +127,8 @@ impl MultipartUploadStore {
         let gen_commitment = encryption_key.commitment().map_err(anyhow::Error::from)?;
         let blob_id = BlobId::now_v7();
 
-        let wrapped_key = wrap_file_key(
-            &encryption_key,
-            blob_id,
-            plan.total_size_bytes,
-            &FileKey::generate(),
-        )
-        .map_err(anyhow::Error::from)?;
+        let wrapped_key = new_wrapped_file_key(&encryption_key, blob_id, plan.total_size_bytes)
+            .map_err(anyhow::Error::from)?;
 
         Ok(SavedUpload {
             store_id,
@@ -260,8 +252,6 @@ pub enum StorePartError<E> {
         received: u64,
         expected: u64,
     },
-    #[error("corrupt sha256_checkpoint")]
-    CorruptCheckpoint(#[source] CheckpointError),
     #[error(transparent)]
     Internal(anyhow::Error),
     /// S3 stopped reading in the middle of the part, with an error or without one.
@@ -461,7 +451,6 @@ impl UploadPart<'_> {
             saved,
             encryption_key,
         } = self.upload;
-        let blob_id = saved.blob_id;
         let part_number = self.part_number;
         let PartSizes {
             total_size_bytes,
@@ -476,30 +465,19 @@ impl UploadPart<'_> {
                 "open multipart upload missing encrypted_dek"
             )));
         };
-        let cannot_prepare = |err: anyhow::Error| {
-            StorePartError::Internal(err.context("failed preparing multipart session keys"))
-        };
-        let file_key = unwrap_file_key(encryption_key, blob_id, total_size_bytes, encrypted_dek)
-            .map_err(|err| cannot_prepare(err.into()))?;
-
-        let hasher = if part_number == 1 {
-            Sha256::new()
-        } else {
-            let Some(ref cp) = saved.sha256_checkpoint else {
-                return Err(StorePartError::Internal(anyhow::anyhow!(
-                    "missing sha256_checkpoint on multipart part {part_number}"
-                )));
-            };
-            deserialize_sha256_checkpoint(cp).map_err(StorePartError::CorruptCheckpoint)?
-        };
         let mut encryptor = Lcb2Encryptor::resume(
             encryption_key.clone(),
-            blob_id,
-            file_key,
+            saved.blob_id,
+            total_size_bytes,
+            encrypted_dek,
             self.start_chunk_idx,
-            hasher,
+            saved.sha256_checkpoint.as_deref(),
         )
-        .map_err(|err| cannot_prepare(err.into()))?;
+        .map_err(|err| {
+            StorePartError::Internal(
+                anyhow::Error::from(err).context("failed resuming multipart encryption"),
+            )
+        })?;
 
         // Bounded 2-record channel: a slow S3 slows down the reading of the part.
         let (tx_ct, rx_ct) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
@@ -571,13 +549,11 @@ impl UploadPart<'_> {
                 }
                 let mut end = Vec::new();
                 if !is_final_part {
-                    let hasher = encryptor
+                    let checkpoint = encryptor
                         .finish_part(&mut end)
                         .map_err(|err| StorePartError::Internal(err.into()))?;
                     send(end.into()).await?;
-                    return Ok(RunningHash::Checkpoint(serialize_sha256_checkpoint(
-                        &hasher,
-                    )));
+                    return Ok(RunningHash::Checkpoint(checkpoint));
                 }
                 let summary = encryptor
                     .finish(&mut end)
