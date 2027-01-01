@@ -82,35 +82,8 @@ impl GetObjectOutput {
     /// Read the response body into memory, strictly rejecting bodies exceeding `max_bytes`
     /// and bounding the total read duration by the client's `request_timeout`.
     pub async fn into_bytes_bounded(self, max_bytes: usize) -> Result<Bytes, S3Error> {
-        let body_timeout = self.request_timeout;
-        let content_length = self.content_length;
-        let response = self.response;
-        if let Some(cl) = content_length
-            && cl > max_bytes as u64
-        {
-            return Err(S3Error::Protocol(format!(
-                "S3 response Content-Length {cl} exceeds bound {max_bytes}"
-            )));
-        }
-        tokio::time::timeout(body_timeout, async move {
-            let mut out = Vec::with_capacity(
-                content_length
-                    .and_then(|n| usize::try_from(n).ok())
-                    .map_or(0, |n| n.min(max_bytes)),
-            );
-            let mut stream = response.bytes_stream();
-            while let Some(chunk) = stream.try_next().await.map_err(S3Error::Transport)? {
-                if out.len().saturating_add(chunk.len()) > max_bytes {
-                    return Err(S3Error::Protocol(format!(
-                        "S3 response body exceeded bound {max_bytes} bytes"
-                    )));
-                }
-                out.extend_from_slice(&chunk);
-            }
-            Ok(Bytes::from(out))
-        })
-        .await
-        .map_err(|_elapsed| S3Error::AnswerTimeout(body_timeout))?
+        let body = read_bounded(self.response, max_bytes, self.request_timeout).await?;
+        Ok(body.into())
     }
 
     /// Convert the streaming HTTP response body into an `AsyncRead + Send` bounded by an
@@ -128,6 +101,34 @@ impl GetObjectOutput {
             timed_out: false,
         })
     }
+}
+
+/// Reads a whole body of at most `max_bytes`, which must arrive within `timeout`.
+pub(crate) async fn read_bounded(
+    response: reqwest::Response,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, S3Error> {
+    let too_long = || S3Error::Protocol(format!("S3 sent more than {max_bytes} bytes"));
+    // Not the header, because the answer to `HeadObject` names the size of the object and has no body.
+    let length = response.content_length().unwrap_or(0);
+    if length > max_bytes as u64 {
+        return Err(too_long());
+    }
+    let read = async {
+        let mut body = Vec::with_capacity(length as usize);
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.try_next().await? {
+            if body.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(too_long());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    };
+    tokio::time::timeout(timeout, read)
+        .await
+        .map_err(|_elapsed| S3Error::AnswerTimeout(timeout))?
 }
 
 struct DeadlineReader {

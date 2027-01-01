@@ -61,6 +61,45 @@ pub enum S3Error {
 }
 
 impl S3Error {
+    /// What an answer without success means. `code` is missing if the answer has no error XML of S3. `key` is the object
+    /// that the request named.
+    pub(crate) fn of_answer(
+        status: StatusCode,
+        code: Option<String>,
+        message: String,
+        retry_after: Option<Duration>,
+        key: Option<&str>,
+    ) -> Self {
+        if status == StatusCode::NOT_FOUND
+            && matches!(code.as_deref(), None | Some("NoSuchKey" | "NotFound"))
+            && let Some(key) = key
+        {
+            return Self::NotFound {
+                key: key.to_string(),
+            };
+        }
+        let code_is = |wanted| code.as_deref() == Some(wanted);
+        let status_number = status.as_u16();
+        if status == StatusCode::PRECONDITION_FAILED || code_is("PreconditionFailed") {
+            return Self::PreconditionFailed {
+                status: status_number,
+                message,
+            };
+        }
+        if status == StatusCode::RANGE_NOT_SATISFIABLE || code_is("InvalidRange") {
+            return Self::RangeNotSatisfiable {
+                status: status_number,
+                message,
+            };
+        }
+        Self::HttpStatus {
+            status: status_number,
+            code,
+            message,
+            retry_after,
+        }
+    }
+
     pub fn is_no_such_upload(&self) -> bool {
         matches!(self, Self::NotFound { .. })
             || matches!(self, Self::HttpStatus { code, .. } if code.as_deref() == Some("NoSuchUpload"))
@@ -108,14 +147,12 @@ impl S3Error {
     }
 
     /// Whether a write with a condition can be sent again, because S3 has certainly not done it: S3 wants fewer
-    /// requests, or there was no connection. A 503 without a code of S3 can come from a proxy while S3 is still at
-    /// work. If S3 has saved the object by then, a second request fails its condition, as if somebody else had written.
+    /// requests, or there was no connection. Any other 503 can come from a proxy, or while S3 is still at work.
+    /// If S3 has saved the object by then, a second request fails its condition, as if somebody else had written.
     pub(crate) fn is_retryable_for_conditional_write(&self) -> bool {
         match self {
             Self::HttpStatus { status, code, .. } => {
-                *status == 429
-                    || (*status == 503 && code.is_some())
-                    || matches!(code.as_deref(), Some("SlowDown" | "ServiceUnavailable"))
+                *status == 429 || matches!(code.as_deref(), Some("SlowDown" | "ServiceUnavailable"))
             }
             Self::Transport(err) => err.is_connect(),
             _ => false,
@@ -132,7 +169,71 @@ impl S3Error {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
+
+    #[rstest]
+    #[case::missing(404, None, Some("file"), "S3 object not found: file")]
+    #[case::missing_says_s3(404, Some("NoSuchKey"), Some("file"), "S3 object not found: file")]
+    #[case::other_thing_missing(
+        404,
+        Some("NoSuchUpload"),
+        Some("file"),
+        "S3 error (HTTP 404, code=NoSuchUpload): m"
+    )]
+    #[case::empty_code(404, Some(""), Some("file"), "S3 error (HTTP 404, code=): m")]
+    #[case::no_object_asked_for(404, None, None, "S3 error (HTTP 404, without a code of S3): m")]
+    #[case::missing_after_success(
+        200,
+        Some("NoSuchKey"),
+        Some("file"),
+        "S3 error (HTTP 200, code=NoSuchKey): m"
+    )]
+    #[case::condition(412, None, Some("file"), "S3 precondition failed (HTTP 412): m")]
+    #[case::condition_after_success(
+        200,
+        Some("PreconditionFailed"),
+        None,
+        "S3 precondition failed (HTTP 200): m"
+    )]
+    #[case::range(416, None, Some("file"), "S3 range not satisfiable (HTTP 416): m")]
+    #[case::range_says_s3(
+        400,
+        Some("InvalidRange"),
+        None,
+        "S3 range not satisfiable (HTTP 400): m"
+    )]
+    fn the_status_and_the_code_say_what_an_answer_means(
+        #[case] status: u16,
+        #[case] code: Option<&str>,
+        #[case] key: Option<&str>,
+        #[case] meaning: &str,
+    ) -> anyhow::Result<()> {
+        let status = StatusCode::from_u16(status)?;
+        let code = code.map(str::to_string);
+        let error = S3Error::of_answer(status, code, "m".to_string(), None, key);
+        assert_eq!(error.to_string(), meaning);
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::too_many_requests(429, None, true)]
+    #[case::slow_down(503, Some("SlowDown"), true)]
+    #[case::unavailable(503, Some("ServiceUnavailable"), true)]
+    #[case::without_a_code(503, None, false)]
+    #[case::other_code(503, Some("InternalError"), false)]
+    fn a_write_with_a_condition_goes_again_only_if_s3_wants_fewer_requests(
+        #[case] status: u16,
+        #[case] code: Option<&str>,
+        #[case] again: bool,
+    ) -> anyhow::Result<()> {
+        let status = StatusCode::from_u16(status)?;
+        let code = code.map(str::to_string);
+        let error = S3Error::of_answer(status, code, "m".to_string(), None, None);
+        assert_eq!(error.is_retryable_for_conditional_write(), again);
+        Ok(())
+    }
 
     #[test]
     fn the_text_has_the_code_of_s3_if_there_is_one() {

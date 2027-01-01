@@ -1,9 +1,8 @@
 //! The XML that S3 reads and writes.
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use bytes::Bytes;
-use http::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::answers::{
@@ -49,11 +48,11 @@ enum S3ErrorRootXml {
 }
 
 #[derive(Deserialize)]
-struct S3ErrorXml {
+pub struct S3ErrorXml {
     #[serde(rename = "Code", default)]
-    code: String,
+    pub code: String,
     #[serde(rename = "Message", default)]
-    message: String,
+    pub message: String,
 }
 
 #[derive(Deserialize)]
@@ -135,34 +134,10 @@ pub fn build_delete_objects_xml(keys: &[String]) -> Result<Bytes, S3Error> {
     Ok(Bytes::from(xml))
 }
 
-/// Detect top-level `<Error><Code>...</Code><Message>...</Message></Error>` in any S3 XML body
-/// (including HTTP `200 OK` responses from `CompleteMultipartUpload`!).
-pub fn try_parse_s3_xml_error(
-    xml: &str,
-    status: StatusCode,
-    retry_after: Option<Duration>,
-) -> Option<S3Error> {
-    let S3ErrorRootXml::Error(S3ErrorXml { code, message }) = quick_xml::de::from_str(xml).ok()?;
-
-    let status_u16 = status.as_u16();
-    if status == StatusCode::PRECONDITION_FAILED || code == "PreconditionFailed" {
-        return Some(S3Error::PreconditionFailed {
-            status: status_u16,
-            message,
-        });
-    }
-    if status == StatusCode::RANGE_NOT_SATISFIABLE || code == "InvalidRange" {
-        return Some(S3Error::RangeNotSatisfiable {
-            status: status_u16,
-            message,
-        });
-    }
-    Some(S3Error::HttpStatus {
-        status: status_u16,
-        code: Some(code),
-        message,
-        retry_after,
-    })
+/// The `<Error>` of S3, which can also come after the status 200. `None` if the body is anything else.
+pub fn read_error_xml(xml: &str) -> Option<S3ErrorXml> {
+    let S3ErrorRootXml::Error(error) = quick_xml::de::from_str(xml).ok()?;
+    Some(error)
 }
 
 pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, S3Error> {
@@ -262,7 +237,7 @@ pub fn parse_delete_objects_xml(xml: &str) -> Result<DeleteObjectsOutput, S3Erro
 
 #[cfg(test)]
 mod tests {
-    use anyhow::Result;
+    use anyhow::{Context as _, Result};
     use rstest::rstest;
 
     use super::*;
@@ -284,17 +259,14 @@ mod tests {
 
     #[test]
     fn xml_serde_handles_error_root_and_interleaved_delete_result() -> Result<()> {
-        // Only top-level <Error> matches try_parse_s3_xml_error (not CompleteMultipartUploadResult)
+        // Only top-level <Error> matches read_error_xml (not CompleteMultipartUploadResult)
         let ok_complete = r#"<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult><ETag>"abc"</ETag></CompleteMultipartUploadResult>"#;
-        assert!(try_parse_s3_xml_error(ok_complete, StatusCode::OK, None).is_none());
+        assert!(read_error_xml(ok_complete).is_none());
 
         let err_xml = r#"<?xml version="1.0" encoding="UTF-8"?><Error xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Code>InternalError</Code><Message>try again</Message></Error>"#;
-        let parsed_err = try_parse_s3_xml_error(err_xml, StatusCode::OK, None);
-        assert!(matches!(
-            parsed_err,
-            Some(S3Error::HttpStatus { status: 200, ref code, ref message, .. })
-                if code.as_deref() == Some("InternalError") && message == "try again"
-        ));
+        let error = read_error_xml(err_xml).context("no error found")?;
+        assert_eq!(error.code, "InternalError");
+        assert_eq!(error.message, "try again");
 
         // Interleaved <Deleted> and <Error> in <DeleteResult> (requires overlapped-lists)
         let interleaved = r#"<DeleteResult><Deleted><Key>a&amp;1</Key></Deleted><Error><Key>b</Key><Code>AccessDenied</Code><Message>denied</Message></Error><Deleted><Key>c</Key></Deleted></DeleteResult>"#;

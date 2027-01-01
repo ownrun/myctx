@@ -196,7 +196,8 @@ pub async fn qualify_s3_store(
         }
 
         // 9. Upload in parts: two of the smallest size that the limits allow, and a shorter last one
-        let non_final_len = (min_chunks_per_part(client.limits()) * LCB2_FULL_RECORD_BYTES) as usize;
+        let non_final_len =
+            (min_chunks_per_part(&connection.limits) * LCB2_FULL_RECORD_BYTES) as usize;
         let p1_bytes = Bytes::from(vec![0xAAu8; non_final_len]);
         let p2_bytes = Bytes::from(vec![0xBBu8; non_final_len]);
         let p3_bytes = Bytes::from(vec![0xCCu8; 256]);

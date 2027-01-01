@@ -141,50 +141,35 @@ impl BlobStoreGc for S3EncryptedGcStore {
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
         Box::pin(async move {
-            let mut key_to_ref: HashMap<String, BlobRef> = HashMap::with_capacity(blobs.len());
+            let mut left: HashMap<String, BlobRef> = HashMap::with_capacity(blobs.len());
             let mut keys: Vec<String> = Vec::with_capacity(blobs.len());
             blobs.iter().try_for_each(|b| {
                 let blob_id = b.blob_id_in(&self.store_name)?;
                 let key = self.location.blob_object_key(blob_id);
-                if key_to_ref.insert(key.clone(), b.clone()).is_none() {
+                if left.insert(key.clone(), b.clone()).is_none() {
                     keys.push(key);
                 }
                 Ok::<_, BlobError>(())
             })?;
 
-            let mut out = BlobDeleteBatchResult::default();
-            for chunk in keys.chunks(self.client.limits().max_deletions.get()) {
-                let res = self
-                    .client
-                    .delete_objects(chunk)
-                    .await
-                    .context("S3 DeleteObjects failed")?;
-                let mut accounted: std::collections::HashSet<String> =
-                    std::collections::HashSet::with_capacity(res.deleted.len() + res.errors.len());
-                res.deleted.into_iter().for_each(|del_key| {
-                    accounted.insert(del_key.clone());
-                    if let Some(bref) = key_to_ref.get(&del_key) {
-                        out.deleted.push(bref.clone());
-                    }
-                });
-                res.errors.into_iter().for_each(|err| {
-                    accounted.insert(err.key.clone());
-                    if let Some(bref) = key_to_ref.get(&err.key) {
-                        out.failed
-                            .push((bref.clone(), format!("{}: {}", err.code, err.message)));
-                    }
-                });
-                chunk.iter().for_each(|req_key| {
-                    if !accounted.contains(req_key)
-                        && let Some(bref) = key_to_ref.get(req_key)
-                    {
-                        out.failed.push((
-                            bref.clone(),
-                            "key omitted from S3 DeleteObjects response".to_string(),
-                        ));
-                    }
-                });
-            }
+            let answer = self
+                .client
+                .delete_objects(&keys)
+                .await
+                .context("S3 DeleteObjects failed")?;
+            let deleted = answer.deleted.iter();
+            let mut out = BlobDeleteBatchResult {
+                deleted: deleted.filter_map(|key| left.remove(key)).collect(),
+                failed: Vec::new(),
+            };
+            out.failed.extend(answer.errors.iter().filter_map(|err| {
+                let why = format!("{}: {}", err.code, err.message);
+                Some((left.remove(&err.key)?, why))
+            }));
+            out.failed.extend(keys.iter().filter_map(|key| {
+                let why = "key omitted from S3 DeleteObjects response".to_string();
+                Some((left.remove(key)?, why))
+            }));
             Ok(out)
         })
     }

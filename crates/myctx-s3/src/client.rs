@@ -6,29 +6,28 @@ use std::time::{Duration, SystemTime};
 use aws_credential_types::Credentials;
 use aws_sigv4::http_request::{
     PayloadChecksumKind, PercentEncodingMode, SessionTokenMode, SignableBody, SignableRequest,
-    SigningParams, SigningSettings, UriPathNormalizationMode, sign,
+    SigningParams, SigningSettings, UriPathNormalizationMode,
 };
 use aws_sigv4::sign::v4;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use bytes::Bytes;
-use futures_util::{Stream, TryStreamExt as _};
+use futures_util::Stream;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use md5::{Digest as _, Md5};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rand::RngExt as _;
-use url::Url;
 
 use crate::answers::{CompletedPart, DeleteObjectsOutput, HeadObjectOutput, ListObjectsV2Output};
 use crate::byte_range::{ByteRange, ContentRangeHeader};
-use crate::download::GetObjectOutput;
+use crate::download::{GetObjectOutput, read_bounded};
 use crate::error::S3Error;
 use crate::etag::{ETag, PutCondition};
-use crate::options::{S3Connection, S3Credentials, S3Limits, S3SseMode};
+use crate::options::{S3Connection, S3Credentials, S3SseMode};
 use crate::xml::{
-    build_complete_multipart_xml, build_delete_objects_xml, parse_complete_multipart_xml,
-    parse_delete_objects_xml, parse_initiate_multipart_upload_xml, parse_list_objects_v2_xml,
-    try_parse_s3_xml_error,
+    S3ErrorXml, build_complete_multipart_xml, build_delete_objects_xml,
+    parse_complete_multipart_xml, parse_delete_objects_xml, parse_initiate_multipart_upload_xml,
+    parse_list_objects_v2_xml, read_error_xml,
 };
 
 /// RFC 3986 unreserved character complement: encode everything except ALPHA / DIGIT / `-` / `.` / `_` / `~`.
@@ -56,80 +55,39 @@ const MAX_XML_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// AWS SigV4 S3 HTTP client over `reqwest` with streaming support.
 #[derive(Clone)]
 pub struct S3Client {
+    /// Limits each pause. All requests except a download also limit their whole time.
     http: reqwest::Client,
+    /// Has no limit for a pause. `read_timeout` also runs while a body is sent, and would end a streamed part of a
+    /// person with a slow connection long before `streaming_upload_timeout`.
     streaming_upload_http: reqwest::Client,
-    endpoint_url: Url,
-    region: String,
-    bucket: String,
-    path_style: bool,
-    sse: S3SseMode,
-    request_timeout: Duration,
     streaming_upload_timeout: Duration,
+    connection: S3Connection,
     credentials: S3Credentials,
-    limits: S3Limits,
 }
 
 impl fmt::Debug for S3Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("S3Client")
-            .field("endpoint_url", &self.endpoint_url.as_str())
-            .field("region", &self.region)
-            .field("bucket", &self.bucket)
-            .field("path_style", &self.path_style)
-            .field("sse", &self.sse)
+            .field("connection", &self.connection)
             .field("credentials", &self.credentials)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl S3Client {
     pub fn new(connection: &S3Connection, credentials: &S3Credentials) -> Result<Self, S3Error> {
-        let request_timeout = connection.request_timeout;
-        let streaming_upload_timeout = request_timeout.max(MIN_STREAMING_UPLOAD_TIMEOUT);
         let builder = || {
             reqwest::Client::builder()
                 .connect_timeout(connection.connect_timeout)
                 .redirect(reqwest::redirect::Policy::none())
         };
-        // `read_timeout` also runs while a body is sent. It would end a streamed part of a person
-        // with a slow connection long before `streaming_upload_timeout`.
-        let streaming_upload_http = builder().build()?;
-        let http = builder()
-            // Use `read_timeout` (per-chunk idle timeout) on the shared client so large streaming
-            // `GetObject` downloads are never cut off at `request_timeout`; bounded control
-            // operations still enforce a total per-request `.timeout(self.request_timeout)`.
-            .read_timeout(request_timeout)
-            .build()?;
-
         Ok(Self {
-            http,
-            streaming_upload_http,
-            endpoint_url: connection.endpoint.clone(),
-            region: connection.region.as_str().to_string(),
-            bucket: connection.bucket.as_str().to_string(),
-            path_style: connection.path_style,
-            sse: connection.sse,
-            request_timeout,
-            streaming_upload_timeout,
+            http: builder().read_timeout(connection.request_timeout).build()?,
+            streaming_upload_http: builder().build()?,
+            streaming_upload_timeout: connection.request_timeout.max(MIN_STREAMING_UPLOAD_TIMEOUT),
+            connection: connection.clone(),
             credentials: credentials.clone(),
-            limits: connection.limits,
         })
-    }
-
-    pub fn limits(&self) -> &S3Limits {
-        &self.limits
-    }
-
-    /// Return the total per-part timeout applied to streaming uploads (`upload_part_stream`).
-    fn streaming_upload_timeout(&self) -> Duration {
-        self.streaming_upload_timeout
-    }
-
-    /// Override the total per-part timeout applied to streaming uploads (`upload_part_stream`).
-    #[cfg(test)]
-    fn with_streaming_upload_timeout(mut self, timeout: Duration) -> Self {
-        self.streaming_upload_timeout = timeout.max(Duration::from_millis(1));
-        self
     }
 
     /// `PutObject`: `PUT /<key>` with optional strict conditional CAS (`If-None-Match: *` or
@@ -142,44 +100,42 @@ impl S3Client {
         body: Bytes,
         condition: PutCondition,
     ) -> Result<ETag, S3Error> {
-        let is_conditional = !matches!(condition, PutCondition::Always);
-        let condition_header = match condition {
-            PutCondition::Always => None,
-            PutCondition::IfAbsent => Some(("if-none-match", "*".to_string())),
-            PutCondition::IfUnchanged(etag) => Some(("if-match", etag.into_inner())),
+        type CanRetry = fn(&S3Error) -> bool;
+        let conditional: CanRetry = S3Error::is_retryable_for_conditional_write;
+        let (condition, can_retry) = match condition {
+            PutCondition::Always => (None, S3Error::is_retryable as CanRetry),
+            PutCondition::IfAbsent => (Some(("if-none-match", "*".to_string())), conditional),
+            PutCondition::IfUnchanged(etag) => (Some(("if-match", etag.into_inner())), conditional),
         };
+        let mut headers = self.new_object_headers();
+        headers.push(("content-length", body.len().to_string()));
+        headers.extend(condition);
 
-        let attempt = || {
-            let body = body.clone();
-            let cond = condition_header.clone();
-            async move {
-                let mut extra_headers =
-                    vec![("content-type", "application/octet-stream".to_string())];
-                if self.sse == S3SseMode::Aes256 {
-                    extra_headers.push(("x-amz-server-side-encryption", "AES256".to_string()));
-                }
-                if let Some((k, v)) = cond {
-                    extra_headers.push((k, v));
-                }
-                extra_headers.push(("content-length", body.len().to_string()));
-
-                let resp = self
-                    .send_signed_buffered(Method::PUT, Some(key), &[], &extra_headers, body)
-                    .await?;
-                let status = resp.status();
-                if status.is_success() {
-                    return extract_required_etag(resp.headers(), "PutObject");
-                }
-                Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
-            }
+        let attempt = || async {
+            let resp = self
+                .send_buffered(Method::PUT, Some(key), &[], &headers, body.clone())
+                .await?;
+            self.read_saved_etag(resp, key).await
         };
+        self.retry_loop_if(attempt, can_retry).await
+    }
 
-        if is_conditional {
-            self.retry_loop_if(attempt, S3Error::is_retryable_for_conditional_write)
-                .await
-        } else {
-            self.retry_loop(attempt).await
+    /// For each way to create an object.
+    fn new_object_headers(&self) -> Vec<(&'static str, String)> {
+        let encrypted = self.connection.sse == S3SseMode::Aes256;
+        [("content-type", "application/octet-stream".to_string())]
+            .into_iter()
+            .chain(encrypted.then(|| ("x-amz-server-side-encryption", "AES256".to_string())))
+            .collect()
+    }
+
+    /// The ETag of what S3 has just saved.
+    async fn read_saved_etag(&self, resp: reqwest::Response, key: &str) -> Result<ETag, S3Error> {
+        if !resp.status().is_success() {
+            return Err(self.read_error(resp, Some(key)).await);
         }
+        extract_optional_etag(resp.headers())?
+            .ok_or_else(|| S3Error::Protocol(format!("S3 saved {key} without naming its ETag")))
     }
 
     /// `GetObject`: `GET /<key>` of a whole object.
@@ -188,7 +144,7 @@ impl S3Client {
         Ok(GetObjectOutput::new(
             extract_optional_etag(resp.headers())?,
             parse_content_length(resp.headers())?,
-            self.request_timeout,
+            self.connection.request_timeout,
             resp,
         ))
     }
@@ -214,7 +170,7 @@ impl S3Client {
         let length = parse_content_length(resp.headers())?;
         match parse_content_range(resp.headers())? {
             Some(found) if range.is(found, length) => Ok((
-                GetObjectOutput::new(etag, length, self.request_timeout, resp),
+                GetObjectOutput::new(etag, length, self.connection.request_timeout, resp),
                 found.total,
             )),
             found => Err(S3Error::OtherRange {
@@ -233,16 +189,17 @@ impl S3Client {
         wanted: StatusCode,
     ) -> Result<reqwest::Response, S3Error> {
         self.retry_loop(|| async move {
-            let resp = self
-                .send_signed_buffered_inner(
-                    Method::GET,
-                    Some(key),
-                    &[],
-                    headers,
-                    Bytes::new(),
-                    false,
-                )
-                .await?;
+            // Only each pause is limited, because nobody knows here how long a large download may take.
+            // `GetObjectOutput` has the limits for the contents.
+            let request = self.signed_request(
+                &self.http,
+                Method::GET,
+                Some(key),
+                &[],
+                headers,
+                SignableBody::Bytes(&[]),
+            )?;
+            let resp = request.send().await?;
             let status = resp.status();
             if status == wanted {
                 return Ok(resp);
@@ -252,7 +209,7 @@ impl S3Client {
                     "S3 returned 200 OK instead of 206 Partial Content for Range GET on {key}"
                 )));
             }
-            Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
+            Err(self.read_error(resp, Some(key)).await)
         })
         .await
     }
@@ -265,29 +222,59 @@ impl S3Client {
     ) -> Result<String, S3Error> {
         let status = resp.status();
         if !status.is_success() {
-            return Err(parse_error_response(status, resp, key, self.request_timeout).await);
+            return Err(self.read_error(resp, key).await);
         }
-        let body = read_bounded_xml_body(resp, self.request_timeout).await?;
-        match try_parse_s3_xml_error(&body, status, None) {
-            Some(err) => Err(err),
+        let body = self.read_text(resp).await?;
+        match read_error_xml(&body) {
+            Some(S3ErrorXml { code, message }) => {
+                Err(S3Error::of_answer(status, Some(code), message, None, key))
+            }
             None => Ok(body),
         }
+    }
+
+    async fn read_text(&self, resp: reqwest::Response) -> Result<String, S3Error> {
+        let body = read_bounded(resp, MAX_XML_BODY_BYTES, self.connection.request_timeout).await?;
+        String::from_utf8(body).map_err(|_not_text| {
+            S3Error::Protocol("S3 XML response is not valid UTF-8".to_string())
+        })
+    }
+
+    /// Why S3 refused a request. An answer that cannot be read still has its status.
+    async fn read_error(&self, resp: reqwest::Response, key: Option<&str>) -> S3Error {
+        let status = resp.status();
+        let retry_after = parse_retry_after(resp.headers());
+        let body = self.read_text(resp).await.unwrap_or_else(|err| {
+            tracing::warn!(
+                %status,
+                error = %format!("{:#}", anyhow::Error::from(err)),
+                "failed to read why S3 refused a request"
+            );
+            String::new()
+        });
+        let (code, message) = match read_error_xml(&body) {
+            Some(S3ErrorXml { code, message }) => (Some(code), message),
+            None if body.trim().is_empty() => {
+                let reason = status.canonical_reason().unwrap_or("HTTP error");
+                (None, reason.to_string())
+            }
+            None => (None, body.chars().take(256).collect()),
+        };
+        S3Error::of_answer(status, code, message, retry_after, key)
     }
 
     /// `HeadObject`: `HEAD /<key>`, returning `Ok(None)` on `404`.
     pub async fn head_object(&self, key: &str) -> Result<Option<HeadObjectOutput>, S3Error> {
         self.retry_loop(|| async move {
             let resp = self
-                .send_signed_buffered(Method::HEAD, Some(key), &[], &[], Bytes::new())
+                .send_buffered(Method::HEAD, Some(key), &[], &[], Bytes::new())
                 .await?;
             let status = resp.status();
             if status == StatusCode::NOT_FOUND {
                 return Ok(None);
             }
             if !status.is_success() {
-                return Err(
-                    parse_error_response(status, resp, Some(key), self.request_timeout).await,
-                );
+                return Err(self.read_error(resp, Some(key)).await);
             }
             let headers = resp.headers();
             let content_length = parse_content_length(headers)?.ok_or_else(|| {
@@ -306,30 +293,27 @@ impl S3Client {
     pub async fn delete_object(&self, key: &str) -> Result<(), S3Error> {
         self.retry_loop(|| async move {
             let resp = self
-                .send_signed_buffered(Method::DELETE, Some(key), &[], &[], Bytes::new())
+                .send_buffered(Method::DELETE, Some(key), &[], &[], Bytes::new())
                 .await?;
             let status = resp.status();
             if status.is_success() || status == StatusCode::NOT_FOUND {
                 return Ok(());
             }
-            Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
+            Err(self.read_error(resp, Some(key)).await)
         })
         .await
     }
 
     /// `CreateMultipartUpload`: `POST /<key>?uploads`, returning `UploadId`.
     pub async fn create_multipart_upload(&self, key: &str) -> Result<String, S3Error> {
-        self.retry_loop(|| async move {
-            let mut extra_headers = vec![("content-type", "application/octet-stream".to_string())];
-            if self.sse == S3SseMode::Aes256 {
-                extra_headers.push(("x-amz-server-side-encryption", "AES256".to_string()));
-            }
+        let headers = self.new_object_headers();
+        self.retry_loop(|| async {
             let resp = self
-                .send_signed_buffered(
+                .send_buffered(
                     Method::POST,
                     Some(key),
                     &[("uploads", "")],
-                    &extra_headers,
+                    &headers,
                     Bytes::new(),
                 )
                 .await?;
@@ -337,16 +321,6 @@ impl S3Client {
             parse_initiate_multipart_upload_xml(&body)
         })
         .await
-    }
-
-    fn check_part_number(&self, part_number: u32) -> Result<(), S3Error> {
-        let max_parts = self.limits.max_parts.get();
-        if (1..=max_parts).contains(&part_number) {
-            return Ok(());
-        }
-        Err(S3Error::Protocol(format!(
-            "invalid S3 multipart part_number {part_number} (expected 1..={max_parts})"
-        )))
     }
 
     /// `UploadPart` (buffered): `PUT /<key>?partNumber=N&uploadId=ID`.
@@ -358,29 +332,15 @@ impl S3Client {
         part_number: u32,
         body: Bytes,
     ) -> Result<CompletedPart, S3Error> {
-        self.check_part_number(part_number)?;
-        let part_num_str = part_number.to_string();
-        self.retry_loop(|| {
-            let body = body.clone();
-            let part_num_str = part_num_str.clone();
-            async move {
-                let extra_headers = vec![("content-length", body.len().to_string())];
-                let resp = self
-                    .send_signed_buffered(
-                        Method::PUT,
-                        Some(key),
-                        &[("partNumber", &part_num_str), ("uploadId", upload_id)],
-                        &extra_headers,
-                        body,
-                    )
-                    .await?;
-                let status = resp.status();
-                if status.is_success() {
-                    let etag = extract_required_etag(resp.headers(), "UploadPart")?;
-                    return Ok(CompletedPart { part_number, etag });
-                }
-                Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
-            }
+        let number = part_number.to_string();
+        let headers = [("content-length", body.len().to_string())];
+        self.retry_loop(|| async {
+            let query = [("partNumber", number.as_str()), ("uploadId", upload_id)];
+            let resp = self
+                .send_buffered(Method::PUT, Some(key), &query, &headers, body.clone())
+                .await?;
+            let etag = self.read_saved_etag(resp, key).await?;
+            Ok(CompletedPart { part_number, etag })
         })
         .await
     }
@@ -394,24 +354,22 @@ impl S3Client {
         content_length: u64,
         body: impl Stream<Item = std::io::Result<Bytes>> + Send + 'static,
     ) -> Result<CompletedPart, S3Error> {
-        self.check_part_number(part_number)?;
-        let part_num_str = part_number.to_string();
-        let extra_headers = vec![("content-length", content_length.to_string())];
+        let number = part_number.to_string();
         let resp = self
-            .send_signed_streaming(
+            .signed_request(
+                &self.streaming_upload_http,
                 Method::PUT,
                 Some(key),
-                &[("partNumber", &part_num_str), ("uploadId", upload_id)],
-                &extra_headers,
-                reqwest::Body::wrap_stream(body),
-            )
+                &[("partNumber", &number), ("uploadId", upload_id)],
+                &[("content-length", content_length.to_string())],
+                SignableBody::UnsignedPayload,
+            )?
+            .timeout(self.streaming_upload_timeout)
+            .body(reqwest::Body::wrap_stream(body))
+            .send()
             .await?;
-        let status = resp.status();
-        if status.is_success() {
-            let etag = extract_required_etag(resp.headers(), "UploadPart")?;
-            return Ok(CompletedPart { part_number, etag });
-        }
-        Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
+        let etag = self.read_saved_etag(resp, key).await?;
+        Ok(CompletedPart { part_number, etag })
     }
 
     /// `CompleteMultipartUpload`: `POST /<key>?uploadId=ID`, with `parts` in the order of their numbers.
@@ -431,7 +389,7 @@ impl S3Client {
         // S3 may have already committed the object and a retry would return 404 NoSuchUpload.
         // The caller has to look at the object to learn what happened.
         let resp = self
-            .send_signed_buffered(
+            .send_buffered(
                 Method::POST,
                 Some(key),
                 &[("uploadId", upload_id)],
@@ -447,7 +405,7 @@ impl S3Client {
     pub async fn abort_multipart_upload(&self, key: &str, upload_id: &str) -> Result<(), S3Error> {
         self.retry_loop(|| async move {
             let resp = self
-                .send_signed_buffered(
+                .send_buffered(
                     Method::DELETE,
                     Some(key),
                     &[("uploadId", upload_id)],
@@ -459,7 +417,7 @@ impl S3Client {
             if status.is_success() || status == StatusCode::NOT_FOUND {
                 return Ok(());
             }
-            let err = parse_error_response(status, resp, Some(key), self.request_timeout).await;
+            let err = self.read_error(resp, Some(key)).await;
             if err.is_no_such_upload() {
                 return Ok(());
             }
@@ -475,271 +433,101 @@ impl S3Client {
         continuation_token: Option<&str>,
         max_keys: usize,
     ) -> Result<ListObjectsV2Output, S3Error> {
-        let max_keys_clamped = max_keys.clamp(1, 1000).to_string();
-        let token_owned = continuation_token.map(str::to_string);
-        self.retry_loop(|| {
-            let max_keys_clamped = max_keys_clamped.clone();
-            let token_owned = token_owned.clone();
-            async move {
-                let mut query: Vec<(&str, &str)> =
-                    vec![("list-type", "2"), ("max-keys", &max_keys_clamped)];
-                if !prefix.is_empty() {
-                    query.push(("prefix", prefix));
-                }
-                if let Some(ref tok) = token_owned {
-                    query.push(("continuation-token", tok));
-                }
-                let resp = self
-                    .send_signed_buffered(Method::GET, None, &query, &[], Bytes::new())
-                    .await?;
-                let body = self.read_xml(resp, None).await?;
-                parse_list_objects_v2_xml(&body)
-            }
+        let max_keys = max_keys.clamp(1, 1000).to_string();
+        let query: Vec<(&str, &str)> = [("list-type", "2"), ("max-keys", &max_keys)]
+            .into_iter()
+            .chain((!prefix.is_empty()).then_some(("prefix", prefix)))
+            .chain(continuation_token.map(|token| ("continuation-token", token)))
+            .collect();
+        self.retry_loop(|| async {
+            let resp = self
+                .send_buffered(Method::GET, None, &query, &[], Bytes::new())
+                .await?;
+            let body = self.read_xml(resp, None).await?;
+            parse_list_objects_v2_xml(&body)
         })
         .await
+    }
+
+    /// Deletes all `keys`, with as many requests as the provider needs for them. After an error, nobody knows which of
+    /// them are deleted.
+    pub async fn delete_objects(&self, keys: &[String]) -> Result<DeleteObjectsOutput, S3Error> {
+        let mut out = DeleteObjectsOutput::default();
+        for keys in keys.chunks(self.connection.limits.max_deletions.get()) {
+            let DeleteObjectsOutput { deleted, errors } = self.delete_in_one_request(keys).await?;
+            out.deleted.extend(deleted);
+            out.errors.extend(errors);
+        }
+        Ok(out)
     }
 
     /// `DeleteObjects`: `POST /?delete` with `Content-MD5` and `<DeleteResult><Error>` reporting.
-    pub async fn delete_objects(&self, keys: &[String]) -> Result<DeleteObjectsOutput, S3Error> {
-        if keys.is_empty() {
-            return Ok(DeleteObjectsOutput::default());
-        }
-        let max_deletions = self.limits.max_deletions.get();
-        if keys.len() > max_deletions {
-            return Err(S3Error::Protocol(format!(
-                "DeleteObjects batch size {} exceeds S3 maximum {max_deletions}",
-                keys.len()
-            )));
-        }
+    async fn delete_in_one_request(&self, keys: &[String]) -> Result<DeleteObjectsOutput, S3Error> {
         let xml_body = build_delete_objects_xml(keys)?;
-        let md5_digest = Md5::digest(&xml_body);
-        let content_md5 = BASE64_STANDARD.encode(md5_digest);
-
-        self.retry_loop(|| {
-            let xml_body = xml_body.clone();
-            let content_md5 = content_md5.clone();
-            async move {
-                let extra_headers = vec![
-                    ("content-type", "application/xml".to_string()),
-                    ("content-md5", content_md5),
-                    ("content-length", xml_body.len().to_string()),
-                ];
-                let resp = self
-                    .send_signed_buffered(
-                        Method::POST,
-                        None,
-                        &[("delete", "")],
-                        &extra_headers,
-                        xml_body,
-                    )
-                    .await?;
-                let body = self.read_xml(resp, None).await?;
-                parse_delete_objects_xml(&body)
-            }
+        let headers = [
+            ("content-type", "application/xml".to_string()),
+            (
+                "content-md5",
+                BASE64_STANDARD.encode(Md5::digest(&xml_body)),
+            ),
+            ("content-length", xml_body.len().to_string()),
+        ];
+        self.retry_loop(|| async {
+            let resp = self
+                .send_buffered(
+                    Method::POST,
+                    None,
+                    &[("delete", "")],
+                    &headers,
+                    xml_body.clone(),
+                )
+                .await?;
+            let body = self.read_xml(resp, None).await?;
+            parse_delete_objects_xml(&body)
         })
         .await
     }
 
-    fn build_request_url_and_host(
+    /// A request with its address, its headers and its signature. It has neither a body nor a limit for its whole time yet.
+    fn signed_request(
         &self,
-        key: Option<&str>,
-        query: &[(&str, &str)],
-    ) -> Result<(String, String), S3Error> {
-        let scheme = self.endpoint_url.scheme();
-        let base_host = self
-            .endpoint_url
-            .host_str()
-            .ok_or_else(|| S3Error::Protocol("S3 endpoint URL missing host".to_string()))?;
-        let host_only = if self.path_style {
-            base_host.to_string()
-        } else {
-            format!("{}.{base_host}", self.bucket)
-        };
-        let host_header = match self.endpoint_url.port() {
-            Some(port) => format!("{host_only}:{port}"),
-            None => host_only,
-        };
-
-        let base_path = self.endpoint_url.path().trim_end_matches('/');
-        let encoded_key = key.map(encode_s3_key_path);
-        let full_path = if self.path_style {
-            let encoded_bucket = rfc3986_encode(&self.bucket);
-            match encoded_key {
-                Some(ref k) if !k.is_empty() => format!("{base_path}/{encoded_bucket}/{k}"),
-                _ => format!("{base_path}/{encoded_bucket}"),
-            }
-        } else {
-            match encoded_key {
-                Some(ref k) if !k.is_empty() => format!("{base_path}/{k}"),
-                _ if base_path.is_empty() => "/".to_string(),
-                _ => base_path.to_string(),
-            }
-        };
-
-        let mut url = format!("{scheme}://{host_header}{full_path}");
-        if !query.is_empty() {
-            let mut encoded_pairs: Vec<(String, String)> = query
-                .iter()
-                .map(|(k, v)| (rfc3986_encode(k), rfc3986_encode(v)))
-                .collect();
-            encoded_pairs.sort();
-            url.push('?');
-            encoded_pairs.iter().enumerate().for_each(|(idx, (k, v))| {
-                if idx > 0 {
-                    url.push('&');
-                }
-                url.push_str(k);
-                url.push('=');
-                url.push_str(v);
-            });
-        }
-
-        Ok((url, host_header))
-    }
-
-    fn sign_request(
-        &self,
-        method: &Method,
-        url: &str,
-        host_header: &str,
-        extra_headers: &[(&str, String)],
-        signable_body: SignableBody<'_>,
-    ) -> Result<HeaderMap, S3Error> {
-        let mut signing_settings = SigningSettings::default();
-        signing_settings.percent_encoding_mode = PercentEncodingMode::Single;
-        signing_settings.uri_path_normalization_mode = UriPathNormalizationMode::Disabled;
-        signing_settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
-        signing_settings.session_token_mode = SessionTokenMode::Include;
-
-        let mut headers_to_sign: Vec<(&str, &str)> = Vec::with_capacity(extra_headers.len() + 1);
-        headers_to_sign.push(("host", host_header));
-        extra_headers.iter().for_each(|(k, v)| {
-            headers_to_sign.push((*k, v.as_str()));
-        });
-
-        let signable_req = SignableRequest::new(
-            method.as_str(),
-            url,
-            headers_to_sign.iter().copied(),
-            signable_body,
-        )
-        .map_err(|err| S3Error::Signing(err.into()))?;
-
-        let (instructions, _sig) = self
-            .credentials
-            .secret_access_key
-            .as_ref()
-            .expose_to(|secret_access_key| {
-                let identity = Credentials::new(
-                    self.credentials.access_key_id.as_ref().expose(),
-                    secret_access_key,
-                    self.credentials
-                        .session_token
-                        .as_ref()
-                        .map(|t| t.as_ref().expose().to_string()),
-                    None,
-                    "myctx-s3",
-                )
-                .into();
-                let signing_params: SigningParams<'_> = v4::SigningParams::builder()
-                    .identity(&identity)
-                    .region(&self.region)
-                    .name("s3")
-                    .time(SystemTime::now())
-                    .settings(signing_settings)
-                    .build()
-                    .map_err(|err| S3Error::Signing(err.into()))?
-                    .into();
-                sign(signable_req, &signing_params).map_err(|err| S3Error::Signing(err.into()))
-            })?
-            .into_parts();
-
-        let mut header_map = HeaderMap::new();
-        extra_headers.iter().try_for_each(|(k, v)| {
-            let name =
-                HeaderName::from_bytes(k.as_bytes()).map_err(|err| S3Error::Signing(err.into()))?;
-            let val = HeaderValue::from_str(v).map_err(|err| S3Error::Signing(err.into()))?;
-            header_map.insert(name, val);
-            Ok::<_, S3Error>(())
-        })?;
-        instructions.headers().into_iter().try_for_each(|(k, v)| {
-            let name =
-                HeaderName::from_bytes(k.as_bytes()).map_err(|err| S3Error::Signing(err.into()))?;
-            let mut val = HeaderValue::from_str(v).map_err(|err| S3Error::Signing(err.into()))?;
-            if k.eq_ignore_ascii_case("authorization")
-                || k.eq_ignore_ascii_case("x-amz-security-token")
-            {
-                val.set_sensitive(true);
-            }
-            header_map.insert(name, val);
-            Ok::<_, S3Error>(())
-        })?;
-        Ok(header_map)
-    }
-
-    async fn send_signed_buffered(
-        &self,
+        http: &reqwest::Client,
         method: Method,
         key: Option<&str>,
         query: &[(&str, &str)],
-        extra_headers: &[(&str, String)],
-        body: Bytes,
-    ) -> Result<reqwest::Response, S3Error> {
-        self.send_signed_buffered_inner(method, key, query, extra_headers, body, true)
-            .await
-    }
-
-    async fn send_signed_buffered_inner(
-        &self,
-        method: Method,
-        key: Option<&str>,
-        query: &[(&str, &str)],
-        extra_headers: &[(&str, String)],
-        body: Bytes,
-        apply_total_timeout: bool,
-    ) -> Result<reqwest::Response, S3Error> {
-        let (url, host_header) = self.build_request_url_and_host(key, query)?;
-        let header_map = self.sign_request(
+        headers: &[(&str, String)],
+        body: SignableBody<'_>,
+    ) -> Result<reqwest::RequestBuilder, S3Error> {
+        let (url, host) = url_and_host(&self.connection, key, query)?;
+        let region = self.connection.region.as_str();
+        let headers = sign(
+            &self.credentials,
+            region,
             &method,
             &url,
-            &host_header,
-            extra_headers,
-            SignableBody::Bytes(&body),
+            &host,
+            headers,
+            body,
         )?;
-        let mut req = self.http.request(method, &url).headers(header_map);
-        if apply_total_timeout {
-            req = req.timeout(self.request_timeout);
-        }
+        Ok(http.request(method, &url).headers(headers))
+    }
+
+    async fn send_buffered(
+        &self,
+        method: Method,
+        key: Option<&str>,
+        query: &[(&str, &str)],
+        headers: &[(&str, String)],
+        body: Bytes,
+    ) -> Result<reqwest::Response, S3Error> {
+        let signed = SignableBody::Bytes(&body);
+        let mut request = self
+            .signed_request(&self.http, method, key, query, headers, signed)?
+            .timeout(self.connection.request_timeout);
         if !body.is_empty() {
-            req = req.body(body);
+            request = request.body(body);
         }
-        req.send().await.map_err(S3Error::Transport)
-    }
-
-    async fn send_signed_streaming(
-        &self,
-        method: Method,
-        key: Option<&str>,
-        query: &[(&str, &str)],
-        extra_headers: &[(&str, String)],
-        body: reqwest::Body,
-    ) -> Result<reqwest::Response, S3Error> {
-        let (url, host_header) = self.build_request_url_and_host(key, query)?;
-        let header_map = self.sign_request(
-            &method,
-            &url,
-            &host_header,
-            extra_headers,
-            SignableBody::UnsignedPayload,
-        )?;
-        self.streaming_upload_http
-            .request(method, &url)
-            .headers(header_map)
-            .timeout(self.streaming_upload_timeout())
-            .body(body)
-            .send()
-            .await
-            .map_err(S3Error::Transport)
+        Ok(request.send().await?)
     }
 
     async fn retry_loop<T, F, Fut>(&self, op: F) -> Result<T, S3Error>
@@ -779,6 +567,143 @@ impl S3Client {
     }
 }
 
+fn url_and_host(
+    connection: &S3Connection,
+    key: Option<&str>,
+    query: &[(&str, &str)],
+) -> Result<(String, String), S3Error> {
+    let scheme = connection.endpoint.scheme();
+    let base_host = connection
+        .endpoint
+        .host_str()
+        .ok_or_else(|| S3Error::Protocol("S3 endpoint URL missing host".to_string()))?;
+    let host_only = if connection.path_style {
+        base_host.to_string()
+    } else {
+        format!("{}.{base_host}", connection.bucket)
+    };
+    let host_header = match connection.endpoint.port() {
+        Some(port) => format!("{host_only}:{port}"),
+        None => host_only,
+    };
+
+    let base_path = connection.endpoint.path().trim_end_matches('/');
+    let encoded_key = key.map(encode_s3_key_path);
+    let full_path = if connection.path_style {
+        let encoded_bucket = rfc3986_encode(&connection.bucket);
+        match encoded_key {
+            Some(ref k) if !k.is_empty() => format!("{base_path}/{encoded_bucket}/{k}"),
+            _ => format!("{base_path}/{encoded_bucket}"),
+        }
+    } else {
+        match encoded_key {
+            Some(ref k) if !k.is_empty() => format!("{base_path}/{k}"),
+            _ if base_path.is_empty() => "/".to_string(),
+            _ => base_path.to_string(),
+        }
+    };
+
+    let mut url = format!("{scheme}://{host_header}{full_path}");
+    if !query.is_empty() {
+        let mut encoded_pairs: Vec<(String, String)> = query
+            .iter()
+            .map(|(k, v)| (rfc3986_encode(k), rfc3986_encode(v)))
+            .collect();
+        encoded_pairs.sort();
+        url.push('?');
+        encoded_pairs.iter().enumerate().for_each(|(idx, (k, v))| {
+            if idx > 0 {
+                url.push('&');
+            }
+            url.push_str(k);
+            url.push('=');
+            url.push_str(v);
+        });
+    }
+
+    Ok((url, host_header))
+}
+
+fn sign(
+    credentials: &S3Credentials,
+    region: &str,
+    method: &Method,
+    url: &str,
+    host_header: &str,
+    extra_headers: &[(&str, String)],
+    signable_body: SignableBody<'_>,
+) -> Result<HeaderMap, S3Error> {
+    let mut signing_settings = SigningSettings::default();
+    signing_settings.percent_encoding_mode = PercentEncodingMode::Single;
+    signing_settings.uri_path_normalization_mode = UriPathNormalizationMode::Disabled;
+    signing_settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
+    signing_settings.session_token_mode = SessionTokenMode::Include;
+
+    let mut headers_to_sign: Vec<(&str, &str)> = Vec::with_capacity(extra_headers.len() + 1);
+    headers_to_sign.push(("host", host_header));
+    extra_headers.iter().for_each(|(k, v)| {
+        headers_to_sign.push((*k, v.as_str()));
+    });
+
+    let signable_req = SignableRequest::new(
+        method.as_str(),
+        url,
+        headers_to_sign.iter().copied(),
+        signable_body,
+    )
+    .map_err(|err| S3Error::Signing(err.into()))?;
+
+    let (instructions, _sig) = credentials
+        .secret_access_key
+        .as_ref()
+        .expose_to(|secret_access_key| {
+            let identity = Credentials::new(
+                credentials.access_key_id.as_ref().expose(),
+                secret_access_key,
+                credentials
+                    .session_token
+                    .as_ref()
+                    .map(|t| t.as_ref().expose().to_string()),
+                None,
+                "myctx-s3",
+            )
+            .into();
+            let signing_params: SigningParams<'_> = v4::SigningParams::builder()
+                .identity(&identity)
+                .region(region)
+                .name("s3")
+                .time(SystemTime::now())
+                .settings(signing_settings)
+                .build()
+                .map_err(|err| S3Error::Signing(err.into()))?
+                .into();
+            aws_sigv4::http_request::sign(signable_req, &signing_params)
+                .map_err(|err| S3Error::Signing(err.into()))
+        })?
+        .into_parts();
+
+    let mut header_map = HeaderMap::new();
+    extra_headers.iter().try_for_each(|(k, v)| {
+        let name =
+            HeaderName::from_bytes(k.as_bytes()).map_err(|err| S3Error::Signing(err.into()))?;
+        let val = HeaderValue::from_str(v).map_err(|err| S3Error::Signing(err.into()))?;
+        header_map.insert(name, val);
+        Ok::<_, S3Error>(())
+    })?;
+    instructions.headers().into_iter().try_for_each(|(k, v)| {
+        let name =
+            HeaderName::from_bytes(k.as_bytes()).map_err(|err| S3Error::Signing(err.into()))?;
+        let mut val = HeaderValue::from_str(v).map_err(|err| S3Error::Signing(err.into()))?;
+        if k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("x-amz-security-token")
+        {
+            val.set_sensitive(true);
+        }
+        header_map.insert(name, val);
+        Ok::<_, S3Error>(())
+    })?;
+    Ok(header_map)
+}
+
 fn rfc3986_encode(input: &str) -> String {
     utf8_percent_encode(input, RFC3986_ENCODE_SET).to_string()
 }
@@ -816,11 +741,6 @@ fn extract_optional_etag(headers: &HeaderMap) -> Result<Option<ETag>, S3Error> {
     Ok(Some(ETag::try_new(s)?))
 }
 
-fn extract_required_etag(headers: &HeaderMap, op: &str) -> Result<ETag, S3Error> {
-    extract_optional_etag(headers)?
-        .ok_or_else(|| S3Error::Protocol(format!("S3 {op} response missing ETag header")))
-}
-
 fn parse_content_length(headers: &HeaderMap) -> Result<Option<u64>, S3Error> {
     let Some(val) = headers.get(http::header::CONTENT_LENGTH) else {
         return Ok(None);
@@ -852,98 +772,9 @@ fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
         .map(|secs| Duration::from_secs(secs).min(MAX_BACKOFF))
 }
 
-async fn read_bounded_xml_body(
-    resp: reqwest::Response,
-    body_timeout: Duration,
-) -> Result<String, S3Error> {
-    tokio::time::timeout(body_timeout, async move {
-        let mut out = Vec::new();
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.try_next().await.map_err(S3Error::Transport)? {
-            if out.len().saturating_add(chunk.len()) > MAX_XML_BODY_BYTES {
-                return Err(S3Error::Protocol(format!(
-                    "S3 XML response exceeded {MAX_XML_BODY_BYTES} byte limit"
-                )));
-            }
-            out.extend_from_slice(&chunk);
-        }
-        String::from_utf8(out).map_err(|_not_text| {
-            S3Error::Protocol("S3 XML response is not valid UTF-8".to_string())
-        })
-    })
-    .await
-    .map_err(|_elapsed| S3Error::AnswerTimeout(body_timeout))?
-}
-
-async fn parse_error_response(
-    status: StatusCode,
-    resp: reqwest::Response,
-    key: Option<&str>,
-    body_timeout: Duration,
-) -> S3Error {
-    let retry_after = parse_retry_after(resp.headers());
-    let body = match read_bounded_xml_body(resp, body_timeout).await {
-        Ok(body) => body,
-        Err(err) => {
-            tracing::warn!(
-                %status,
-                error = %format!("{:#}", anyhow::Error::from(err)),
-                "failed to read why S3 refused a request"
-            );
-            String::new()
-        }
-    };
-    if let Some(err) = try_parse_s3_xml_error(&body, status, retry_after) {
-        if status == StatusCode::NOT_FOUND
-            && let Some(k) = key
-            && matches!(
-                &err,
-                S3Error::HttpStatus { code: Some(code), .. } if code == "NoSuchKey" || code == "NotFound"
-            )
-        {
-            return S3Error::NotFound { key: k.to_string() };
-        }
-        return err;
-    }
-
-    let status_u16 = status.as_u16();
-    let message = if body.trim().is_empty() {
-        status
-            .canonical_reason()
-            .unwrap_or("HTTP error")
-            .to_string()
-    } else {
-        body.chars().take(256).collect()
-    };
-
-    if status == StatusCode::NOT_FOUND
-        && let Some(k) = key
-    {
-        return S3Error::NotFound { key: k.to_string() };
-    }
-    if status == StatusCode::PRECONDITION_FAILED {
-        return S3Error::PreconditionFailed {
-            status: status_u16,
-            message,
-        };
-    }
-    if status == StatusCode::RANGE_NOT_SATISFIABLE {
-        return S3Error::RangeNotSatisfiable {
-            status: status_u16,
-            message,
-        };
-    }
-    S3Error::HttpStatus {
-        status: status_u16,
-        code: None,
-        message,
-        retry_after,
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::num::{NonZeroU32, NonZeroUsize};
+    use std::num::NonZeroUsize;
 
     use anyhow::{Context as _, Result};
     use futures_util::StreamExt as _;
@@ -954,7 +785,7 @@ pub(crate) mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::options::{S3AccessKeyId, S3SecretAccessKey, S3SessionToken};
+    use crate::options::{S3AccessKeyId, S3Limits, S3SecretAccessKey, S3SessionToken};
 
     pub(crate) fn test_s3_connection_and_creds(
         endpoint: String,
@@ -980,20 +811,26 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn the_caller_can_change_the_limits() -> Result<()> {
+    async fn a_long_list_is_deleted_with_several_requests() -> Result<()> {
+        let mock = MockS3Server::start("long-list").await?;
         let (mut connection, credentials) =
-            test_s3_connection_and_creds("http://127.0.0.1:9".to_string(), "bucket", 1)?;
-        connection.limits = S3Limits {
-            max_parts: NonZeroU32::MIN,
-            max_deletions: NonZeroUsize::MIN,
-            ..S3Limits::DEFAULT
-        };
+            test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
+        connection.limits.max_deletions = NonZeroUsize::MIN.saturating_add(1);
         let client = S3Client::new(&connection, &credentials)?;
-        let part = client.upload_part("file", "id", 2, Bytes::new()).await;
-        assert!(matches!(part, Err(S3Error::Protocol(_))), "{part:?}");
-        let keys = ["a".to_string(), "b".to_string()];
-        let deleted = client.delete_objects(&keys).await;
-        assert!(matches!(deleted, Err(S3Error::Protocol(_))), "{deleted:?}");
+        let keys = ["a", "b", "c"].map(str::to_string);
+        keys.iter().for_each(|key| {
+            mock.put_raw_object(key, b"old".to_vec());
+        });
+        mock.set_delete_error_keys([keys[0].clone()]);
+
+        let answer = client.delete_objects(&keys).await?;
+        assert_eq!(mock.request_count(), 2);
+        assert_eq!(answer.deleted, keys[1..]);
+        assert_eq!(answer.errors.len(), 1);
+
+        let nothing = client.delete_objects(&[]).await?;
+        assert_eq!(nothing, DeleteObjectsOutput::default());
+        assert_eq!(mock.request_count(), 2);
         Ok(())
     }
 
@@ -1015,14 +852,14 @@ pub(crate) mod tests {
 
     #[test]
     fn url_builder_handles_path_style_and_virtual_host_and_rfc3986_encoding() -> Result<()> {
-        let (base, creds) = test_s3_connection_and_creds(
+        let (base, _creds) = test_s3_connection_and_creds(
             "https://s3.us-east-1.amazonaws.com".to_string(),
             "my-vault-bucket",
             120,
         )?;
 
-        let path_client = S3Client::new(&base, &creds)?;
-        let (url, host) = path_client.build_request_url_and_host(
+        let (url, host) = url_and_host(
+            &base,
             Some("prod/blobs/aa/bb/id"),
             &[("continuation-token", "a/b+c=d"), ("list-type", "2")],
         )?;
@@ -1036,9 +873,7 @@ pub(crate) mod tests {
             path_style: false,
             ..base
         };
-        let vhost_client = S3Client::new(&vhost, &creds)?;
-        let (vurl, vhost) =
-            vhost_client.build_request_url_and_host(Some("prod/keys/gen-1.age"), &[])?;
+        let (vurl, vhost) = url_and_host(&vhost, Some("prod/keys/gen-1.age"), &[])?;
         assert_eq!(vhost, "my-vault-bucket.s3.us-east-1.amazonaws.com");
         assert_eq!(
             vurl,
@@ -1143,8 +978,11 @@ pub(crate) mod tests {
         let (cfg, creds) =
             test_s3_connection_and_creds(format!("http://{addr}"), "test-bucket", 10)?;
         let client = S3Client::new(&cfg, &creds)?;
-        assert_eq!(client.streaming_upload_timeout(), Duration::from_secs(360));
-        let client = client.with_streaming_upload_timeout(Duration::from_millis(150));
+        assert_eq!(client.streaming_upload_timeout, Duration::from_secs(360));
+        let client = S3Client {
+            streaming_upload_timeout: Duration::from_millis(150),
+            ..client
+        };
 
         // Yield one initial chunk and then stall, so that only the streaming upload timeout can end the request.
         let stalled_stream = futures_util::stream::once(async {
