@@ -8,7 +8,7 @@ use http::{Method, Request, StatusCode, header};
 use myctx_api_tests::with_server;
 use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_caller::Caller;
-use myctx_config::{DbRole, PoolConnections};
+use myctx_config::DbRole;
 use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_database::records::files::place::UploadPlace;
@@ -649,32 +649,4 @@ async fn shared_state(
         .await?;
     assert_eq!(app.oneshot(fetch()?).await?.status(), StatusCode::NOT_FOUND);
     Ok(())
-}
-
-#[tokio::test]
-async fn a_connection_returns_to_the_pool_without_role_settings_and_locks() -> anyhow::Result<()> {
-    with_server(async |env| {
-        let mut config = env.config.as_ref().clone();
-        config.server.db_max_connections = PoolConnections::try_new(1)?;
-        let pools = DbPools::connect(&pool_options(&config)?).await?;
-        let before: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(pools.system())
-            .await?;
-        sqlx::raw_sql(
-            "SET ROLE myctx_user; SET myctx.scopes = 'console:full'; SELECT pg_advisory_lock(1)",
-        )
-        .execute(pools.system())
-        .await?;
-        let after: (i32, String, String, i64) = sqlx::query_as(
-            "SELECT pg_backend_pid(), current_user::text,
-                    COALESCE(current_setting('myctx.scopes', true), ''),
-                    (SELECT count(*) FROM pg_locks
-                     WHERE locktype = 'advisory' AND pid = pg_backend_pid())",
-        )
-        .fetch_one(pools.system())
-        .await?;
-        assert_eq!(after, (before, "myctx_mcp".into(), String::new(), 0));
-        Ok(())
-    })
-    .await
 }

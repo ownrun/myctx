@@ -2,13 +2,10 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_database::tx::UserTx;
-use myctx_test_database::{add_file, enroll_embeddings};
+use myctx_test_database::{add_file, begin_role_tx, enroll_embeddings, isolated, until_blocked};
 use myctx_types::FILE_EXTRACTOR_VERSION;
-use sqlx::{Executor as _, PgPool};
+use sqlx::{Executor as _, PgConnection, PgPool};
 use uuid::Uuid;
-
-use super::StoreFixture;
 
 const TRASH: &str = "SELECT context.move_to_trash($1, $2, 30)";
 const PROTECT: &str = "SELECT context.texts_to_convert(ARRAY[$1], ARRAY[$2], true)";
@@ -17,7 +14,7 @@ const REPLACE: &str =
 
 /// Run one statement about a file that the caller saw at this revision.
 async fn act(
-    tx: &mut UserTx,
+    conn: &mut PgConnection,
     statement: &'static str,
     file: Uuid,
     revision: i32,
@@ -25,27 +22,23 @@ async fn act(
     sqlx::query(statement)
         .bind(file)
         .bind(revision)
-        .execute(&mut **tx)
+        .execute(conn)
         .await?;
     Ok(())
 }
 
-async fn commit_once_blocked(db: &PgPool, tx: UserTx) -> Result<()> {
-    while !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT FROM pg_stat_activity
-         WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
-    )
-    .fetch_one(db)
-    .await?
-    {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    Ok(tx.commit().await?)
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn replacing_and_removing_a_file_wait_for_each_other() -> Result<()> {
+    isolated(async |db| {
+        let alice = db.create_user("alice").await?;
+        replacing_and_removing(&db.admin, alice).await
+    })
+    .await
 }
 
-pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
-    let db = &env.ephemeral_admin_pool;
-    enroll_embeddings(db, env.alice_id.as_uuid()).await?;
+async fn replacing_and_removing(db: &PgPool, alice: Uuid) -> Result<()> {
+    enroll_embeddings(db, alice).await?;
     // The second person decides about contents that nobody has shown them, so they get a conflict.
     for (first, second) in [
         (REPLACE, TRASH),
@@ -53,13 +46,16 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
         (REPLACE, REPLACE),
         (TRASH, REPLACE),
     ] {
-        let file = add_file(db, env.alice_id.as_uuid(), "plan.pdf", &["old page"]).await?;
-        let mut saving = env.begin_vault_tx().await?;
+        let file = add_file(db, alice, "plan.pdf", &["old page"]).await?;
+        let mut saving = begin_role_tx(db, "myctx_user", alice).await?;
         act(&mut saving, first, file, 1).await?;
-        let mut late = env.begin_vault_tx().await?;
+        let mut late = begin_role_tx(db, "myctx_user", alice).await?;
         let (committed, refused) = tokio::time::timeout(Duration::from_secs(10), async {
             tokio::join!(
-                commit_once_blocked(db, saving),
+                async {
+                    until_blocked(db).await?;
+                    saving.commit().await
+                },
                 act(&mut late, second, file, 1)
             )
         })
@@ -79,16 +75,19 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     }
 
     // The text of the old contents comes too late.
-    let file = add_file(db, env.alice_id.as_uuid(), "text.pdf", &[]).await?;
+    let file = add_file(db, alice, "text.pdf", &[]).await?;
     let version =
         "SELECT id FROM context.record_versions WHERE record_id = $1 AND replaced_at IS NULL";
     let old: Uuid = sqlx::query_scalar(version).bind(file).fetch_one(db).await?;
-    let mut saving = env.begin_vault_tx().await?;
+    let mut saving = begin_role_tx(db, "myctx_user", alice).await?;
     act(&mut saving, REPLACE, file, 1).await?;
-    let mut reading = env.begin_vault_tx().await?;
+    let mut reading = begin_role_tx(db, "myctx_user", alice).await?;
     let (committed, inserted) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(
-            commit_once_blocked(db, saving),
+            async {
+                until_blocked(db).await?;
+                saving.commit().await
+            },
             sqlx::query(
                 "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
                  VALUES ($1, $2, $3, 1, 'old text')",
@@ -126,10 +125,10 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     )
     .bind(file)
     .bind(model)
-    .bind(env.alice_id.as_uuid())
+    .bind(alice)
     .fetch_one(db)
     .await?;
-    let mut worker = env.begin_vault_tx().await?;
+    let mut worker = begin_role_tx(db, "myctx_user", alice).await?;
     worker
         .execute("SET LOCAL myctx.actor = 'embedding-worker'")
         .await?;
@@ -137,7 +136,7 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
         .bind(file)
         .execute(&mut *worker)
         .await?;
-    let mut saving = env.begin_vault_tx().await?;
+    let mut saving = begin_role_tx(db, "myctx_user", alice).await?;
     let publish = async {
         let locked: bool = sqlx::query_scalar("SELECT context.lock_embedding_claim($1, $2, $3)")
             .bind(ticket)
@@ -146,7 +145,8 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
             .fetch_one(&mut *worker)
             .await?;
         assert!(locked);
-        commit_once_blocked(db, worker).await
+        until_blocked(db).await?;
+        worker.commit().await
     };
     let (published, saved) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(publish, act(&mut saving, REPLACE, file, 2))

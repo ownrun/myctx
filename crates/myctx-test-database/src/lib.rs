@@ -330,11 +330,12 @@ pub async fn until_blocked(admin: &PgPool) -> sqlx::Result<()> {
     Ok(())
 }
 
-pub async fn begin_role_tx<'a>(
-    pool: &'a PgPool,
+/// Work with this role for a person. On a connection of the administrator, a test can go back to it with `RESET ROLE`.
+pub async fn begin_role_tx(
+    pool: &PgPool,
     role: &str,
     user_id: impl std::fmt::Display,
-) -> Result<Transaction<'a, Postgres>> {
+) -> Result<Transaction<'static, Postgres>> {
     let mut tx = pool.begin().await?;
     sqlx::query(
         "SELECT

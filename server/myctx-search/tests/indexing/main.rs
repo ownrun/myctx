@@ -6,35 +6,22 @@ use std::ops::AsyncFnOnce;
 
 use anyhow::Result;
 use myctx_caller::Caller;
+use myctx_database::Database;
 use myctx_database::db::DbPools;
-use myctx_database::records::sensitive::set_sensitive_in_tx;
-use myctx_database::tx::UserTx;
-use myctx_sealing::Keys;
-use myctx_test_database::{add_file, isolated, new_data_key};
+use myctx_database::records::sensitive::set_sensitive;
+use myctx_test_database::{add_file, begin_role_tx, isolated, new_data_key};
 use myctx_types::{EffectiveScopes, UserId};
 use rstest::rstest;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-fn test_keys() -> Result<Keys> {
-    Ok(new_data_key()?.1.into())
-}
-
-async fn protect(tx: &mut UserTx, record: Uuid, revision: i32) -> Result<()> {
-    let records = [(record.try_into()?, Some(revision))].into();
-    set_sensitive_in_tx(tx, &records, true, &test_keys()?)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    Ok(())
-}
-
-/// Work for a person on a connection of the administrator, so that a test can go back to it with `RESET ROLE`.
-async fn begin_as(admin: &PgPool, user: UserId, scopes: EffectiveScopes) -> Result<UserTx> {
-    let timeout = std::time::Duration::from_secs(30);
+async fn protect(pools: &DbPools, user: UserId, record: Uuid, revision: i32) -> Result<()> {
     #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
-    let caller = Caller::new(user, scopes, "test");
-    let pools = DbPools::from_pools(admin.clone(), admin.clone(), timeout, timeout);
-    Ok(pools.begin_write_tx(&caller).await?)
+    let caller = Caller::new(user, EffectiveScopes::console_full(), "test");
+    let database = Database::new(pools.clone(), new_data_key()?.1.into(), 3);
+    let records = [(record.try_into()?, Some(revision))].into();
+    set_sensitive(&database, &caller, &records, true).await?;
+    Ok(())
 }
 
 struct StoreFixture {
@@ -45,13 +32,13 @@ struct StoreFixture {
 }
 
 impl StoreFixture {
-    async fn begin_vault_tx(&self) -> Result<UserTx> {
-        let scopes = EffectiveScopes::console_full().for_background();
-        begin_as(&self.ephemeral_admin_pool, self.alice_id, scopes).await
+    /// Make a record of Alice sensitive.
+    async fn protect(&self, record: Uuid, revision: i32) -> Result<()> {
+        protect(&self.pools, self.alice_id, record, revision).await
     }
 
     async fn add_document(&self, title: &str, body: &str) -> Result<Uuid> {
-        let mut tx = self.begin_vault_tx().await?;
+        let mut tx = begin_role_tx(&self.ephemeral_admin_pool, "myctx_user", self.alice_id).await?;
         let id = sqlx::query_scalar(
             "SELECT context.add_record('document', context.acting_user(), $1, $2)",
         )

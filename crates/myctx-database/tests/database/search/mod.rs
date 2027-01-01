@@ -1,5 +1,4 @@
-//! The work and the locks of search and of its queues.
-mod replacing;
+//! The work of search and of its queues.
 mod workload;
 
 use std::ops::AsyncFnOnce;
@@ -54,6 +53,6 @@ async fn search_workload() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
-async fn replacing_and_removing_a_file_wait_for_each_other() -> Result<()> {
-    with_store(replacing::replacing_and_removing).await
+async fn lists_read_one_page() -> Result<()> {
+    with_store(workload::one_page).await
 }
