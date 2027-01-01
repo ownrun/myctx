@@ -17,7 +17,7 @@ The settings of the server are in `config.toml`, but its secrets are not. Each o
 
 - **A secret has only one place.** If an old variable is still set, the server does not start and says where the value belongs now.
 - **The server does not start if the file has a secret and everybody on the machine can use the file.** A group may read it.
-- **An error does not show a secret that is in its own field,** also if somebody forgot the quotes. If a secret is in the field of another setting, such as `dimensions`, the error can show it.
+- **An error does not show a secret that is in its own field,** also if somebody forgot the quotes. If a secret is in the field of another setting, such as `dimensions`, the error can show it. The same is so for a token of embeddings or an S3 key that is a number of about 20 digits or more without quotes.
 - **What belongs to a person stays in the database.** People connect their mailboxes and other accounts while the server runs, and the logins are encrypted there. `[connectors]` has only the rules for the whole server.
 - **The main key stays outside.** The backup has `config.toml` and the database, and the main key opens what is encrypted in that database.
 - **The database owner has its own login.** `DATABASE_URL` and the passwords of the setup are not settings of the server.
@@ -42,6 +42,6 @@ Each step is a pull request of its own:
 
 1. The providers of embeddings and their tokens. This is built.
 2. The secrets of sign-in providers and of token introspection. This is built.
-3. The keys of S3 stores.
+3. The keys of S3 stores. This is built.
 4. The address of the database.
 5. The private keys of encrypted file stores. **Open:** in plain text, a backup would have them next to the files that they open. So this step waits for the encryption of the file, unless we decide otherwise.

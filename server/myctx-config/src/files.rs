@@ -7,8 +7,9 @@ use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_blobs::lcb2_ciphertext_len;
 use myctx_blobs::options::MAX_STORE_RECIPIENTS;
-use myctx_blobs::options::S3Credentials;
-use myctx_blobs::options::{S3Limits, max_chunks_per_part};
+use myctx_blobs::options::{
+    S3AccessKeyId, S3Credentials, S3Limits, S3SecretAccessKey, S3SessionToken, max_chunks_per_part,
+};
 use myctx_types::{
     GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
 };
@@ -30,6 +31,7 @@ use crate::limits::{
     MultipartSessionTtl, OpenUploads, ProviderPartBytes, S3ConnectTimeout, S3RequestTimeout,
     UploadCutoff, unwrap_in_const,
 };
+use crate::secrets::SecretSetting;
 
 /// Default store name synthesized when legacy `[files].blob_dir` is used without `[files.stores]`.
 pub const DEFAULT_LOCAL_STORE_NAME: &str = "local";
@@ -163,10 +165,11 @@ impl StoreEncryptionConfig {
 }
 
 /// Named S3-compatible remote blob store configuration (`[files.stores.<name>]` with `type = "s3"`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct S3StoreConfig {
     /// Validated endpoint URL (canonicalized scheme/host/path without default port or trailing `/`).
     pub endpoint: Url,
+    pub credentials: S3Credentials,
     pub region: S3Region,
     pub bucket: S3Bucket,
     pub prefix: S3Prefix,
@@ -211,7 +214,7 @@ impl S3StoreConfig {
 }
 
 /// Resolved named blob store backend (`LocalPlaintext`, `LocalEncrypted`, or `S3Encrypted`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum StoreConfig {
     LocalPlaintext(LocalPlaintextConfig),
     LocalEncrypted(Box<LocalEncryptedConfig>),
@@ -286,6 +289,9 @@ struct RawStoreEncryptionConfig {
 #[serde(deny_unknown_fields)]
 struct RawS3StoreConfig {
     endpoint: String,
+    access_key_id: Option<SecretSetting>,
+    secret_access_key: Option<SecretSetting>,
+    session_token: Option<SecretSetting>,
     region: String,
     bucket: String,
     #[serde(default)]
@@ -366,6 +372,22 @@ pub struct RawFilesConfig {
     max_open_uploads_per_user: OpenUploads,
     #[serde(default)]
     multipart_strict_mime_allowlist: bool,
+}
+
+impl RawFilesConfig {
+    pub(crate) fn has_secret(&self) -> bool {
+        self.stores
+            .iter()
+            .flat_map(BTreeMap::values)
+            .any(|store| match store {
+                RawStoreConfig::Local { .. } => false,
+                RawStoreConfig::S3(s3) => {
+                    s3.access_key_id.is_some()
+                        || s3.secret_access_key.is_some()
+                        || s3.session_token.is_some()
+                }
+            })
+    }
 }
 
 impl Default for RawFilesConfig {
@@ -482,16 +504,6 @@ impl FilesConfig {
         }
     }
 
-    /// Return all configured `S3Encrypted` store names in deterministic order.
-    /// Single-S3 `MYCTX_S3_*` credential fallback MUST depend solely on `s3_store_names().len() == 1`.
-    pub fn s3_store_names(&self) -> Vec<StoreName> {
-        self.stores
-            .iter()
-            .filter(|(_, cfg)| matches!(cfg, StoreConfig::S3Encrypted(_)))
-            .map(|(name, _)| name.clone())
-            .collect()
-    }
-
     /// Return the store configuration targeted by `default_store`.
     pub fn default_store_config(&self) -> Option<&StoreConfig> {
         self.stores.get(&self.default_store)
@@ -521,7 +533,6 @@ pub struct S3StoreBootstrapConfig {
     pub store_name: StoreName,
     pub files: FilesConfig,
     pub store: S3StoreConfig,
-    pub credentials: S3Credentials,
 }
 
 /// Strictly validated S3 store bundle loaded for S3-only CLI commands (`keys drain-uploads`, etc.)
@@ -531,7 +542,6 @@ pub struct S3StoreCliConfig {
     pub store_name: StoreName,
     pub files: FilesConfig,
     pub store: S3StoreConfig,
-    pub credentials: S3Credentials,
     pub identities: Option<AgeIdentities>,
 }
 
@@ -539,10 +549,7 @@ pub struct S3StoreCliConfig {
 #[derive(Debug, Clone)]
 pub enum EncryptedStoreCliTarget {
     Local(Box<LocalEncryptedConfig>),
-    S3 {
-        store: Box<S3StoreConfig>,
-        credentials: Box<S3Credentials>,
-    },
+    S3(Box<S3StoreConfig>),
 }
 
 impl EncryptedStoreCliTarget {
@@ -550,14 +557,14 @@ impl EncryptedStoreCliTarget {
     pub fn encryption(&self) -> &StoreEncryptionConfig {
         match self {
             Self::Local(local) => &local.encryption,
-            Self::S3 { store, .. } => &store.encryption,
+            Self::S3(store) => &store.encryption,
         }
     }
 
-    /// Extract the S3 store config and credentials, failing if the target is a local store.
-    pub fn into_s3(self, store_name: &StoreName) -> Result<(S3StoreConfig, S3Credentials)> {
+    /// Extract the S3 store config, failing if the target is a local store.
+    pub fn into_s3(self, store_name: &StoreName) -> Result<S3StoreConfig> {
         match self {
-            Self::S3 { store, credentials } => Ok((*store, *credentials)),
+            Self::S3(store) => Ok(*store),
             Self::Local(_) => {
                 anyhow::bail!(
                     "store {store_name:?} is not configured as type = \"s3\" in [files.stores]"
@@ -1066,6 +1073,9 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                     RawStoreConfig::S3(raw_s3) => {
                         let RawS3StoreConfig {
                             endpoint,
+                            access_key_id,
+                            secret_access_key,
+                            session_token,
                             region,
                             bucket,
                             prefix,
@@ -1092,6 +1102,28 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             None => S3Prefix::default(),
                         };
                         let invalid = |setting: &str| format!("invalid {label}.{setting}");
+                        let secret = |setting: &str, entered: Option<SecretSetting>| {
+                            entered
+                                .map(SecretSetting::into_text)
+                                .transpose()
+                                .with_context(|| invalid(setting))
+                        };
+                        let needed = |setting: &str, entered| {
+                            secret(setting, entered)?
+                                .with_context(|| format!("{label}.{setting} is missing"))
+                        };
+                        let credentials = S3Credentials {
+                            access_key_id: S3AccessKeyId::new(needed(
+                                "access_key_id",
+                                access_key_id,
+                            )?),
+                            secret_access_key: S3SecretAccessKey::new(needed(
+                                "secret_access_key",
+                                secret_access_key,
+                            )?),
+                            session_token: secret("session_token", session_token)?
+                                .map(S3SessionToken::new),
+                        };
                         let request_timeout = request_timeout
                             .map_or(Ok(DEFAULT_S3_REQUEST_TIMEOUT), |entered| -> Result<_> {
                                 Ok(S3RequestTimeout::try_new(parse_config_duration(&entered)?)?)
@@ -1117,6 +1149,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                         let encryption = validate_store_encryption(encryption, &label, mode)?;
                         let s3 = S3StoreConfig {
                             endpoint: canonical_endpoint,
+                            credentials,
                             region,
                             bucket,
                             prefix,

@@ -11,7 +11,8 @@ use myctx_console_api::endpoints;
 use myctx_console_api::search::{
     ContentDocumentSummary, OverviewQuery, RecordsQuery, RecordsResponse, SnippetSegment,
 };
-use myctx_search::documents::{DocumentListRow, catalog, relations};
+use myctx_database::search::{catalog, relations};
+use myctx_search::documents::DocumentListRow;
 use myctx_search::lists::list_with_tags;
 use myctx_types::{AclRole, SpaceName};
 
@@ -48,7 +49,7 @@ async fn get_api_content_overview(
     let caller = session.caller();
 
     let overview = catalog::overview(
-        &state.search,
+        &state.database,
         &caller,
         space_filter,
         prefix_filter,
@@ -130,7 +131,7 @@ async fn get_api_content_document_relations(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let caller = session.caller();
-    let res = relations::load(&state.search, &caller, document_id).await;
+    let res = relations::load(&state.database, &caller, document_id).await;
     match res {
         Ok(Some(relations)) => Ok(api_json(StatusCode::OK, &relations_view(relations))),
         Ok(None) | Err(ServiceError::Tool { .. }) => Err(ApiErr::from(api_error(

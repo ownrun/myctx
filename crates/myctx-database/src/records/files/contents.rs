@@ -1,14 +1,17 @@
-//! Add stored contents as a new file or as a new version of one.
+//! Add stored contents as a new file or as a new version of one, and find them again.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_caller::ServiceError;
+use myctx_caller::{Caller, ServiceError};
 use myctx_sealing::Keys;
 use myctx_types::{
-    RecordPrefix, RecordText, RecordUuid, Sha256Hex, SpaceName, UploadFilename, VersionUuid,
+    BlobPutResult, RecordPrefix, RecordText, RecordUuid, Sha256Hex, SpaceName, UploadFilename,
+    VersionUuid,
 };
 use sqlx::Row;
 
+use crate::access::approved_files::{FileLocation, find_approved_contents, read_approved_range};
 use crate::access::sharing::{CannotSee, cannot_see};
+use crate::db::DbPools;
 use crate::records::files::place::{UploadPlace, current_file, file_to_replace, require_document};
 use crate::records::texts::{stored_text, text};
 use crate::tx::UserTx;
@@ -48,8 +51,23 @@ pub struct NewContents {
     pub mime_type: String,
 }
 
+/// Note where the bytes are that a store has just written. Do this before anything that locks or saves a record, or two
+/// transactions can wait for each other. With several blobs, go in the order of their checksums.
+pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), ServiceError> {
+    let size = i64::try_from(blob.size_bytes)
+        .map_err(|_out_of_range| ServiceError::TooLarge("File is too large.".into()))?;
+    sqlx::query("SELECT context.add_blob($1, $2, $3)")
+        .bind(blob.sha256_hex.as_str())
+        .bind(size)
+        .bind(blob.blob_ref.to_uri())
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    Ok(())
+}
+
 /// Add contents as a new file or as a new version of one, if the caller may. `version` is the ID that the version
-/// gets. The same transaction must have recorded the contents before, because it locks them before any record.
+/// gets. The same transaction must have called [`add_blob`] before, because it locks the contents before any record.
 pub async fn add_contents(
     tx: &mut UserTx,
     new: NewContents,
@@ -211,4 +229,67 @@ pub async fn uploaded_file(
         created_at: row.timestamp("saved_at"),
         cannot_see,
     })
+}
+
+/// Find where the contents of a version are, for a caller that can read it, an assistant also with an approval, which is
+/// checked and logged each time. `None` means that the file is not visible or only links to another system.
+pub async fn find_contents(
+    pools: &DbPools,
+    caller: &Caller,
+    version: VersionUuid,
+) -> Result<Option<FileLocation>, ServiceError> {
+    let mut tx = pools.begin_read_tx(caller).await?;
+    let found: Option<FileLocation> = sqlx::query_as(
+        "SELECT b.sha256, b.size_bytes, b.uri, v.mime_type,
+                CASE WHEN v.replaced_at IS NULL THEN r.title ELSE v.title END AS filename, false AS approved
+         FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+         JOIN context.blobs b ON b.sha256 = v.checksum
+         WHERE v.id = $1",
+    )
+    .bind(version.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(from_sqlx)?;
+    tx.commit().await?;
+    if found.is_some() || caller.scopes().agent_id().is_none() {
+        return Ok(found);
+    }
+    // The read is logged.
+    let mut tx = pools.begin_write_tx(caller).await?;
+    let found = find_approved_contents(&mut tx, version).await?;
+    tx.commit().await?;
+    Ok(found)
+}
+
+/// Read `length` bytes after the first `skip`, and the size of all, of contents that the database holds. `approved` is
+/// that of their [`FileLocation`]. `None` if they are not there any more.
+pub async fn read_old_contents(
+    pools: &DbPools,
+    caller: &Caller,
+    version: VersionUuid,
+    approved: bool,
+    skip: i32,
+    length: i32,
+) -> Result<Option<(i64, Vec<u8>)>, ServiceError> {
+    if approved {
+        // The read is logged.
+        let mut tx = pools.begin_old_contents_write_tx(caller).await?;
+        let found = read_approved_range(&mut tx, version, skip, length).await?;
+        tx.commit().await?;
+        return Ok(found);
+    }
+    let mut tx = pools.begin_old_contents_read_tx(caller).await?;
+    let found = sqlx::query_as(
+        "SELECT octet_length(b.data)::bigint, substring(b.data FROM $2 + 1 FOR $3)
+         FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
+         WHERE f.id = $1 AND b.data IS NOT NULL",
+    )
+    .bind(version.as_uuid())
+    .bind(skip)
+    .bind(length)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(from_sqlx)?;
+    tx.commit().await?;
+    Ok(found)
 }

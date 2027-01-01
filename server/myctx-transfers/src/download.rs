@@ -4,11 +4,9 @@ use std::sync::Arc;
 
 use myctx_blobs::{BlobRangeStream, BlobStore};
 use myctx_caller::{Caller, ServiceError};
-use myctx_database::access::approved_files::{
-    FileLocation, find_approved_contents, read_approved_range,
-};
+use myctx_database::access::approved_files::FileLocation;
 use myctx_database::db::DbPools;
-use myctx_database::from_sqlx;
+use myctx_database::records::files::contents;
 use myctx_types::{BlobError, BlobPutResult, BlobRef, BoxFuture, Sha256Hex, VersionUuid};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
@@ -122,34 +120,14 @@ pub async fn find_contents(
     caller: &Caller,
     file_id: VersionUuid,
 ) -> Result<Option<StoredFile>, ServiceError> {
-    let mut approved = false;
-    let mut tx = pools.begin_read_tx(caller).await?;
-    let mut found: Option<FileLocation> = sqlx::query_as(
-        "SELECT b.sha256, b.size_bytes, b.uri, v.mime_type,
-                CASE WHEN v.replaced_at IS NULL THEN r.title ELSE v.title END AS filename
-         FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
-         JOIN context.blobs b ON b.sha256 = v.checksum
-         WHERE v.id = $1",
-    )
-    .bind(file_id.as_uuid())
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(from_sqlx)?;
-    tx.commit().await?;
-    if found.is_none() && caller.scopes().agent_id().is_some() {
-        approved = true;
-        // The read is logged.
-        let mut tx = pools.begin_write_tx(caller).await?;
-        found = find_approved_contents(&mut tx, file_id).await?;
-        tx.commit().await?;
-    }
     let Some(FileLocation {
         sha256,
         size_bytes,
         uri,
         filename,
         mime_type,
-    }) = found
+        approved,
+    }) = contents::find_contents(pools, caller, file_id).await?
     else {
         return Ok(None);
     };
@@ -218,33 +196,17 @@ impl BlobStore for DatabaseContents {
             let length = end_inclusive
                 .and_then(|end| i32::try_from(end.saturating_sub(start) + 1).ok())
                 .unwrap_or(i32::MAX - 1 - first);
-            let found: Result<Option<(i64, Vec<u8>)>, ServiceError> = async {
-                if self.approved {
-                    // The read is logged.
-                    let mut tx = self.pools.begin_old_contents_write_tx(&self.caller).await?;
-                    let found = read_approved_range(&mut tx, file_id, first, length).await?;
-                    tx.commit().await?;
-                    return Ok(found);
-                }
-                let mut tx = self.pools.begin_old_contents_read_tx(&self.caller).await?;
-                let found = sqlx::query_as(
-                    "SELECT octet_length(b.data)::bigint, substring(b.data FROM $2 + 1 FOR $3)
-                     FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
-                     WHERE f.id = $1 AND b.data IS NOT NULL",
-                )
-                .bind(file_id.as_uuid())
-                .bind(first)
-                .bind(length)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(from_sqlx)?;
-                tx.commit().await?;
-                Ok(found)
-            }
-            .await;
-            let (total, bytes) = found
-                .map_err(|err| BlobError::Internal(err.into()))?
-                .ok_or_else(|| BlobError::NotFound("File contents moved. Try again.".into()))?;
+            let (total, bytes) = contents::read_old_contents(
+                &self.pools,
+                &self.caller,
+                file_id,
+                self.approved,
+                first,
+                length,
+            )
+            .await
+            .map_err(|err| BlobError::Internal(err.into()))?
+            .ok_or_else(|| BlobError::NotFound("File contents moved. Try again.".into()))?;
             Ok(BlobRangeStream {
                 reader: Box::pin(Cursor::new(bytes)),
                 total_size: total.unsigned_abs(),

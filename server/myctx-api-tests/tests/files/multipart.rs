@@ -15,7 +15,7 @@ use myctx_blobs::{
 };
 use myctx_caller::{Caller, ServiceError};
 use myctx_config::stores;
-use myctx_config::{Config, S3StoreCliConfig, StoreSecrets};
+use myctx_config::{Config, S3StoreCliConfig};
 use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_database::records::files::contents::NewContents;
@@ -104,16 +104,10 @@ async fn start_s3_server(
     let addr = listener.local_addr()?;
     let base_url = format!("http://{addr}");
 
-    let mut store_secrets = HashMap::new();
-    store_secrets.insert(
-        opts.store_name.clone(),
-        StoreSecrets {
-            s3: Some(test_s3_credentials(opts.access_key, opts.secret_key)),
-            identities: Some(opts.main_keys.clone()),
-        },
-    );
+    let mut store_identities = HashMap::new();
+    store_identities.insert(opts.store_name.clone(), opts.main_keys.clone());
     let mut secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
-    secrets.store_secrets = store_secrets;
+    secrets.store_identities = store_identities;
 
     let toml = format!(
         r#"
@@ -155,6 +149,8 @@ allow_inline_images = true
 
 [files.stores.myb2]
 type = "s3"
+access_key_id = "{access_key}"
+secret_access_key = "{secret_key}"
 endpoint = "{endpoint}"
 region = "us-east-1"
 bucket = "{bucket}"
@@ -181,6 +177,8 @@ recipients = ["{pub1}", "{pub_recovery}"]
         commitment = opts.commitment,
         pub1 = opts.pub1,
         pub_recovery = opts.pub_recovery,
+        access_key = opts.access_key,
+        secret_key = opts.secret_key,
     );
 
     let mut cfg_mut = Config::from_toml_and_secrets(&toml, secrets)?;
@@ -351,6 +349,8 @@ default_store = "myb2"
 
 [files.stores.myb2]
 type = "s3"
+access_key_id = "{access_key}"
+secret_access_key = "{secret_key}"
 endpoint = "{endpoint}"
 region = "us-east-1"
 bucket = "{bucket}"
@@ -366,14 +366,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         endpoint = mock_s3.endpoint(),
         bucket = mock_s3.bucket(),
     );
-    let bootstrap_bundle =
-        Config::from_toml_for_encrypted_keys_init_with_env(&bootstrap_toml, &store_name, |var| {
-            match var {
-                "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(access_key.to_string()),
-                "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(secret_key.to_string()),
-                _ => None,
-            }
-        })?;
+    let bootstrap_bundle = Config::from_toml_for_encrypted_keys_init(&bootstrap_toml, &store_name)?;
     let parsed_id1 = AgeIdentities::parse(
         &id1.to_string().expose_secret().into(),
         ClassicalKeys::Refused,
@@ -2917,12 +2910,6 @@ async fn cleanup_keeps_published_contents(env: &TestServer, fixture: UploadFixtu
     let store = S3StoreCliConfig {
         files: srv.config.files.clone(),
         store: srv.config.files.s3_store(&name).context("store")?.clone(),
-        credentials: srv
-            .config
-            .secrets
-            .s3_credentials(&name)
-            .context("credentials")?
-            .clone(),
         store_name: name,
         identities: None,
     };

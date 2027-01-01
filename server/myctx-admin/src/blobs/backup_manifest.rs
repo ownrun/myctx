@@ -245,7 +245,7 @@ fn resolve_physical_path(norm: &Path) -> Result<PathBuf> {
 }
 
 /// Strictly read-only, fail-closed manifest generator for `myctx backup-manifest`
-/// (zero PostgreSQL, OAuth, S3, or `age` identity decryption requirements).
+/// (it connects to nothing and decrypts nothing).
 ///
 /// Validates:
 /// - `config_path` exists as a non-symlink regular file and parses cleanly under `[files]` rules.

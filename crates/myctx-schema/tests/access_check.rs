@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
-use myctx_schema::check_access;
-use myctx_test_database::isolated;
+use myctx_schema::{check_access, check_and_open_keys};
+use myctx_test_database::{isolated, new_data_key};
 use sqlx::{AssertSqlSafe, Executor, PgPool};
 
 #[tokio::test]
@@ -47,6 +47,47 @@ async fn access_check_finds_every_wrong_right() -> Result<()> {
             tx.rollback().await?;
         }
         check_access(&server).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_server_gets_the_key_only_from_a_database_that_is_right() -> Result<()> {
+    isolated(async |db| {
+        let url = db.prepare().await?.into();
+        assert!(check_and_open_keys(&url, None).await?.id().is_none());
+
+        let (sealed, opened, main_key) = new_data_key()?;
+        sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
+            .bind(sealed.sealed)
+            .bind(sealed.proof)
+            .execute(&db.admin)
+            .await?;
+        let keys = check_and_open_keys(&url, Some(&main_key)).await?;
+        assert_eq!(keys.id(), Some(opened.key.id().to_string()));
+
+        // From the last check to the first, so each error hides those before it.
+        for (change, main_key, expected) in [
+            (
+                "GRANT DELETE ON context.records TO myctx_user",
+                Some(&main_key),
+                "instead of SELECT, UPDATE",
+            ),
+            ("SELECT 1", None, "MYCTX_MAIN_KEY are missing"),
+            (
+                "UPDATE public._sqlx_migrations SET success = false",
+                None,
+                "Run `myctx db migrate`",
+            ),
+        ] {
+            db.admin.execute(change).await?;
+            let error = check_and_open_keys(&url, main_key)
+                .await
+                .err()
+                .context(expected)?;
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+        }
+        Ok(())
     })
     .await
 }
