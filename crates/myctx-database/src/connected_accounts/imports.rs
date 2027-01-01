@@ -371,7 +371,7 @@ pub async fn may_sync_files(
 pub struct SyncStep<'a> {
     pub account: AccountRevision,
     pub part: &'a SyncPart,
-    /// How far the sync came with this item. Saved together with it.
+    /// The place that is saved now, before this item. If another one is saved, somebody else came further.
     pub place: Option<&'a Value>,
 }
 
@@ -380,9 +380,10 @@ pub enum SyncedItem {
     Added {
         files: usize,
     },
-    /// The person has it already, so nothing was saved.
+    /// The person has it already, so no document was saved.
     Known,
-    /// Somebody changed or claimed the connected account since the sync read it, so nothing was saved.
+    /// Somebody changed or claimed the connected account since the sync read it, or its saved place is not the one of
+    /// this step. So nothing was saved.
     AccountChanged,
 }
 
@@ -422,7 +423,6 @@ pub async fn add_synced_item(
         },
         None => SyncedItem::Known,
     };
-    // Also for a known item, because the sync has come further.
     tx.commit().await?;
     Ok(synced)
 }

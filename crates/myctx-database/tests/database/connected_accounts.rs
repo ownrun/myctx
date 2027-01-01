@@ -1,10 +1,12 @@
 use anyhow::Result;
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_database::Database;
 use myctx_database::connected_accounts::drafts::ConnectedAccountDraft;
 use myctx_database::connected_accounts::imports::{
     ImportPreflight, ImportToSave, SyncStep, SyncedItem, WantedImport, add_synced_item,
     preflight_import,
 };
+use myctx_database::connected_accounts::originals::OriginalError;
 use myctx_database::connected_accounts::prune_expired;
 use myctx_database::connected_accounts::syncs::AccountRevision;
 use myctx_database::records::imports::ImportedMessage;
@@ -184,7 +186,14 @@ async fn a_sync_saves_an_item_once_and_only_for_the_account_that_it_read() -> Re
             };
             preflight_import(&database, &alice, wanted).await
         };
-        assert!(look(&SpaceName::try_new("bob")?).await.is_err());
+        let refused = look(&SpaceName::try_new("bob")?).await;
+        assert!(matches!(
+            refused,
+            Err(OriginalError::Service(ServiceError::Tool {
+                code: ErrorCode::SpaceAccessDenied,
+                ..
+            }))
+        ));
         let allowed = look(&space).await?;
         assert!(matches!(
             allowed,

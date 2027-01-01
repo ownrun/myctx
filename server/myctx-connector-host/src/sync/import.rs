@@ -107,11 +107,13 @@ impl ConnectedAccountSyncEngine {
         let updates = matches!(preflight, ImportPreflight::ReadyToUpdate { .. });
         let outcome = match preflight {
             ImportPreflight::Archived(saved) => {
-                return Ok(import_outcome(
+                return Ok(found_outcome(
                     kind,
-                    ImportEmailStatus::ArchivedSkip,
                     saved,
-                    &draft,
+                    false,
+                    draft.external_key,
+                    draft.external_uri,
+                    is_conversation,
                 ));
             }
             ImportPreflight::Existing(saved) => {
@@ -120,10 +122,14 @@ impl ConnectedAccountSyncEngine {
                     .await?;
                 self.clear_dismissed_triage_keys(&auth.caller, connected_account.id, &keys, label)
                     .await;
-                return Ok(ImportOutcome {
+                return Ok(found_outcome(
+                    kind,
+                    saved,
                     link_added,
-                    ..import_outcome(kind, ImportEmailStatus::Existing, saved, &draft)
-                });
+                    draft.external_key,
+                    draft.external_uri,
+                    is_conversation,
+                ));
             }
             ImportPreflight::ReadyToUpdate {
                 id,
@@ -178,7 +184,14 @@ impl ConnectedAccountSyncEngine {
                     AddedImport::Found {
                         existing,
                         link_added,
-                    } => staged.found(existing, link_added),
+                    } => found_outcome(
+                        kind,
+                        existing,
+                        link_added,
+                        staged.external_key,
+                        staged.external_uri,
+                        is_conversation,
+                    ),
                 }
             }
         };
@@ -344,25 +357,32 @@ fn open_request(
     Ok((connected_account, asked))
 }
 
-/// The answer about a document that was saved before.
-fn import_outcome(
+/// The answer about a document that was saved before, or by another import that was faster.
+fn found_outcome(
     kind: ConnectorKind,
-    outcome: ImportEmailStatus,
-    saved: SavedImport,
-    draft: &Draft<'_>,
+    found: SavedImport,
+    link_added: bool,
+    external_key: ExternalKey,
+    external_uri: Option<String>,
+    is_conversation: bool,
 ) -> ImportOutcome {
+    let outcome = if found.archived {
+        ImportEmailStatus::ArchivedSkip
+    } else {
+        ImportEmailStatus::Existing
+    };
     ImportOutcome {
         kind,
         outcome,
-        document_id: saved.id,
-        space: saved.space,
-        title: saved.title,
-        external_key: draft.external_key.clone(),
+        document_id: found.id,
+        space: found.space,
+        title: found.title,
+        external_key,
         file_ids: Vec::new(),
         attachments_not_allowed: Vec::new(),
-        link_added: false,
-        messages_imported: draft.is_conversation.then_some(0),
-        original: draft.external_uri.clone().map(|external_uri| Original {
+        link_added,
+        messages_imported: is_conversation.then_some(0),
+        original: external_uri.map(|external_uri| Original {
             external_uri,
             file_saved: false,
         }),
@@ -464,31 +484,6 @@ impl StagedDraft {
             original: self.external_uri.map(|external_uri| Original {
                 external_uri,
                 file_saved,
-            }),
-        }
-    }
-
-    /// The answer about the document of another import that was faster.
-    fn found(self, existing: SavedImport, link_added: bool) -> ImportOutcome {
-        let outcome = if existing.archived {
-            ImportEmailStatus::ArchivedSkip
-        } else {
-            ImportEmailStatus::Existing
-        };
-        ImportOutcome {
-            kind: self.kind,
-            outcome,
-            document_id: existing.id,
-            space: existing.space,
-            title: existing.title,
-            external_key: self.external_key,
-            file_ids: Vec::new(),
-            attachments_not_allowed: Vec::new(),
-            link_added,
-            messages_imported: self.is_conversation.then_some(0),
-            original: self.external_uri.map(|external_uri| Original {
-                external_uri,
-                file_saved: false,
             }),
         }
     }
