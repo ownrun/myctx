@@ -6,21 +6,22 @@ use myctx_net_guard::Host;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::client::{Login, MAX_ANSWER_BYTES, MAX_TEXT, Session};
+use crate::client::{MAX_ANSWER_BYTES, Session};
 use crate::error::Error;
 use crate::items::{Keys, RawItem, RawProfile};
+use crate::login::{Login, MAX_TEXT};
 use crate::sign_in::{SignIn, run_blocking};
 use crate::totp::code_at;
 
 /// The one secret that the person is asked for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Target {
-    pub item: Uuid,
+pub(crate) struct Target {
+    pub(crate) item: Uuid,
     /// The key of the secret in the list of items.
-    pub secret: String,
+    pub(crate) secret: String,
     /// The revision in the list of items. If the item changed since, nothing is shown: `custom.1` could be another
     /// field now, and the person saw the old name.
-    pub revision: String,
+    pub(crate) revision: String,
 }
 
 impl Target {
@@ -57,7 +58,7 @@ impl Target {
 }
 
 /// Reads the secret that the approval was started for. A one-time code is made here, so its secret stays inside.
-pub async fn reveal(
+pub(crate) async fn reveal(
     login: &Login,
     sign_in: SignIn,
     approval: Approval,
@@ -91,3 +92,6 @@ pub async fn reveal(
     })
     .await
 }
+
+#[cfg(test)]
+mod tests;

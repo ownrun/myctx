@@ -17,7 +17,7 @@ const STEAM_LETTERS: &[u8; 26] = b"23456789BCDFGHJKMNPQRTVWXY";
 const STEAM_LENGTH: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum TotpError {
+pub(crate) enum TotpError {
     #[error("the item has no valid secret for one-time codes")]
     InvalidSecret,
     #[error("the item asks for one-time codes of another kind than TOTP")]

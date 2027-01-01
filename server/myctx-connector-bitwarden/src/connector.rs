@@ -10,8 +10,11 @@ use myctx_types::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::client::normalize;
-use crate::{ApiKey, Error, Login, SignIn, Target, check_login, list_items, reveal, start};
+use crate::error::Error;
+use crate::items::list_items;
+use crate::login::{ApiKey, Login, normalize};
+use crate::reveal::{Target, reveal};
+use crate::sign_in::{SignIn, check_login, start};
 
 static WORDING: Wording = Wording {
     paused: "This password manager is paused. Resume it in Settings first.",
@@ -152,12 +155,7 @@ impl Passwords for BitwardenConnector {
                 secret: wanted.key,
                 revision: wanted.revision,
             });
-            let started = start(&login(connection)?, target, hosts(connection)).await?;
-            Ok(api::Started {
-                sign_in: api::SignIn::new(started.sign_in.to_bytes()?),
-                words: started.phrase,
-                ends_at: started.expires_at,
-            })
+            Ok(start(&login(connection)?, target, hosts(connection)).await?)
         })
     }
 

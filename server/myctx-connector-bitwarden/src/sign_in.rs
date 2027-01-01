@@ -3,7 +3,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use jiff::{SignedDuration, Timestamp};
-use myctx_connector_api::{Answer, Approval};
+use myctx_connector_api::{self as api, Answer, Approval, Started};
 use myctx_net_guard::Host;
 use myctx_secret::{SecretBytes, SecretText};
 use nutype::nutype;
@@ -14,9 +14,10 @@ use tokio::task::spawn_blocking;
 use uuid::Uuid;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
-use crate::client::{Connection, Login, MAX_ANSWER_BYTES, Session, fetch};
+use crate::client::{Connection, MAX_ANSWER_BYTES, Session, fetch};
 use crate::crypto::{NewKeyPair, RequestKey, SymmetricKey};
 use crate::error::Error;
+use crate::login::Login;
 use crate::phrase::fingerprint;
 use crate::reveal::Target;
 
@@ -31,7 +32,10 @@ const REQUEST_TYPE: u8 = 1;
 const SAVED_BYTES: usize = 8 * 1024;
 
 /// Asks the server if it takes the API key, and if the email address belongs to it.
-pub async fn check_login(login: &Login, allowed_private_hosts: &[Host]) -> Result<(), Error> {
+pub(crate) async fn check_login(
+    login: &Login,
+    allowed_private_hosts: &[Host],
+) -> Result<(), Error> {
     sign_in_as_owner(login, allowed_private_hosts)
         .await
         .map(|_session| ())
@@ -56,20 +60,11 @@ async fn sign_in_as_owner(login: &Login, allowed_private_hosts: &[Host]) -> Resu
     Ok(session)
 }
 
-/// A request that waits for the person.
-pub struct Started {
-    pub sign_in: SignIn,
-    /// Five words. The person approves only if the phone shows the same ones. Show them only to the person who is
-    /// signed in, and never to an assistant: whoever asks for the approval must not be the one who says what is right.
-    pub phrase: String,
-    pub expires_at: Timestamp,
-}
-
 /// Asks the person to approve on their phone: one secret with a `target`, else the list of all items.
 ///
 /// The words depend on the email address of the login. It has to come from the person: a server that chooses it can
 /// find one that gives the same words for a key of its own, and read the key of the vault.
-pub async fn start(
+pub(crate) async fn start(
     login: &Login,
     target: Option<Target>,
     allowed_private_hosts: &[Host],
@@ -99,7 +94,7 @@ pub async fn start(
     }
 
     let keys = run_blocking(|| Ok(NewKeyPair::generate()?)).await?;
-    let phrase = fingerprint(&login.key.email, &keys.public_key)?;
+    let words = fingerprint(&login.key.email, &keys.public_key)?;
     let asked = Request {
         r#type: REQUEST_TYPE,
         email: &login.key.email,
@@ -108,22 +103,23 @@ pub async fn start(
         access_code: AccessCode::generate(),
     };
     let request = session.connection.post("/api/auth-requests").json(&asked);
-    let expires_at = Timestamp::now()
+    let ends_at = Timestamp::now()
         .checked_add(LIFETIME)
         .unwrap_or(Timestamp::MAX);
     let created: Created = fetch(request, MAX_ANSWER_BYTES).await?;
+    let sign_in = SignIn(Saved {
+        server: login.server.clone(),
+        email: login.key.email.clone(),
+        request: created.id,
+        access_code: asked.access_code,
+        private_key: keys.private_key,
+        expires_at: ends_at,
+        target,
+    });
     Ok(Started {
-        sign_in: SignIn(Saved {
-            server: login.server.clone(),
-            email: login.key.email.clone(),
-            request: created.id,
-            access_code: asked.access_code,
-            private_key: keys.private_key,
-            expires_at,
-            target,
-        }),
-        phrase,
-        expires_at,
+        sign_in: api::SignIn::new(sign_in.to_bytes()?),
+        words,
+        ends_at,
     })
 }
 
@@ -142,7 +138,7 @@ impl AccessCode {
 ///
 /// It only fits the login and the target it was made for.
 #[derive(Debug)]
-pub struct SignIn(Saved);
+pub(crate) struct SignIn(Saved);
 
 /// Apart from [`SignIn`], so that only [`SignIn::to_bytes`] can write it.
 #[derive(Debug, Serialize, Deserialize, ZeroizeOnDrop)]
@@ -165,13 +161,13 @@ struct Saved {
 
 impl SignIn {
     /// Save these bytes encrypted.
-    pub fn to_bytes(&self) -> Result<SecretBytes, Error> {
+    fn to_bytes(&self) -> Result<SecretBytes, Error> {
         let mut bytes = Zeroizing::new(Vec::with_capacity(SAVED_BYTES));
         serde_json::to_writer(&mut *bytes, &self.0).map_err(|_not_json| Error::InvalidSavedData)?;
         Ok(bytes.as_slice().into())
     }
 
-    pub fn from_bytes(bytes: &SecretBytes) -> Result<Self, Error> {
+    pub(crate) fn from_bytes(bytes: &SecretBytes) -> Result<Self, Error> {
         bytes
             .expose_to(|bytes| serde_json::from_slice(bytes))
             .map(Self)
@@ -179,7 +175,7 @@ impl SignIn {
     }
 
     /// Asks once. The servers limit how often one address may ask, so wait some seconds in between.
-    pub async fn poll(&self, allowed_private_hosts: &[Host]) -> Result<Answer, Error> {
+    pub(crate) async fn poll(&self, allowed_private_hosts: &[Host]) -> Result<Answer, Error> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Request {
@@ -258,3 +254,6 @@ pub(crate) async fn run_blocking<T: Send + 'static>(
         .await
         .map_err(|_cancelled| Error::Stopped)?
 }
+
+#[cfg(test)]
+mod tests;

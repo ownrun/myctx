@@ -10,9 +10,9 @@ use serde::de::IgnoredAny;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::client::Login;
 use crate::crypto::{CryptoError, SymmetricKey};
 use crate::error::Error;
+use crate::login::Login;
 use crate::sign_in::{SignIn, run_blocking};
 use crate::website::website;
 
@@ -25,7 +25,7 @@ const MAX_ORGANIZATIONS: usize = 200;
 const REGULAR_EXPRESSION: u8 = 4;
 
 /// Reads the list of items with an approval that was started without a target.
-pub async fn list_items(
+pub(crate) async fn list_items(
     login: &Login,
     sign_in: SignIn,
     approval: Approval,
@@ -365,3 +365,6 @@ impl RawVault {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
