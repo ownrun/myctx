@@ -277,17 +277,19 @@ impl S3Client {
         .await
     }
 
-    /// `DeleteObject`: `DELETE /<key>` (idempotent: treats 204/200/404 as success).
+    /// `DeleteObject`: `DELETE /<key>`. An object that is not there is a success, a missing bucket is not.
     pub async fn delete_object(&self, key: &str) -> Result<(), S3Error> {
         self.retry_loop(|| async move {
             let resp = self
                 .send_buffered(Method::DELETE, Some(key), &[], &[], Bytes::new())
                 .await?;
-            let status = resp.status();
-            if status.is_success() || status == StatusCode::NOT_FOUND {
+            if resp.status().is_success() {
                 return Ok(());
             }
-            Err(self.read_error(resp, Some(key)).await)
+            match self.read_error(resp, Some(key)).await {
+                S3Error::NotFound { .. } => Ok(()),
+                err => Err(err),
+            }
         })
         .await
     }
@@ -389,7 +391,8 @@ impl S3Client {
         parse_complete_multipart_xml(&body)
     }
 
-    /// `AbortMultipartUpload`: `DELETE /<key>?uploadId=ID` (tolerates `404` / `NoSuchUpload`).
+    /// `AbortMultipartUpload`: `DELETE /<key>?uploadId=ID`. An upload that is not there is a success, a missing bucket is
+    /// not.
     pub async fn abort_multipart_upload(&self, key: &str, upload_id: &str) -> Result<(), S3Error> {
         self.retry_loop(|| async move {
             let resp = self
@@ -401,8 +404,7 @@ impl S3Client {
                     Bytes::new(),
                 )
                 .await?;
-            let status = resp.status();
-            if status.is_success() || status == StatusCode::NOT_FOUND {
+            if resp.status().is_success() {
                 return Ok(());
             }
             let err = self.read_error(resp, Some(key)).await;
@@ -646,6 +648,30 @@ pub(crate) mod tests {
             session_token: None,
         };
         Ok((connection, credentials))
+    }
+
+    /// Some providers answer 404 if the object or upload is gone, also without a code. Only that is a success.
+    #[rstest]
+    #[case::object("NoSuchKey", true, true)]
+    #[case::no_code("", true, true)]
+    #[case::upload("NoSuchUpload", false, true)]
+    #[case::bucket("NoSuchBucket", false, false)]
+    #[tokio::test]
+    async fn a_missing_bucket_is_not_a_missing_object(
+        #[case] code: &str,
+        #[case] deleted: bool,
+        #[case] aborted: bool,
+    ) -> Result<()> {
+        let mock = MockS3Server::start("gone").await?;
+        let (connection, login) =
+            test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
+        let client = S3Client::new(&connection, &login)?;
+        mock.inject_next_error(StatusCode::NOT_FOUND, code, "gone");
+        assert_eq!(client.delete_object("file").await.is_ok(), deleted);
+        mock.inject_next_error(StatusCode::NOT_FOUND, code, "gone");
+        let abort = client.abort_multipart_upload("file", "upload").await;
+        assert_eq!(abort.is_ok(), aborted);
+        Ok(())
     }
 
     #[tokio::test]

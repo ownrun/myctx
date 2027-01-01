@@ -36,6 +36,13 @@
 - **If the server cannot save the entry in the log for a sign-in or sign-out, it does not happen, and you can try again.** Before, it went on and only wrote a warning to the log of the server. The console also said "Signed out." if the sign-out itself failed. Now it shows the error, and you stay signed in.
 - **If the server cannot reach the database, you stay signed in, and your assistants stay connected.** The server now answers with 503. Before, the console sent you to the sign-in, a sign-out said that it worked, and an app could ask you to connect it again.
 - **If the connection to the database breaks while something is saved, the error says that it may have been saved.** Before, it asked you to try again, and a new document could be there twice.
+- **`myctx healthcheck` without `--addr` now fails if it cannot read the settings, and says why.** Before, it asked port 8090 on this machine, also if the server listens somewhere else.
+- **If a bucket of S3 is missing, for example because its name in the settings is wrong, the server no longer takes an upload there as cleaned up.** It tries again in each pass and writes a warning to the log. If the bucket is gone for good, run `myctx keys --store STORE drain-uploads --all-gens` before you take the store out of the settings.
+- **If the console cannot read the answer about who is signed in, it shows an error.** Before, it showed the page for signing in, although you were signed in.
+- Some errors say better what is wrong:
+  - A description that is too long for an upload is no longer reported as a full storage.
+  - A request to the API of the console that is too large gets 413 with the code `payload_too_large`, before 400. A wrong query for the records of an assistant gets our JSON error.
+  - Assistants hear the right name of a wrong field in `manage_assistant`, the right action for `sensitive: false` in `save_record`, and what to do if a record changed before `restore_version`.
 - **Errors about sharing say the same for documents and files.** An import that attaches a file says if the right for files is missing. An invite that cannot be looked up right now asks you to open it again in a moment.
 - **A sign-out also ends the session if your groups have to be checked again.** Before, it only removed the cookie, and had no entry in the log.
 - **If the main key is missing, the setup says so and makes no new one** while the database has a key. See [what to do](docs/operations/secrets.md#main-key-is-missing).

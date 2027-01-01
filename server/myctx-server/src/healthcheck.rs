@@ -9,7 +9,7 @@ pub async fn healthcheck(addr: Option<SocketAddr>) -> Result<()> {
     let target = match addr {
         Some(a) => a,
         None => Config::configured_bind_addr()
-            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8090))),
+            .context("the settings do not say where the server listens; name it with --addr")?,
     };
 
     let url = format!("http://{target}/healthz");

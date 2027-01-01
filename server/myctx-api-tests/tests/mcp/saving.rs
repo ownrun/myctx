@@ -309,6 +309,15 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     assert_eq!(shown["text"], "PIN 4826");
     env.tool_err(&jwt, "save_record", secret, "APPROVAL_REQUIRED")
         .await?;
+    for (sensitive, action) in [(true, "mark_sensitive"), (false, "mark_ordinary")] {
+        let change =
+            json!({ "id": id, "expected_revision": 1, "sensitive": sensitive, "reason": "test" });
+        let refused = env
+            .tool_err(&jwt, "save_record", change, "INVALID_INPUT")
+            .await?;
+        let message = json_str(&refused["error"], "message")?;
+        assert!(message.contains(action), "{message}");
+    }
     let upload = json!({
         "filename": "codes.txt", "content_text": "snapdragon", "text": "About the snapdragon",
         "sensitive": true, "reason": "test"
@@ -451,8 +460,12 @@ pub async fn earlier_versions_come_back(env: &TestServer) -> Result<()> {
         (1, Some(1), "VERSION_CONFLICT"),
         (2, Some(7), "NOT_FOUND"),
     ] {
-        env.tool_err(&jwt, "manage_record", go_back(revision, version), code)
+        let refused = env
+            .tool_err(&jwt, "manage_record", go_back(revision, version), code)
             .await?;
+        let message = json_str(&refused["error"], "message")?;
+        let says_what_to_do = message.ends_with("Call `get_record` to reload before retrying.");
+        assert_eq!(says_what_to_do, code == "VERSION_CONFLICT", "{message}");
     }
     let restored = env
         .tool_ok(&jwt, "manage_record", go_back(2, Some(1)))

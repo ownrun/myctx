@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use myctx_console_api::access::{
     AgentLimitsRequest, AgentNameRequest, AgentRecordsQuery, NewAgentDefaults,
@@ -14,7 +14,9 @@ use myctx_types::AgentId;
 use super::views::{agent_records_view, agent_view, inactive_agent_view};
 use crate::ConsoleState;
 use crate::http::EndpointRouter as _;
-use crate::http::{ApiErr, ApiResult, ConsoleRouter, bad_request, no_cache_json, parse_json};
+use crate::http::{
+    ApiErr, ApiResult, ConsoleRouter, bad_request, no_cache_json, parse_json, parse_query,
+};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -72,10 +74,11 @@ pub(crate) fn parse_agent_id(raw: String) -> Result<AgentId, ApiErr> {
 async fn get_agent_records(
     State(state): State<Arc<ConsoleState>>,
     Path(agent): Path<String>,
-    Query(page): Query<AgentRecordsQuery>,
+    query: Result<Query<AgentRecordsQuery>, QueryRejection>,
     Session(session): Session,
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
+    let page = parse_query(query)?;
     let caller = session.caller();
     let filter = AgentRecordsFilter {
         q: page.q,

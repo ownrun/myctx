@@ -137,9 +137,28 @@ impl IntoResponse for ApiErr {
 pub type ApiResult = Result<Response, ApiErr>;
 
 pub fn parse_json<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiErr> {
-    payload
-        .map(|Json(v)| v)
-        .map_err(|err| bad_request(format!("Invalid JSON request body: {}", err.body_text())))
+    parse_json_or(payload, || {
+        "The request is larger than the server accepts at this address.".into()
+    })
+}
+
+/// Like [`parse_json`], with a text of its own for a request that is too large.
+pub fn parse_json_or<T>(
+    payload: Result<Json<T>, JsonRejection>,
+    too_large: impl FnOnce() -> String,
+) -> Result<T, ApiErr> {
+    payload.map(|Json(v)| v).map_err(|err| {
+        if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            api_error_with_code(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                too_large(),
+            )
+            .into()
+        } else {
+            bad_request(format!("Invalid JSON request body: {}", err.body_text()))
+        }
+    })
 }
 
 pub fn parse_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiErr> {
@@ -313,6 +332,27 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_request_that_is_too_large_is_not_called_invalid() -> anyhow::Result<()> {
+        async fn read(payload: Result<Json<String>, JsonRejection>) -> ApiResult {
+            parse_json(payload).map(|text| text.into_response())
+        }
+        let app = Router::new()
+            .route("/", axum::routing::post(read))
+            .layer(axum::extract::DefaultBodyLimit::max(8));
+        for (body, status) in [
+            ("\"short\"", StatusCode::OK),
+            ("short", StatusCode::BAD_REQUEST),
+            ("\"too long\"", StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let request = Request::post("/")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))?;
+            assert_eq!(app.clone().oneshot(request).await?.status(), status);
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn app_error_response_maps_statuses_without_leaking_internals() -> anyhow::Result<()> {

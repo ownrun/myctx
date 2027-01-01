@@ -169,6 +169,25 @@ fn healthcheck_ignores_the_proxy_environment() -> Result<()> {
     Ok(())
 }
 
+/// Without them it would ask another address than the one where the server listens.
+#[test]
+fn healthcheck_needs_readable_settings() -> Result<()> {
+    let dir = TestTempDir::new("cli-healthcheck-settings")?;
+    let config = dir.join("config.toml");
+    fs::write(&config, "[server")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env("MYCTX_CONFIG", &config)
+        .current_dir(dir.path())
+        .arg("healthcheck")
+        .output()?;
+    let shown = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{shown}");
+    assert!(shown.contains("failed to parse configuration"), "{shown}");
+    assert!(!shown.contains("8090"), "{shown}");
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_crash_cannot_dump_the_memory() -> Result<()> {

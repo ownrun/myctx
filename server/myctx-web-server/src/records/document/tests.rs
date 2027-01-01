@@ -1,3 +1,4 @@
+use anyhow::Context as _;
 use axum::body::Body;
 use axum::http::{StatusCode, header};
 use myctx_console_api::records::UpdateContentDocumentRequest;
@@ -134,21 +135,24 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         );
     });
 
-    // No editable fields provided.
-    assert!(
-        validate_update_document_request(UpdateContentDocumentRequest {
-            expected_revision: 1,
-            title: None,
-            text: None,
-            tags: None,
-            prefix: None,
-            starts_on: None,
-            ends_on: None,
-            search_aliases: None,
-            reason: Some(AuditReason::try_new("Reason without fields")?),
-        })
-        .is_err()
-    );
+    // No editable fields provided. The error names them as the request does.
+    let nothing = validate_update_document_request(UpdateContentDocumentRequest {
+        expected_revision: 1,
+        title: None,
+        text: None,
+        tags: None,
+        prefix: None,
+        starts_on: None,
+        ends_on: None,
+        search_aliases: None,
+        reason: Some(AuditReason::try_new("Reason without fields")?),
+    });
+    let refused = nothing
+        .err()
+        .context("nothing to change")?
+        .public_message()
+        .into_owned();
+    assert!(refused.contains("title, text, tags"), "{refused}");
 
     // Title bounds and control chars: 1..=300 chars, no control chars.
     assert!(

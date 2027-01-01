@@ -1841,6 +1841,16 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
             .await?;
     assert_eq!(vf_count_5b, 0, "the late publisher must write nothing");
 
+    // A missing bucket, such as one with a wrong name in the settings, says nothing about the upload.
+    mock_s3.inject_next_error(StatusCode::NOT_FOUND, "NoSuchBucket", "no such bucket");
+    let without_bucket = srv.transfers.run_sweeper_once().await?;
+    assert!(without_bucket.abort_requested_deferred >= 1);
+    let kept: String = sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1")
+        .bind(up_5b)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(kept, "abort_requested");
+
     // Pass 2 of sweeper deletes the unreferenced S3 object cleanly and transitions to `aborted`.
     let sweep_5b_2 = srv.transfers.run_sweeper_once().await?;
     assert!(sweep_5b_2.abort_requested_finalized >= 1);

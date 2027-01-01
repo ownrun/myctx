@@ -54,6 +54,11 @@ pub async fn manage_assistant(
             .is_some_and(|names| names.len() > MAX_BULK_ARCHIVE_IDS),
         format!("Name up to {MAX_BULK_ARCHIVE_IDS} circles."),
     )?;
+    let records = input.record_ids.as_ref().map_or(0, Vec::len);
+    reject_if(
+        records > MAX_BULK_ARCHIVE_IDS,
+        format!("`record_ids` can have up to {MAX_BULK_ARCHIVE_IDS} UUIDs, not {records}."),
+    )?;
     let circles: Option<BTreeSet<CircleName>> = input
         .circles
         .map(|names| names.iter().map(CircleName::try_new).collect())
@@ -67,7 +72,7 @@ pub async fn manage_assistant(
             circles: circles.map(Vec::from_iter),
             records: match input.record_ids {
                 Some(ids) if ids.is_empty() => Some(Vec::new()),
-                ids => ids.map(|ids| parse_ids(&ids)).transpose()?,
+                ids => ids.map(|ids| parse_ids(&ids, "record_ids")).transpose()?,
             },
         },
     };

@@ -918,7 +918,7 @@ fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
     let read = |me: &serde_json::Value| serde_json::from_value::<MeResponse>(me.clone());
     assert!(matches!(read(&me), Ok(MeResponse::SignedIn { .. })));
     me["display_name"] = "Alice\nInjected".into();
-    assert!(!matches!(read(&me), Ok(MeResponse::SignedIn { .. })));
+    assert!(read(&me).is_err(), "taken as signed out");
     Ok(())
 }
 
