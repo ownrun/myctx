@@ -2,9 +2,9 @@
 //!
 //! Never knows: Which web addresses and tools there are, or what happens in the other systems that the server talks to.
 //!
-//! Each topic is a module, so far [`auth`], [`access`], [`records`], [`connected_accounts`], [`changes`] and
-//! [`search`]. Crates that still have queries of their own open a transaction with [`DbPools`](db::DbPools). Its
-//! type says whose rights it has: a [`UserTx`](tx::UserTx) has the rights of one person or assistant, and a
+//! Each topic is a module: [`auth`], [`access`], [`records`], [`transfers`], [`connected_accounts`], [`changes`] and
+//! [`search`]. Outside this crate, only tests still open a transaction with [`DbPools`](db::DbPools). Its type says
+//! whose rights it has: a [`UserTx`](tx::UserTx) has the rights of one person or assistant, and a
 //! [`SystemTx`](tx::SystemTx) has no person. The caller must commit: a transaction that is dropped is undone.
 //!
 //! There are two values to call the functions of the topics with. Web addresses and tools have a [`Database`], whose
@@ -12,11 +12,12 @@
 //! functions trust their caller.
 //!
 //! It also turns the rows and errors of PostgreSQL into our types. `myctx-admin` uses only this part, the address of
-//! the database, and how [`records::texts`] reads encrypted columns.
+//! the database, how [`records::texts`] reads encrypted columns, and the name of the lock of an upload in parts.
 //!
 //! It logs what the answer of [`from_sqlx`] leaves out: that the database is down, which column cannot be read, or an
-//! error that has no answer of its own. It also logs a failure to undo, a request that cannot be done any more, a hit of a
-//! search that it left out because it cannot be read, and each entry of the logs of sign-ins and of connected accounts.
+//! error that has no answer of its own. It also logs a failure to undo, a request that cannot be done any more, a claim
+//! that it could not give back, a hit of a search that it left out because it cannot be read, and each entry of the
+//! logs of sign-ins and of connected accounts.
 //!
 //! It promises that a disabled account gets no transaction, and that the next user of a connection has none of the
 //! rights of the last one.
@@ -34,6 +35,7 @@ mod rule;
 pub mod search;
 pub mod self_check;
 mod time;
+pub mod transfers;
 pub mod tx;
 mod uuids;
 

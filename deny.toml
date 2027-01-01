@@ -58,8 +58,8 @@ deny = [
     "myctx-connector-paperless",
     "myctx-e2e-tests",
     "myctx-embeddings",
-    "myctx-identity",
     "myctx-net-guard",
+    "myctx-oidc",
     "myctx-s3",
     "myctx-server",
     "myctx-test-server",
@@ -73,9 +73,8 @@ deny = [
     "myctx-schema",
     "myctx-test-database",
     "myctx-test-server",
-    "myctx-transfers",
   ] },
-  { crate = "myctx-database", reason = "only who needs a topic that moved there, or still has queries of its own, and myctx-blobs stays usable without the rest of the server", wrappers = [
+  { crate = "myctx-database", reason = "only who needs one of its topics, and myctx-blobs stays usable without the rest of the server", wrappers = [
     "myctx-admin",
     "myctx-api-tests",
     "myctx-connector-host",
@@ -106,6 +105,7 @@ deny = [
     "myctx-e2e-tests",
     "myctx-identity",
     "myctx-mcp",
+    "myctx-oidc",
     "myctx-pinned-dir",
     "myctx-s3",
     "myctx-search",

@@ -1,19 +1,14 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
-use myctx_blobs::multipart_uploads::{
-    CompletedPart, MultipartUploadPlan, MultipartUploadStore, SavedUpload,
-};
+use myctx_blobs::multipart_uploads::{CompletedPart, MultipartUploadPlan, MultipartUploadStore};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_database::records::files::place::UploadPlace;
-use myctx_database::records::texts::StoredText;
-use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_database::transfers::multipart::SavedPart;
 use myctx_secret::SecretText;
 use myctx_types::{
-    GenerationId, MultipartUploadStatus, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid,
-    UserId, Username, VersionUuid,
+    MultipartUploadStatus, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid, UserId,
+    Username, VersionUuid,
 };
-use sqlx::Row as _;
-use sqlx::types::Json;
 
 use crate::error::{UploadError, UploadErrorCode};
 use crate::options::FileOptions;
@@ -162,165 +157,17 @@ pub(crate) fn plan_multipart_upload(
     Ok(upload_store.plan(total_size_bytes, options.max_proxied_chunks_per_part)?)
 }
 
-/// Lightweight ownership & routing projection loaded before taking row locks.
-pub struct SessionAccessRow {
-    pub user_id: UserId,
-    pub place: UploadPlace,
-    pub capability_token_hash: Option<TokenHash>,
-    pub status: MultipartUploadStatus,
-    pub is_expired: bool,
-    /// Its version exists, also if the server stopped before it noted that in `status`.
-    pub is_published: bool,
-}
-
-/// Full `mcp.blob_uploads` row loaded for state transitions & part processing.
-pub struct UploadSessionRow {
-    pub id: UploadUuid,
-    /// The ID that a new version gets.
-    pub file_id: VersionUuid,
-    /// The version with these contents. It is another one if the file had them before.
-    pub version_id: VersionUuid,
-    pub user_id: UserId,
-    pub actor: String,
-    pub place: UploadPlace,
-    pub capability_token_hash: Option<TokenHash>,
-    pub store_name: StoreName,
-    /// What the store needs to go on with the upload.
-    pub upload: SavedUpload,
-    pub s3_etag: Option<String>,
-    pub filename: String,
-    pub description: StoredText,
-    pub declared_mime_type: Option<String>,
-    pub resolved_mime_type: Option<String>,
-    pub reason: String,
-    pub next_part_number: u32,
-    pub in_flight_part: Option<i32>,
-    pub expected_sha256: Option<Sha256Hex>,
-    pub status: MultipartUploadStatus,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
-    pub expires_at: Timestamp,
-    pub is_expired: bool,
-    pub lease_active: bool,
-    pub is_stale_15m: bool,
-}
-
-impl UploadSessionRow {
-    pub fn uploaded_bytes(&self) -> u64 {
-        let total_size = self.upload.total_size_bytes;
-        if self.next_part_number > self.upload.total_parts {
-            total_size
-        } else {
-            u64::from(self.next_part_number.saturating_sub(1))
-                .saturating_mul(self.upload.part_size_bytes)
-                .min(total_size)
-        }
-    }
-}
-
-pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow, ServiceError> {
-    // The table refuses numbers below 0.
-    let int = |column| u32::try_from(row.get::<i32, _>(column)).context(column);
-    let bigint = |column| u64::try_from(row.get::<i64, _>(column)).context(column);
-    Ok(UploadSessionRow {
-        id: row.entity_uuid("id")?,
-        file_id: row.entity_uuid("file_id")?,
-        version_id: row.entity_uuid("version_id")?,
-        user_id: row.entity_uuid("user_id")?,
-        actor: row.get("actor"),
-        place: parse_place(row)?,
-        capability_token_hash: row
-            .try_get::<Option<[u8; 32]>, _>("capability_token_hash")
-            .map_err(from_sqlx)?
-            .map(TokenHash::from),
-        store_name: row.validated("store_name")?,
-        upload: SavedUpload {
-            store_id: row.entity_uuid("store_id")?,
-            blob_id: row.entity_uuid("blob_id")?,
-            s3_key: row.get("s3_key"),
-            s3_upload_id: row.get("s3_upload_id"),
-            chunks_per_part: int("chunks_per_part")?,
-            gen_id: GenerationId::try_from(
-                u32::try_from(row.get::<i64, _>("gen_id")).context("gen_id")?,
-            )
-            .context("gen_id")?,
-            gen_commitment: row.validated("gen_commitment")?,
-            encrypted_dek: row.get("encrypted_dek"),
-            total_size_bytes: bigint("total_size_bytes")?,
-            part_size_bytes: bigint("part_size_bytes")?,
-            total_parts: int("total_parts")?,
-            sha256_checkpoint: row.get("sha256_checkpoint"),
-            computed_sha256: row.opt_validated("computed_sha256")?,
-        },
-        s3_etag: row.get("s3_etag"),
-        filename: row.get("filename"),
-        description: StoredText::from_row(row, "description")?,
-        declared_mime_type: row.get("declared_mime_type"),
-        resolved_mime_type: row.get("resolved_mime_type"),
-        reason: row.get("reason"),
-        next_part_number: int("next_part_number")?,
-        in_flight_part: row.get("in_flight_part"),
-        expected_sha256: row.opt_validated("expected_sha256")?,
-        status: row.validated("status")?,
-        created_at: row.timestamp("created_at"),
-        updated_at: row.timestamp("updated_at"),
-        expires_at: row.timestamp("expires_at"),
-        is_expired: row.get("is_expired"),
-        lease_active: row.get("lease_active"),
-        is_stale_15m: row.get("is_stale_15m"),
-    })
-}
-
-/// Where an upload in parts goes, from its row.
-pub fn parse_place(row: &sqlx::postgres::PgRow) -> Result<UploadPlace, ServiceError> {
-    Ok(match row.opt_entity_uuid("replace_file_id")? {
-        Some(version) => UploadPlace::Replace { version },
-        None => UploadPlace::New {
-            space: row.opt_validated("space")?,
-            prefix: row.validated("prefix")?,
-            sensitive: row.get("sensitive"),
-            attach_to: row.opt_entity_uuid("document_id")?,
-            details: row.try_get::<Json<_>, _>("details").map_err(from_sqlx)?.0,
-        },
-    })
-}
-
-/// The name of the lock for publishing or removing what an upload stored. `myctx-admin` takes it too.
-pub fn upload_lock(file_id: VersionUuid) -> String {
-    format!("myctx:blob_upload:{file_id}")
-}
-
-pub async fn load_completed_parts<'e>(
-    executor: impl sqlx::PgExecutor<'e>,
-    upload_id: UploadUuid,
-) -> Result<Vec<CompletedPart>, ServiceError> {
-    let rows = sqlx::query(
-        "SELECT part_number, etag
-         FROM mcp.blob_upload_parts
-         WHERE upload_id = $1
-         ORDER BY part_number ASC",
-    )
-    .bind(upload_id.as_uuid())
-    .fetch_all(executor)
-    .await
-    .map_err(from_sqlx)?;
-    parse_completed_parts(&rows)
-}
-
-pub fn parse_completed_parts(
-    rows: &[sqlx::postgres::PgRow],
-) -> Result<Vec<CompletedPart>, ServiceError> {
-    rows.iter()
-        .map(|row| {
-            let part_num_i32: i32 = row.get("part_number");
-            let part_number = u32::try_from(part_num_i32).map_err(|_out_of_range| {
-                ServiceError::Internal(anyhow::anyhow!(
-                    "invalid part_number {part_num_i32} in mcp.blob_upload_parts"
-                ))
-            })?;
+/// The parts of an upload as the store takes them.
+pub fn completed_parts(saved: Vec<SavedPart>) -> Result<Vec<CompletedPart>, ServiceError> {
+    saved
+        .into_iter()
+        .map(|part| {
             Ok(CompletedPart {
-                part_number,
-                etag: row.validated("etag")?,
+                part_number: part.part_number,
+                etag: part
+                    .etag
+                    .parse()
+                    .context("cannot read the ETag of a part")?,
             })
         })
         .collect()
@@ -340,7 +187,7 @@ pub fn storage_part_error(upload_gone: bool) -> UploadError {
     }
 }
 
-/// Classify whether a `commit_multipart_upload` error is a definite business rejection
+/// Classify whether an error while publishing is a definite business rejection
 /// (safe to transition `object_committed -> abort_requested` under advisory lock after verifying
 /// `mcp.check_file_published == false`) vs an uncertain/transient DB error (MUST preserve
 /// `object_committed` and NEVER delete the S3 object!). An approval that ended is not definite: the person can give

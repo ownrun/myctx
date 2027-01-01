@@ -1,17 +1,10 @@
 use myctx_caller::{AuthUser, Caller, ServiceError};
-use myctx_database::db::DbPools;
-use myctx_database::records::files::contents::{
-    NewContents, UploadedFileResult, add_blob, add_contents,
-};
+use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
 use myctx_database::records::files::place::PlaceRequest;
 use myctx_database::records::quotas::check_upload;
-use myctx_database::tx::UserTx;
-use myctx_sealing::Keys;
-use myctx_types::{AuditReason, BlobPutResult, RecordText, UploadFilename, VersionUuid};
-use uuid::Uuid;
+use myctx_database::transfers::publish::publish_upload;
+use myctx_types::{AuditReason, RecordText, UploadFilename};
 
-use crate::error::{UploadError, UploadErrorCode};
-use crate::multipart::upload_lock;
 use crate::security::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
 use crate::{FileTransfers, Staged};
 
@@ -28,126 +21,14 @@ pub struct DirectUploadRequest {
     pub reason: String,
 }
 
-/// Save stored contents as a file, in one transaction with the access checks.
+/// Save stored contents as a file.
 pub async fn commit_direct_upload(
     FileTransfers { pools, keys, .. }: &FileTransfers,
     caller: &Caller,
     new: NewContents,
-    staged: Staged,
+    Staged(blob): Staged,
 ) -> Result<UploadedFileResult, ServiceError> {
-    commit_upload(pools, keys, caller, new, staged, UploadOrigin::Direct).await
-}
-
-/// As [`commit_direct_upload`], for an upload in parts. It has reserved the ID of the `version`, and its lock keeps the
-/// sweeper from deleting the contents while they are published.
-pub async fn commit_multipart_upload(
-    pools: &DbPools,
-    keys: &Keys,
-    caller: &Caller,
-    new: NewContents,
-    staged: BlobPutResult,
-    version: VersionUuid,
-) -> Result<UploadedFileResult, UploadError> {
-    // The contents are stored already, so this gets more time than other work.
-    let mut tx = pools.with_file_timeout().begin_write_tx(caller).await?;
-    let published = match publish_multipart_upload(&mut tx, new, staged, version, keys).await {
-        Ok(published) => published,
-        Err(err) => {
-            // Not only when it is dropped, because the caller takes the same lock next.
-            tx.rollback_or_log().await;
-            return Err(err);
-        }
-    };
-    tx.commit().await?;
-    Ok(published)
-}
-
-pub(crate) enum UploadOrigin {
-    Direct,
-    Link { attempt: Uuid, target: Option<Uuid> },
-}
-
-pub(crate) async fn commit_upload(
-    pools: &DbPools,
-    keys: &Keys,
-    caller: &Caller,
-    new: NewContents,
-    staged: Staged,
-    origin: UploadOrigin,
-) -> Result<UploadedFileResult, ServiceError> {
-    let keys = keys.clone();
-    // The contents are stored already, so this gets more time than other work.
-    pools
-        .with_file_timeout()
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move { publish_upload(tx, new, staged, origin, &keys).await })
-        })
-        .await
-}
-
-async fn publish_multipart_upload(
-    tx: &mut UserTx,
-    new: NewContents,
-    staged: BlobPutResult,
-    version: VersionUuid,
-    keys: &Keys,
-) -> Result<UploadedFileResult, UploadError> {
-    let ended = || {
-        UploadError::coded(
-            UploadErrorCode::UploadAborted,
-            "Upload session is no longer publishable.",
-        )
-    };
-    tx.lock(&upload_lock(version), 0).await?;
-    let publishable: bool = sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
-        .bind(version.as_uuid())
-        .bind(staged.blob_ref.to_uri())
-        .fetch_one(&mut **tx)
-        .await?;
-    if !publishable {
-        return Err(ended());
-    }
-    let published = publish_version(tx, new, Staged(staged), version, keys)
-        .await
-        .map_err(UploadError::App)?;
-    // The emptied trash can have ended the upload since, and then the server deletes its object.
-    let is_published: bool = sqlx::query_scalar("SELECT context.note_upload_published($1, $2)")
-        .bind(version.as_uuid())
-        .bind(published.version_id.as_uuid())
-        .fetch_one(&mut **tx)
-        .await?;
-    if !is_published {
-        return Err(ended());
-    }
-    Ok(published)
-}
-
-async fn publish_upload(
-    tx: &mut UserTx,
-    new: NewContents,
-    staged: Staged,
-    origin: UploadOrigin,
-    keys: &Keys,
-) -> Result<UploadedFileResult, ServiceError> {
-    let version = match origin {
-        UploadOrigin::Direct => VersionUuid::now_v7(),
-        UploadOrigin::Link { attempt, target } => {
-            crate::capability::spend(tx, target, attempt).await?;
-            VersionUuid::now_v7()
-        }
-    };
-    publish_version(tx, new, staged, version, keys).await
-}
-
-async fn publish_version(
-    tx: &mut UserTx,
-    new: NewContents,
-    Staged(staged): Staged,
-    version: VersionUuid,
-    keys: &Keys,
-) -> Result<UploadedFileResult, ServiceError> {
-    add_blob(tx, &staged).await?;
-    add_contents(tx, new, version, staged.sha256_hex, staged.size_bytes, keys).await
+    publish_upload(pools, keys, caller, new, blob, None).await
 }
 
 /// Store a direct (in-memory) file upload for the MCP `upload_file` tool.
@@ -223,8 +104,11 @@ mod tests {
     use anyhow::Context as _;
     use myctx_blobs::{BlobStoreGc as _, LocalPlaintextBlobStore};
     use myctx_database::Database;
+    use myctx_database::db::DbPools;
+    use myctx_sealing::Keys;
     use myctx_types::{AuthScope, DbRole, EffectiveScopes};
     use sqlx::postgres::PgPoolOptions;
+    use uuid::Uuid;
 
     use super::*;
     use crate::FileStore;

@@ -43,6 +43,7 @@ uuid = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-connector-imap = { workspace = true }
 myctx-connector-paperless = { workspace = true }
+myctx-oidc = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-test-basics = { workspace = true }
 myctx-test-database = { workspace = true }

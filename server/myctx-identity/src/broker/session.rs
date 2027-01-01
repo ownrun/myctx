@@ -16,18 +16,14 @@ use myctx_database::auth::sessions::{
 use myctx_database::auth::sign_ins::{
     NewSignIn, PkceVerifier, ReturnTo, SignInNonce, create_sign_in, prune_expired_sign_ins,
 };
-use myctx_secret::SecretText;
+use myctx_oidc::AuthorizeRequest;
 use myctx_types::{
     AUDIT_ACTOR_UI, AUTH_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, DbRole, EffectiveScopes,
     OidcProviderId, OidcSubject, ProviderRegistrationMode, SessionUuid, StoredOidcIssuer,
     TokenHash, UserId, Username,
 };
-use sha2::{Digest as _, Sha256};
-use url::Url;
 
-use crate::broker::OAuthState;
-use crate::broker::oidc::{OidcProviderRuntime, discover_oidc_provider};
-use crate::options::ProviderOptions;
+use crate::broker::{OAuthState, SignInProvider};
 use crate::tokens::{AuthTxToken, CsrfToken, OidcState, SessionToken};
 
 pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);
@@ -147,15 +143,13 @@ pub enum ConsoleSessionError {
 
 pub async fn begin_oidc_browser_tx(
     state: &OAuthState,
-    provider: &OidcProviderRuntime,
+    provider: &SignInProvider,
     purpose: AuthTransactionPurpose,
     return_to: ReturnTo,
     invite_token_hash: Option<TokenHash>,
     link_user_id: Option<UserId>,
     require_fresh_auth: bool,
 ) -> Result<SignInStart> {
-    let doc = discover_oidc_provider(state, provider).await?;
-
     let tx_token = AuthTxToken::generate();
     let upstream_state = OidcState::generate();
     let auth_tx_ttl = SignedDuration::try_from(AUTH_TX_TTL).unwrap_or(SignedDuration::MAX);
@@ -165,7 +159,7 @@ pub async fn begin_oidc_browser_tx(
         id: AuthTxUuid::now_v7(),
         tx_hash: tx_token.hash(),
         purpose,
-        provider_id: provider.options.id.clone(),
+        provider_id: provider.id().clone(),
         state_hash: upstream_state.hash(),
         nonce: SignInNonce::generate(),
         pkce_verifier: PkceVerifier::generate(),
@@ -175,60 +169,24 @@ pub async fn begin_oidc_browser_tx(
         require_fresh_auth,
         expires_at,
     };
+    let authorize_url = provider
+        .client
+        .authorize_url(&AuthorizeRequest {
+            redirect_uri: state.callback_uri(),
+            state: upstream_state.as_ref().clone(),
+            nonce: new_tx.nonce.as_ref().clone(),
+            pkce_verifier: new_tx.pkce_verifier.as_ref().clone(),
+            max_age: require_fresh_auth.then_some(state.sessions.fresh_auth_ttl),
+        })
+        .await?;
     create_sign_in(&state.pools, &new_tx)
         .await
         .context("failed creating mcp.auth_transactions row")?;
 
-    let max_age = require_fresh_auth.then_some(state.sessions.fresh_auth_ttl);
-    let url = build_oidc_authorize_url(
-        state,
-        &provider.options,
-        &doc.authorization_endpoint,
-        upstream_state.as_ref().expose(),
-        new_tx.nonce.as_ref().expose(),
-        &pkce_challenge(new_tx.pkce_verifier.as_ref()),
-        max_age,
-    )?;
     Ok(SignInStart {
-        authorize_url: url.into(),
+        authorize_url: authorize_url.into(),
         tx_token,
     })
-}
-
-/// The hash of the verifier that the provider gets first, for the method `S256`.
-fn pkce_challenge(verifier: &SecretText) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.expose()))
-}
-
-fn build_oidc_authorize_url(
-    state: &OAuthState,
-    provider: &ProviderOptions,
-    authorization_endpoint: &str,
-    upstream_state: &str,
-    upstream_nonce: &str,
-    upstream_code_challenge: &str,
-    max_age: Option<Duration>,
-) -> Result<Url> {
-    let base = &state.public_base_url;
-    let callback = format!("{base}/oauth/callback");
-    let scopes = provider.scopes.join(" ");
-    let mut url =
-        Url::parse(authorization_endpoint).context("invalid OIDC authorization_endpoint URL")?;
-    {
-        let mut qp = url.query_pairs_mut();
-        qp.append_pair("client_id", &provider.client_id)
-            .append_pair("redirect_uri", &callback)
-            .append_pair("response_type", "code")
-            .append_pair("scope", &scopes)
-            .append_pair("state", upstream_state)
-            .append_pair("nonce", upstream_nonce)
-            .append_pair("code_challenge", upstream_code_challenge)
-            .append_pair("code_challenge_method", "S256");
-        if let Some(max_age) = max_age {
-            qp.append_pair("max_age", &max_age.as_secs().to_string());
-        }
-    }
-    Ok(url)
 }
 
 impl OAuthState {
@@ -331,7 +289,7 @@ impl OAuthState {
             user_id: identity.user.user_id,
             db_role: identity.user.username,
             display_name: identity.user.display_name,
-            provider_id: provider.as_ref().map(|p| p.options.id.clone()),
+            provider_id: provider.as_ref().map(|p| p.id().clone()),
             oidc_issuer: session.identity_issuer,
             csrf_token: CsrfToken::of(&session.csrf_secret),
             authenticated_at: session.authenticated_at,
@@ -339,14 +297,14 @@ impl OAuthState {
 
         // Enforce continuing group eligibility recheck TTL for `registration = "group"` providers.
         if let Some(prov) = provider
-            && prov.options.registration == ProviderRegistrationMode::Group
+            && prov.registration == ProviderRegistrationMode::Group
         {
             let recheck_ttl = SignedDuration::try_from(self.sessions.eligibility_recheck_ttl)
                 .unwrap_or(SignedDuration::MAX);
             if now.duration_since(session.eligibility_checked_at) > recheck_ttl {
                 return Err(ConsoleSessionError::EligibilityRecheckRequired {
                     session: user.into(),
-                    reauth_url: format!("/login?provider={}", prov.options.id.as_str()),
+                    reauth_url: format!("/login?provider={}", prov.id().as_str()),
                 });
             }
         }
@@ -379,7 +337,7 @@ impl OAuthState {
             user_id: Some(session.user_id),
             action: AuthAuditAction::SessionLogout,
             actor: AUTH_ACTOR_UI,
-            provider_id: provider.map(|p| p.options.id.as_str()),
+            provider_id: provider.map(|p| p.id().as_str()),
             session_id: Some(session.session_id),
             details: serde_json::json!({}),
         };
@@ -389,16 +347,17 @@ impl OAuthState {
             .with_context(|| format!("failed revoking web session {}", session.session_id))?;
 
         if let Some(prov) = provider
-            && prov.options.rp_initiated_logout
-            && let Ok(doc) = discover_oidc_provider(self, prov).await
-            && let Some(ref end_session) = doc.end_session_endpoint
-            && let Ok(mut url) = Url::parse(end_session)
+            && prov.rp_initiated_logout
         {
-            let post_logout = format!("{}/", self.public_base_url);
-            url.query_pairs_mut()
-                .append_pair("client_id", &prov.options.client_id)
-                .append_pair("post_logout_redirect_uri", &post_logout);
-            return Ok(Some(url.into()));
+            let return_to = format!("{}/", self.public_base_url);
+            match prov.client.end_session_url(&return_to).await {
+                Ok(url) => return Ok(url.map(Into::into)),
+                Err(err) => tracing::warn!(
+                    provider_id = %prov.id(),
+                    error = format!("{err:#}"),
+                    "signed out here, but not at the provider"
+                ),
+            }
         }
 
         Ok(None)
@@ -452,7 +411,7 @@ impl OAuthState {
         unlink_my_oidc_identity(&self.pools, &session.caller(), &issuer, &subject).await?;
         let provider_id = self
             .resolve_provider_by_issuer(&issuer)
-            .map(|p| p.options.id.as_str().to_string());
+            .map(|p| p.id().as_str().to_string());
         self.record_auth_audit(
             Some(session.user_id),
             AuthAuditAction::IdentityUnlinked,
@@ -526,14 +485,6 @@ mod tests {
         let text = format!("{session:?}");
         assert!(!text.contains("secret"), "{text}");
         Ok(())
-    }
-
-    #[test]
-    fn the_challenge_of_a_verifier_is_the_one_in_rfc_7636() {
-        assert_eq!(
-            pkce_challenge(&"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into()),
-            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-        );
     }
 
     #[test]

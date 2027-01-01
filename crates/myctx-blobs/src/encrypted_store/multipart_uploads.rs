@@ -23,7 +23,7 @@ use myctx_file_encryption::{
 use myctx_s3::{ByteRange, ETag};
 pub use myctx_s3::{CompletedPart, S3Error};
 use myctx_types::blob::BlobError;
-use myctx_types::{BlobId, GenerationCommitment, GenerationId, Sha256Hex, StoreId, StoreName};
+use myctx_types::{BlobId, SavedUpload, Sha256Hex, StoreName};
 use sha2::{Digest as _, Sha256};
 
 use crate::encrypted_store::s3::{S3EncryptedBlobStore, UploadCleanupError};
@@ -65,32 +65,6 @@ impl MultipartUploadPlan {
             total_parts,
         })
     }
-}
-
-/// What the caller must save between the requests of one upload, in the form it is saved.
-///
-/// The caller must protect it from changes. [`MultipartUploadStore::resume_upload`] checks the store,
-/// its prefix and the key, and the wrapped key opens only for the same store, generation, blob and size. But
-/// a checkpoint of another upload is not noticed, and gives the file a wrong hash.
-#[derive(Clone)]
-pub struct SavedUpload {
-    pub store_id: StoreId,
-    pub blob_id: BlobId,
-    pub s3_key: String,
-    /// Empty until [`MultipartUploadStore::start_upload`] returned it.
-    pub s3_upload_id: Option<String>,
-    pub chunks_per_part: u32,
-    pub gen_id: GenerationId,
-    pub gen_commitment: GenerationCommitment,
-    /// The key of the file, encrypted with the key of the store. Empty once the upload ended.
-    pub encrypted_dek: Option<Vec<u8>>,
-    pub total_size_bytes: u64,
-    pub part_size_bytes: u64,
-    pub total_parts: u32,
-    /// From [`RunningHash::Checkpoint`] of the part before.
-    pub sha256_checkpoint: Option<Vec<u8>>,
-    /// From [`RunningHash::Final`].
-    pub computed_sha256: Option<Sha256Hex>,
 }
 
 /// Why a saved upload cannot go on in this store.

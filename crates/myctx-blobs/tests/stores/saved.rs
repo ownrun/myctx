@@ -17,7 +17,7 @@ use futures_util::stream;
 use hkdf::Hkdf;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::multipart_uploads::{
-    CompletedPart, FinishUploadOutcome, MultipartUploadStore, RunningHash, SavedUpload,
+    CompletedPart, FinishUploadOutcome, MultipartUploadStore, RunningHash,
 };
 use myctx_blobs::options::{EncryptionOptions, PinnedGeneration};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, S3EncryptedBlobStore};
@@ -27,7 +27,7 @@ use myctx_test_stores::{
     test_s3_location, test_s3_store_options,
 };
 use myctx_types::{
-    BlobId, BlobRef, GenerationCommitment, GenerationId, Sha256Hex, StoreId, StoreName,
+    BlobId, BlobRef, GenerationCommitment, GenerationId, SavedUpload, Sha256Hex, StoreId, StoreName,
 };
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
