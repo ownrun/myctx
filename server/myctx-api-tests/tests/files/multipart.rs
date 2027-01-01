@@ -13,7 +13,7 @@ use myctx_blobs::{
     EncryptedStore, LCB2_FULL_RECORD_BYTES, S3EncryptedBlobStore, StoreRegistry,
     lcb2_ciphertext_len,
 };
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::Caller;
 use myctx_config::stores;
 use myctx_config::{Config, RuntimeSecrets};
 use myctx_database::Database;
@@ -31,7 +31,7 @@ use myctx_test_server::fixtures::{
 use myctx_test_server::fixtures::{shown, with_fixture};
 use myctx_test_stores::{MockS3Server, test_s3_credentials};
 use myctx_transfers::{
-    FileTransfers, MultipartCaller, MultipartInitInput, UploadError, UploadErrorCode,
+    FileTransfers, MultipartCaller, MultipartInitInput, TransferError, UploadError, UploadErrorCode,
 };
 use myctx_types::{
     BlobPutResult, BlobRef, EffectiveScopes, RecordPrefix, RecordUuid, StoreName, TokenHash,
@@ -3271,7 +3271,7 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
         transfers
             .upload_part_stream(&caller, first.upload_id, 1, text)
             .await,
-        Err(UploadError::App(ServiceError::WrongFileType(_)))
+        Err(UploadError::App(TransferError::WrongFileType(_)))
     ));
     let status: String = sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id=$1")
         .bind(first.upload_id.as_uuid())

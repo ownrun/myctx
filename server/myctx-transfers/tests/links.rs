@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff::Timestamp;
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::Caller;
 use myctx_database::db::DbPools;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_sealing::Keys;
 use myctx_test_database::{isolated, new_data_key};
 use myctx_transfers::options::FileOptions;
-use myctx_transfers::{FileLinks, NewUploadLink};
+use myctx_transfers::{FileLinks, NewUploadLink, TransferError};
 use myctx_types::{
     AuditReason, AuthScope, DbRole, EffectiveScopes, RecordPrefix, RecordText, RecordUuid, UserId,
     VersionUuid,
@@ -73,8 +73,8 @@ async fn capacity_is_shared_across_replicas() -> Result<()> {
         );
         assert!(matches!(
             (alice, bob),
-            (Ok(_), Err(ServiceError::LimitReached(_)))
-                | (Err(ServiceError::LimitReached(_)), Ok(_))
+            (Ok(_), Err(TransferError::LimitReached(_)))
+                | (Err(TransferError::LimitReached(_)), Ok(_))
         ));
         first.close().await;
         second.close().await;

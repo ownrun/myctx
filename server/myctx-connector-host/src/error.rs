@@ -1,6 +1,7 @@
 use myctx_caller::ServiceError;
 use myctx_connector_api::ConnectorError;
 use myctx_database::connected_accounts::originals::OriginalError;
+use myctx_types::BlobError;
 
 /// Why the work with a connected account failed. People and assistants see the texts that a variant holds. For the other
 /// variants, the web server and the tools choose what to say.
@@ -8,6 +9,9 @@ use myctx_database::connected_accounts::originals::OriginalError;
 pub enum ConnectedAccountError {
     #[error(transparent)]
     Database(#[from] ServiceError),
+    /// The store of the contents.
+    #[error(transparent)]
+    Store(#[from] BlobError),
     /// What somebody entered or asked for cannot work.
     #[error("{0}")]
     Invalid(String),

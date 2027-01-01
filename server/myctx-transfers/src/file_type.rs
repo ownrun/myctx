@@ -1,8 +1,9 @@
 //! Which type and which name does an uploaded file get?
 
-use myctx_caller::ServiceError;
 use myctx_types::mime::{is_inline_preview_allowed, sniff_mime};
 use myctx_types::{MimeType, UploadFilename};
+
+use crate::error::TransferError;
 
 /// Resolve the stored `mime_type` for programmatic raw/direct uploads:
 /// - If `explicit_mime` is provided (and non-blank), normalize and validate it against the
@@ -16,13 +17,13 @@ pub fn resolve_upload_mime(
     explicit_mime: Option<&str>,
     head: &[u8],
     is_text: bool,
-) -> Result<String, ServiceError> {
+) -> Result<String, TransferError> {
     let sniffed = sniff_mime(head).map(|s| s.mime);
     if let Some(raw) = explicit_mime {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             let normalized = MimeType::from_header(trimmed).map_err(|_invalid| {
-                ServiceError::Invalid(
+                TransferError::Invalid(
                     "Invalid mime_type format (expected lowercase type/subtype such as application/pdf or text/plain)."
                         .to_string(),
                 )
@@ -51,7 +52,7 @@ pub fn resolve_upload_mime(
 /// Sanitize a required caller-supplied filename (`X-Filename`, `?filename=`, or `upload_file`),
 /// rejecting empty or traversal/control-only inputs instead of silently
 /// fabricating `upload.<ext>`.
-pub fn extract_and_validate_filename(raw: &str) -> Result<UploadFilename, ServiceError> {
+pub fn extract_and_validate_filename(raw: &str) -> Result<UploadFilename, TransferError> {
     Ok(UploadFilename::try_from_path(raw)?)
 }
 
@@ -71,13 +72,13 @@ pub fn enforce_upload_mime_policy(
     declared_mime: Option<&str>,
     prefix: &[u8],
     strict_mime_allowlist: bool,
-) -> Result<(UploadFilename, String), ServiceError> {
+) -> Result<(UploadFilename, String), TransferError> {
     let resolved_mime = resolve_upload_mime(declared_mime, prefix, false)?;
     if strict_mime_allowlist {
         let sniff_ok = sniff_mime(prefix).is_some_and(|s| s.mime == resolved_mime)
             && is_inline_preview_allowed(&resolved_mime);
         if !sniff_ok {
-            return Err(ServiceError::WrongFileType(
+            return Err(TransferError::WrongFileType(
                 "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
                     .to_string(),
             ));
@@ -97,7 +98,7 @@ pub fn resolve_and_enforce_upload_policy(
     declared_mime: Option<&str>,
     prefix: &[u8],
     strict_mime_allowlist: bool,
-) -> Result<(UploadFilename, String), ServiceError> {
+) -> Result<(UploadFilename, String), TransferError> {
     let validated_filename = extract_and_validate_filename(raw_filename)?;
     enforce_upload_mime_policy(
         validated_filename.as_str(),
@@ -143,7 +144,7 @@ mod tests {
         // Malformed explicit MIME rejected with `Invalid`
         assert!(matches!(
             resolve_upload_mime(Some("not a mime"), plain, false),
-            Err(ServiceError::Invalid(_))
+            Err(TransferError::Invalid(_))
         ));
         Ok(())
     }
@@ -165,7 +166,7 @@ mod tests {
             Some(name) => assert_eq!(extract_and_validate_filename(raw)?, name),
             None => assert!(matches!(
                 extract_and_validate_filename(raw),
-                Err(ServiceError::Validation(_))
+                Err(TransferError::Invalid(_))
             )),
         }
         Ok(())
@@ -187,7 +188,7 @@ mod tests {
         let plain_prefix = b"just plain text without magic";
         assert!(matches!(
             resolve_and_enforce_upload_policy("notes.txt", Some("text/plain"), plain_prefix, true),
-            Err(ServiceError::WrongFileType(_))
+            Err(TransferError::WrongFileType(_))
         ));
         let (txt_name, txt_mime) = resolve_and_enforce_upload_policy(
             "notes.txt",

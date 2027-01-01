@@ -12,6 +12,7 @@ use myctx_console_api::transfers::FileDownloadQuery;
 use myctx_database::records::files::{FileContents, FileRow, load_file, open_file_contents};
 use myctx_identity::{ConsoleSessionError, WebSessionUser};
 use myctx_search::text::{NoText, read_text};
+use myctx_transfers::TransferError;
 use myctx_types::mime::{is_inline_preview_allowed, sniff_mime};
 use myctx_types::{RecordOrVersionUuid, RecordText, Sha256Hex};
 
@@ -369,7 +370,7 @@ pub async fn text_of_contents(
     state: &ConsoleState,
     caller: &Caller,
     file: &FileContents,
-) -> Result<Option<ContentsText>, ServiceError> {
+) -> Result<Option<ContentsText>, TransferError> {
     let _permit = state.transfers.acquire().await?;
     match read_text(&state.search, &state.transfers, caller, file).await? {
         Ok(text) => {
@@ -380,7 +381,7 @@ pub async fn text_of_contents(
         }
         Err(NoText::NoText) => return Ok(None),
         Err(NoText::Unreadable) => {
-            return Err(ServiceError::Unavailable(
+            return Err(TransferError::Unavailable(
                 "The contents of this file cannot be read now.".into(),
             ));
         }

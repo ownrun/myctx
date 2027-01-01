@@ -11,6 +11,7 @@ use crate::schema::records::files::{
     DownloadHeader, DownloadInfo, INLINE_IMAGE_MIME_TYPES, NoPicture,
 };
 use crate::tools::ToolDeps;
+use crate::tools::transfers::of_transfer;
 
 /// `None` if the contents are in another system. `version` is the one that the assistant named. The link keeps it, because
 /// the person can open it after a replacement.
@@ -28,7 +29,8 @@ pub(crate) async fn download_links(
         .transfers
         .links()
         .mint_download(file.version_id, auth.db_role.clone(), &auth.caller)
-        .await?;
+        .await
+        .map_err(of_transfer)?;
     let base = &deps.options.public_base_url;
     let page = if version.is_none() && file.is_current {
         id.to_string()
@@ -71,7 +73,7 @@ pub(crate) async fn image(
     let bytes = match contents.read_all(max_bytes).await {
         Ok(bytes) => bytes,
         Err(err) => {
-            log_unreadable(file.version_id, err)?;
+            log_unreadable(file.version_id, err).map_err(of_transfer)?;
             return Ok(Err(NoPicture::Unreadable));
         }
     };

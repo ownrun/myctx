@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-pub use error::{UploadError, UploadErrorCode, UploadErrorKind};
+pub use error::{TransferError, UploadError, UploadErrorCode, UploadErrorKind};
 pub use file_type::{
     extract_and_validate_filename, resolve_and_enforce_upload_policy, resolve_upload_mime,
 };
@@ -157,7 +157,7 @@ impl FileTransfers {
 
     /// Waits up to 5 seconds until another file may be sent or received. Fails with `Unavailable` after that, and if the
     /// server stops.
-    pub async fn acquire(&self) -> Result<TransferSlot, ServiceError> {
+    pub async fn acquire(&self) -> Result<TransferSlot, TransferError> {
         match tokio::time::timeout(
             Duration::from_secs(5),
             self.transfer_semaphore.clone().acquire_owned(),
@@ -165,10 +165,10 @@ impl FileTransfers {
         .await
         {
             Ok(Ok(permit)) => Ok(TransferSlot { _permit: permit }),
-            Ok(Err(_)) => Err(ServiceError::Unavailable(
+            Ok(Err(_)) => Err(TransferError::Unavailable(
                 "Server is shutting down.".to_string(),
             )),
-            Err(_) => Err(ServiceError::Unavailable(
+            Err(_) => Err(TransferError::Unavailable(
                 "Too many concurrent file transfers; please retry shortly.".to_string(),
             )),
         }

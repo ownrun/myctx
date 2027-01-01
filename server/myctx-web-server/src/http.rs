@@ -13,14 +13,15 @@ use myctx_connector_host::ConnectedAccountError;
 use myctx_console_api::auth::ConsoleFlashError;
 use myctx_console_api::endpoint::{Endpoint, Method};
 use myctx_console_api::{ApiErrorBody, ApiErrorEnvelope};
-use myctx_types::{BlobError, RecordUuid};
+use myctx_transfers::TransferError;
+use myctx_types::RecordUuid;
 use serde::Serialize;
 use tower::limit::GlobalConcurrencyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 
 use crate::ConsoleState;
-use crate::error::{HttpError as _, of_connected_account};
+use crate::error::{HttpError as _, of_connected_account, of_transfer};
 use crate::http_util::{apply_json_security_headers, redirect_with_status};
 
 pub type ConsoleRouter = Router<Arc<ConsoleState>>;
@@ -118,9 +119,12 @@ impl From<ConnectedAccountError> for ApiErr {
     }
 }
 
-impl From<BlobError> for ApiErr {
-    fn from(err: BlobError) -> Self {
-        Self::from(ServiceError::from(err))
+impl From<TransferError> for ApiErr {
+    fn from(err: TransferError) -> Self {
+        let status = err.status_code();
+        let mut resp = app_error_response(of_transfer(err));
+        *resp.status_mut() = status;
+        Self(resp)
     }
 }
 
@@ -244,7 +248,7 @@ pub fn app_error_response(err: ServiceError) -> Response {
     let details = err.details().cloned();
     if err.code() == ErrorCode::ConnectedAccountFailed {
         tracing::warn!(error = %err, "request to the server of a connected account failed");
-    } else if matches!(err, ServiceError::Io(_) | ServiceError::Internal(_)) {
+    } else if matches!(err, ServiceError::Internal(_)) {
         err.log_hidden_cause();
     } else if status.is_server_error() {
         tracing::error!(error = %err, "console API internal error");
@@ -350,7 +354,7 @@ mod tests {
                 "IMAP connection failed: timed out",
             ),
             (
-                ServiceError::Io(std::io::Error::other("secret internal stack detail")),
+                ServiceError::Internal(anyhow::anyhow!("secret internal stack detail")),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "An internal server error occurred.",
             ),

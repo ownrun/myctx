@@ -15,6 +15,7 @@ use crate::schema::transfers::{
     decode_upload_content,
 };
 use crate::schema::{parse_opt_timestamp, parse_opt_uuid};
+use crate::tools::transfers::of_transfer;
 use crate::tools::{ToolDeps, json_success, reject_if, require_scopes};
 
 /// Where a tool wants to put a file, as it came in.
@@ -118,7 +119,8 @@ pub async fn create_upload_link(
             description,
             reason: Some(reason),
         })
-        .await?;
+        .await
+        .map_err(of_transfer)?;
 
     let base = &deps.options.public_base_url;
     let token = token.as_ref().expose();
@@ -193,7 +195,8 @@ pub async fn upload_file(
             reason,
         },
     )
-    .await?;
+    .await
+    .map_err(of_transfer)?;
 
     json_success(&UploadFileOutput {
         id: uploaded.file_id,

@@ -2,9 +2,9 @@ use axum::body::{Body, HttpBody as _};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use futures_util::StreamExt as _;
-use myctx_caller::ServiceError;
 use myctx_transfers::{
-    FileTransfers, MultipartCaller, MultipartPartResponse, UploadCompletion, UploadError,
+    FileTransfers, MultipartCaller, MultipartPartResponse, TransferError, UploadCompletion,
+    UploadError,
 };
 use myctx_types::{UploadUuid, format_bytes};
 
@@ -20,7 +20,7 @@ pub fn completion_status(completion: UploadCompletion) -> StatusCode {
 /// Additional framing slack above `max_part_bytes` for the hard raw-body cap.
 pub const PART_BODY_LIMIT_SLACK_BYTES: u64 = 64 * 1024;
 
-/// Convert an `ServiceError` or `UploadError` into an HTTP `Response` for multipart endpoints,
+/// Convert a `TransferError` or `UploadError` into an HTTP `Response` for multipart endpoints,
 /// appending `Retry-After: 5` on `503 Service Unavailable` responses so clients back off cleanly.
 pub fn multipart_error_response(err: impl Into<UploadError>) -> Response {
     let mut resp = err.into().into_response();
@@ -49,7 +49,7 @@ pub async fn upload_part(
     if let Some(exact) = body.size_hint().exact()
         && exact > max_part_bytes
     {
-        return Err(ServiceError::TooLarge(format!(
+        return Err(TransferError::TooLarge(format!(
             "Part payload exceeds maximum allowed size of {max_part_bytes} bytes."
         ))
         .into());
@@ -62,14 +62,14 @@ pub async fn upload_part(
         .await
 }
 
-fn map_part_body_error(err: axum::Error, max_part_bytes: u64) -> ServiceError {
+fn map_part_body_error(err: axum::Error, max_part_bytes: u64) -> TransferError {
     if super::is_body_limit(&err) {
-        return ServiceError::TooLarge(format!(
+        return TransferError::TooLarge(format!(
             "Part exceeds maximum allowed size of {}.",
             format_bytes(max_part_bytes)
         ));
     }
-    ServiceError::Invalid(format!("Part upload stream interrupted: {err}"))
+    TransferError::Invalid(format!("Part upload stream interrupted: {err}"))
 }
 
 #[cfg(test)]
@@ -83,12 +83,12 @@ mod tests {
         };
         assert!(matches!(
             map_part_body_error(axum::Error::new(limit), 1),
-            ServiceError::TooLarge(_)
+            TransferError::TooLarge(_)
         ));
         let interrupted = std::io::Error::other("length limit exceeded");
         assert!(matches!(
             map_part_body_error(axum::Error::new(interrupted), 1),
-            ServiceError::Invalid(_)
+            TransferError::Invalid(_)
         ));
         Ok(())
     }
@@ -107,7 +107,7 @@ mod tests {
 
     #[test]
     fn busy_part_response_includes_retry_after() {
-        let resp = multipart_error_response(ServiceError::Unavailable("retry".to_string()));
+        let resp = multipart_error_response(TransferError::Unavailable("retry".to_string()));
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             resp.headers()

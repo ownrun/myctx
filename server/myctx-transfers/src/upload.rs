@@ -5,6 +5,7 @@ use myctx_database::records::quotas::check_upload;
 use myctx_database::transfers::publish::publish_upload;
 use myctx_types::{AuditReason, RecordText, UploadFilename, format_bytes};
 
+use crate::error::TransferError;
 use crate::file_type::{extract_and_validate_filename, resolve_upload_mime};
 use crate::{FileTransfers, Staged};
 
@@ -35,15 +36,17 @@ pub async fn store_direct_upload(
     transfers: &FileTransfers,
     auth: &AuthUser,
     req: DirectUploadRequest,
-) -> Result<UploadedFileResult, ServiceError> {
+) -> Result<UploadedFileResult, TransferError> {
     let options = transfers.options();
     let effective_max = (options.max_direct_upload_bytes as u64).min(options.max_blob_bytes);
     if req.bytes.is_empty() {
-        return Err(ServiceError::Invalid("Uploaded file is empty.".to_string()));
+        return Err(TransferError::Invalid(
+            "Uploaded file is empty.".to_string(),
+        ));
     }
     let size_bytes = req.bytes.len() as u64;
     if size_bytes > effective_max {
-        return Err(ServiceError::TooLarge(format!(
+        return Err(TransferError::TooLarge(format!(
             "File exceeds maximum allowed direct upload size of {}.",
             format_bytes(effective_max)
         )));
@@ -179,7 +182,7 @@ mod tests {
         .await
         .err()
         .context("empty upload must fail")?;
-        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(matches!(err, TransferError::Invalid(_)));
 
         // 2. Oversized bytes (> max_direct_upload_bytes) -> `TooLarge`
         let err = store_direct_upload(
@@ -198,9 +201,9 @@ mod tests {
         .await
         .err()
         .context("oversized upload must fail")?;
-        assert!(matches!(err, ServiceError::TooLarge(_)));
+        assert!(matches!(err, TransferError::TooLarge(_)));
 
-        // 3. Traversal-only / empty filename -> `Validation`
+        // 3. Traversal-only / empty filename -> `Invalid`
         let err = store_direct_upload(
             &transfers,
             &auth,
@@ -217,7 +220,7 @@ mod tests {
         .await
         .err()
         .context("traversal filename must fail")?;
-        assert!(matches!(err, ServiceError::Validation(_)));
+        assert!(matches!(err, TransferError::Invalid(_)));
 
         // 4. Invalid explicit MIME type -> `Invalid`
         let err = store_direct_upload(
@@ -236,7 +239,7 @@ mod tests {
         .await
         .err()
         .context("invalid mime_type must fail")?;
-        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(matches!(err, TransferError::Invalid(_)));
 
         let result = store_direct_upload(
             &transfers,
@@ -252,7 +255,7 @@ mod tests {
             },
         )
         .await;
-        assert!(matches!(result, Err(ServiceError::Validation(_))));
+        assert!(matches!(result, Err(TransferError::Invalid(_))));
 
         // Confirm zero blobs were written to disk
         assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());

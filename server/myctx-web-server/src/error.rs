@@ -5,7 +5,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_connector_host::ConnectedAccountError;
-use myctx_transfers::{UploadError, UploadErrorKind};
+use myctx_transfers::{TransferError, UploadError, UploadErrorKind};
+use myctx_types::BlobError;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -69,16 +70,12 @@ impl HttpError for ServiceError {
             Self::Validation(_) | Self::Invalid(_) => StatusCode::BAD_REQUEST,
             Self::NotAllowed(_) => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
-            Self::Ended(_) => StatusCode::GONE,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::WrongFileType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Unusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::LimitReached(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-            Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            Self::Database(_) | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -94,6 +91,37 @@ impl HttpError for ServiceError {
         };
         let mut resp = (status, Json(payload)).into_response();
         apply_json_security_headers(resp.headers_mut());
+        resp
+    }
+}
+
+impl HttpError for TransferError {
+    fn status_code(&self) -> StatusCode {
+        match self {
+            Self::Database(err) => err.status_code(),
+            Self::Store(err) => match err {
+                BlobError::BadRequest(_) => StatusCode::BAD_REQUEST,
+                BlobError::Forbidden(_) => StatusCode::FORBIDDEN,
+                BlobError::NotFound(_) => StatusCode::NOT_FOUND,
+                BlobError::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+                BlobError::Io(_) | BlobError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            },
+            Self::Invalid(_) => StatusCode::BAD_REQUEST,
+            Self::NotFound(_) => StatusCode::NOT_FOUND,
+            Self::Ended(_) => StatusCode::GONE,
+            Self::Conflict(_) => StatusCode::CONFLICT,
+            Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::WrongFileType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::LimitReached(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    fn into_response(self) -> Response {
+        let status = self.status_code();
+        let mut resp = of_transfer(self).into_response();
+        *resp.status_mut() = status;
         resp
     }
 }
@@ -142,10 +170,41 @@ impl HttpError for UploadError {
     }
 }
 
+/// The answer if the store of the contents failed.
+fn of_store(err: BlobError) -> ServiceError {
+    match err {
+        BlobError::BadRequest(text) => ServiceError::Invalid(text),
+        BlobError::Forbidden(text) => ServiceError::NotAllowed(text),
+        BlobError::NotFound(text) => ServiceError::NotFound(text),
+        BlobError::PayloadTooLarge(text) => ServiceError::TooLarge(text),
+        BlobError::Io(err) => ServiceError::Internal(err.into()),
+        BlobError::Internal(err) => ServiceError::Internal(err),
+    }
+}
+
+/// The code and the text if a file did not get in or out. Two kinds have a status of their own, so a route answers with
+/// that of the [`TransferError`].
+pub fn of_transfer(err: TransferError) -> ServiceError {
+    match err {
+        TransferError::Database(err) => err,
+        TransferError::Store(err) => of_store(err),
+        TransferError::Invalid(text) | TransferError::WrongFileType(text) => {
+            ServiceError::Invalid(text)
+        }
+        TransferError::NotFound(text) | TransferError::Ended(text) => ServiceError::NotFound(text),
+        TransferError::Conflict(text) => ServiceError::Conflict(text),
+        TransferError::TooLarge(text) => ServiceError::TooLarge(text),
+        TransferError::LimitReached(text) => ServiceError::LimitReached(text),
+        TransferError::Unavailable(text) => ServiceError::Unavailable(text),
+        TransferError::Internal(err) => ServiceError::Internal(err),
+    }
+}
+
 /// The answer if the work with a connected account failed.
 pub fn of_connected_account(err: ConnectedAccountError) -> ServiceError {
     match err {
         ConnectedAccountError::Database(err) => err,
+        ConnectedAccountError::Store(err) => of_store(err),
         ConnectedAccountError::Invalid(text) => ServiceError::Invalid(text),
         ConnectedAccountError::NotFound(text) => ServiceError::NotFound(text),
         ConnectedAccountError::Changed(text) => ServiceError::Conflict(text),
@@ -207,8 +266,8 @@ fn tells_about_record(code: ErrorCode) -> bool {
 #[cfg(test)]
 mod tests {
     use axum::http::{HeaderValue, StatusCode, header};
-    use myctx_transfers::{UploadError, UploadErrorCode};
-    use myctx_types::{BlobError, UsernameError};
+    use myctx_transfers::UploadErrorCode;
+    use myctx_types::UsernameError;
 
     use super::*;
 
@@ -219,9 +278,10 @@ mod tests {
         // With a single subscriber, a parallel test that logs first can disable the log line.
         let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
         let responses = [
-            HttpError::into_response as fn(ServiceError) -> Response,
-            |err: ServiceError| UploadError::App(err).into_response(),
-            crate::http::app_error_response,
+            HttpError::into_response as fn(TransferError) -> Response,
+            |err| UploadError::App(err).into_response(),
+            |err| of_transfer(err).into_response(),
+            |err| crate::http::ApiErr::from(err).into_response(),
         ];
         for (respond, on_a_stream) in responses
             .into_iter()
@@ -234,9 +294,9 @@ mod tests {
                 .finish();
             let cause = || anyhow::anyhow!("disk 7 offline").context("blob write");
             let err = if on_a_stream {
-                ServiceError::Io(std::io::Error::other(cause()))
+                BlobError::Io(std::io::Error::other(cause())).into()
             } else {
-                ServiceError::Internal(cause())
+                TransferError::Internal(cause())
             };
             let resp = tracing::subscriber::with_default(subscriber, || respond(err));
             assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -326,7 +386,7 @@ mod tests {
 
     #[tokio::test]
     async fn upload_and_gone_errors_serialize_status_headers_and_fields() -> anyhow::Result<()> {
-        let gone = ServiceError::Ended("Upload session has expired.".to_string());
+        let gone = TransferError::Ended("Upload session has expired.".to_string());
         assert_eq!(gone.status_code(), StatusCode::GONE);
         let gone_resp = gone.into_response();
         assert_eq!(gone_resp.status(), StatusCode::GONE);
@@ -495,6 +555,11 @@ mod tests {
                 429,
                 "too_many_requests",
             ),
+            (
+                ConnectedAccountError::Store(BlobError::PayloadTooLarge(text())),
+                413,
+                "invalid_input",
+            ),
             (ConnectedAccountError::Invalid(text()), 400, "invalid_input"),
             (ConnectedAccountError::NotFound(text()), 404, "not_found"),
             (ConnectedAccountError::Changed(text()), 409, "conflict"),
@@ -543,47 +608,124 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn blob_errors_convert_to_expected_app_error_status_and_error_code() -> anyhow::Result<()> {
-        let bad_req: ServiceError = BlobError::BadRequest("bad blob uri".to_string()).into();
-        assert!(matches!(bad_req, ServiceError::Invalid(ref m) if m == "bad blob uri"));
-        assert_eq!(bad_req.status_code(), StatusCode::BAD_REQUEST);
-        assert_eq!(bad_req.code(), ErrorCode::InvalidInput);
-
-        let forbidden: ServiceError = BlobError::Forbidden("store read-only".to_string()).into();
-        assert!(matches!(forbidden, ServiceError::NotAllowed(ref m) if m == "store read-only"));
-        assert_eq!(forbidden.status_code(), StatusCode::FORBIDDEN);
-        assert_eq!(forbidden.code(), ErrorCode::SpaceAccessDenied);
-
-        let not_found: ServiceError = BlobError::NotFound("blob missing".to_string()).into();
-        assert!(matches!(not_found, ServiceError::NotFound(ref m) if m == "blob missing"));
-        assert_eq!(not_found.status_code(), StatusCode::NOT_FOUND);
-        assert_eq!(not_found.code(), ErrorCode::NotFound);
-
-        let too_large: ServiceError =
-            BlobError::PayloadTooLarge("exceeds limit".to_string()).into();
-        assert!(matches!(too_large, ServiceError::TooLarge(ref m) if m == "exceeds limit"));
-        assert_eq!(too_large.status_code(), StatusCode::PAYLOAD_TOO_LARGE);
-        assert_eq!(too_large.code(), ErrorCode::InvalidInput);
-
-        let io_err: ServiceError = BlobError::Io(std::io::Error::other("disk error")).into();
-        assert!(matches!(io_err, ServiceError::Io(_)));
-        assert_eq!(io_err.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(io_err.code(), ErrorCode::InternalError);
-
-        let internal: ServiceError =
-            BlobError::Internal(anyhow::anyhow!("lcb2 auth failed")).into();
-        assert!(matches!(internal, ServiceError::Internal(_)));
-        assert_eq!(internal.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(internal.code(), ErrorCode::InternalError);
-
-        let parse_err: ServiceError = "paperless:doc/42"
-            .parse::<myctx_types::BlobRef>()
-            .err()
-            .ok_or_else(|| anyhow::anyhow!("invalid blob URI must error"))?
-            .into();
-        assert!(matches!(parse_err, ServiceError::Invalid(_)));
-        assert_eq!(parse_err.status_code(), StatusCode::BAD_REQUEST);
+    #[tokio::test]
+    async fn each_failure_of_a_transfer_has_its_status_code_and_text() -> anyhow::Result<()> {
+        const HIDDEN: &str = "An internal server error occurred.";
+        type Case<'a> = (fn() -> TransferError, u16, &'a str, &'a str);
+        let cases: [Case; 16] = [
+            (
+                || ServiceError::Unusable("test".into()).into(),
+                422,
+                "invalid_input",
+                "test",
+            ),
+            (
+                || BlobError::BadRequest("test".into()).into(),
+                400,
+                "invalid_input",
+                "test",
+            ),
+            (
+                || BlobError::Forbidden("test".into()).into(),
+                403,
+                "space_access_denied",
+                "test",
+            ),
+            (
+                || BlobError::NotFound("test".into()).into(),
+                404,
+                "not_found",
+                "test",
+            ),
+            (
+                || BlobError::PayloadTooLarge("test".into()).into(),
+                413,
+                "invalid_input",
+                "test",
+            ),
+            (
+                || BlobError::Io(std::io::Error::other("a secret")).into(),
+                500,
+                "internal_error",
+                HIDDEN,
+            ),
+            (
+                || BlobError::Internal(anyhow::anyhow!("a secret")).into(),
+                500,
+                "internal_error",
+                HIDDEN,
+            ),
+            (
+                || TransferError::Invalid("test".into()),
+                400,
+                "invalid_input",
+                "test",
+            ),
+            (
+                || TransferError::NotFound("test".into()),
+                404,
+                "not_found",
+                "test",
+            ),
+            (
+                || TransferError::Ended("test".into()),
+                410,
+                "not_found",
+                "test",
+            ),
+            (
+                || TransferError::Conflict("test".into()),
+                409,
+                "conflict",
+                "test",
+            ),
+            (
+                || TransferError::TooLarge("test".into()),
+                413,
+                "invalid_input",
+                "test",
+            ),
+            (
+                || TransferError::WrongFileType("test".into()),
+                415,
+                "invalid_input",
+                "test",
+            ),
+            (
+                || TransferError::LimitReached("test".into()),
+                429,
+                "too_many_requests",
+                "test",
+            ),
+            (
+                || TransferError::Unavailable("test".into()),
+                503,
+                "unavailable",
+                "test",
+            ),
+            (
+                || TransferError::Internal(anyhow::anyhow!("a secret")),
+                500,
+                "internal_error",
+                HIDDEN,
+            ),
+        ];
+        for (make, status, code, text) in cases {
+            // Only the console gets the code in small letters.
+            let capital = code.to_uppercase();
+            let answers = [
+                (make().into_response(), capital.as_str()),
+                (UploadError::App(make()).into_response(), &capital),
+                (crate::http::ApiErr::from(make()).into_response(), code),
+            ];
+            for (response, code) in answers {
+                assert_eq!(response.status().as_u16(), status, "{:?}", make());
+                let body = axum::body::to_bytes(response.into_body(), 4096).await?;
+                let body: Value = serde_json::from_slice(&body)?;
+                assert_eq!(body["error"]["code"], code);
+                assert_eq!(body["error"]["message"], text);
+            }
+        }
         Ok(())
     }
 }

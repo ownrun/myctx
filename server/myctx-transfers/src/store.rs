@@ -2,8 +2,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use myctx_blobs::BlobStore;
-use myctx_caller::ServiceError;
-use myctx_types::{BlobPutResult, BlobRef, Sha256Hex};
+use myctx_types::{BlobError, BlobPutResult, BlobRef, Sha256Hex};
 use tokio::io::AsyncRead;
 
 /// The stores for the contents of files.
@@ -51,7 +50,7 @@ impl FileStore {
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-    ) -> Result<Staged, ServiceError> {
+    ) -> Result<Staged, BlobError> {
         Ok(Staged(self.0.put(reader, max_bytes).await?))
     }
 

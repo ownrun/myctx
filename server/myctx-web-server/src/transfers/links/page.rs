@@ -142,7 +142,7 @@ pub async fn get_upload_page(
                 "The document or file for this upload is archived or no longer accessible.",
             );
         }
-        Err(err) => return upload_error_response(err),
+        Err(err) => return upload_error_response(err.into()),
     };
 
     let script_nonce = SecretText::generate();

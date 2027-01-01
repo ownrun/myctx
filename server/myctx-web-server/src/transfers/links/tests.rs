@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_caller::ServiceError;
-use myctx_transfers::FileStore;
+use myctx_transfers::{FileStore, TransferError};
 use myctx_types::{SpaceName, UploadFilename, Username, VersionUuid};
 
 use super::download::gateway_download;
@@ -23,7 +23,7 @@ use crate::transfers::form::{MAX_DESCRIPTION_BYTES, read_bounded_multipart_text_
 async fn extract_first_field_text(
     body_value: &str,
     max_bytes: usize,
-) -> anyhow::Result<Result<String, ServiceError>> {
+) -> anyhow::Result<Result<String, TransferError>> {
     let boundary = "BOUNDARY123";
     let payload = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\n{body_value}\r\n--{boundary}--\r\n"
@@ -56,15 +56,18 @@ async fn bounded_description_reads_empty_and_rejects_oversized() -> anyhow::Resu
         .await?
         .err()
         .context("oversized description must fail")?;
-    assert!(matches!(err, ServiceError::TooLarge(_)));
+    assert!(matches!(err, TransferError::TooLarge(_)));
     Ok(())
 }
 
 #[tokio::test]
 async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow::Result<()> {
-    let resp = upload_error_response(ServiceError::NotAllowed(
-        "You have read-only access to this document and cannot attach files.".to_string(),
-    ));
+    let resp = upload_error_response(
+        ServiceError::NotAllowed(
+            "You have read-only access to this document and cannot attach files.".to_string(),
+        )
+        .into(),
+    );
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     let body = axum::body::to_bytes(resp.into_body(), 16 * 1024).await?;
     let html = std::str::from_utf8(&body)?;
@@ -88,14 +91,14 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
         .await
         .err()
         .context("empty body must fail")?;
-    assert!(matches!(err_empty, ServiceError::Invalid(_)));
+    assert!(matches!(err_empty, TransferError::Invalid(_)));
 
     // 2. Oversized body -> 413 Payload Too Large and zero blobs written
     let err_big = stage_raw_body_stream(&store, Body::from(vec![b'A'; 2048]), "big", None, 1024)
         .await
         .err()
         .context("oversized body must fail")?;
-    assert!(matches!(err_big, ServiceError::TooLarge(_)));
+    assert!(matches!(err_big, TransferError::TooLarge(_)));
     assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());
 
     // 3. Valid PDF with curl default Content-Type -> upgrades MIME to application/pdf & stores blob
@@ -103,7 +106,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     let too_long = "x".repeat(myctx_types::UploadFilename::MAX_CHARS);
     assert!(matches!(
         stage_raw_body_stream(&store, Body::from(pdf_bytes.clone()), &too_long, None, 4096).await,
-        Err(ServiceError::Validation(_))
+        Err(TransferError::Invalid(_))
     ));
     assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());
     let (filename, mime, staged) = stage_raw_body_stream(

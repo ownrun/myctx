@@ -2,7 +2,7 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::Caller;
 use myctx_database::db::DbPools;
 use myctx_database::records::files::FileContents;
 use myctx_database::records::files::text::{save_text, saved_text};
@@ -10,8 +10,8 @@ use myctx_database::search::file_texts::{
     Claim, TextJob, claim_job, file_of_job, finish_job, queue_missing,
 };
 use myctx_transfers::download::{find_contents, log_unreadable};
-use myctx_transfers::{FileStore, FileTransfers};
-use myctx_types::{EffectiveScopes, RecordText};
+use myctx_transfers::{FileStore, FileTransfers, TransferError};
+use myctx_types::{BlobError, EffectiveScopes, RecordText};
 use tokio::sync::watch;
 
 use crate::Search;
@@ -56,7 +56,7 @@ pub async fn read_text(
     transfers: &FileTransfers,
     caller: &Caller,
     file: &FileContents,
-) -> Result<Result<RecordText, NoText>, ServiceError> {
+) -> Result<Result<RecordText, NoText>, TransferError> {
     let is_text = file.mime_type.starts_with("text/")
         || file
             .mime_type
@@ -82,7 +82,7 @@ pub async fn read_text(
         .filter(|text| !text.is_empty())
         .map(|text| RecordText::try_new(text.into()))
         .transpose()
-        .map_err(|err| ServiceError::Internal(err.into()))?
+        .map_err(|err| TransferError::Internal(err.into()))?
         .ok_or(NoText::NoText))
 }
 
@@ -143,7 +143,7 @@ impl Extractor {
             return Ok(Read::Changed);
         };
         let bytes = match contents.read_all(MAX_BYTES).await {
-            Err(ServiceError::NotFound(_)) => None,
+            Err(TransferError::Store(BlobError::NotFound(_))) => None,
             bytes => bytes.with_context(|| format!("cannot read file {version}"))?,
         };
         let Some(text) = bytes.as_deref().and_then(readable_text) else {

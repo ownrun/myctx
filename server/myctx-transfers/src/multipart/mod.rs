@@ -18,7 +18,7 @@ use myctx_database::transfers::multipart::{SavedPart, UploadSession};
 use myctx_types::Sha256Hex;
 
 use crate::FileTransfers;
-use crate::error::{UploadError, UploadErrorCode};
+use crate::error::{TransferError, UploadError, UploadErrorCode};
 pub use crate::multipart::caller::MultipartCaller;
 pub use crate::multipart::complete::UploadCompletion;
 pub use crate::multipart::part::MultipartPartResponse;
@@ -30,18 +30,18 @@ pub use crate::multipart::status::MultipartStatusResponse;
 const UPLOAD_LOST: &str = "The storage no longer has this upload. Start a new one. If you used a link, ask for a new link.";
 
 /// The same answer if it never existed and if it belongs to somebody else.
-fn no_such_upload() -> ServiceError {
-    ServiceError::NotFound("Upload session not found.".to_string())
+fn no_such_upload() -> TransferError {
+    TransferError::NotFound("Upload session not found.".to_string())
 }
 
 /// The SHA-256 that a client expects, from the text that it sent. A blank text is none.
-pub fn parse_expected_sha256(raw: Option<&str>) -> Result<Option<Sha256Hex>, ServiceError> {
+pub fn parse_expected_sha256(raw: Option<&str>) -> Result<Option<Sha256Hex>, TransferError> {
     raw.map(str::trim)
         .filter(|text| !text.is_empty())
         .map(|text| Sha256Hex::try_new(text.to_ascii_lowercase()))
         .transpose()
         .map_err(|_invalid| {
-            ServiceError::Invalid(
+            TransferError::Invalid(
                 "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
                     .to_string(),
             )
@@ -49,7 +49,7 @@ pub fn parse_expected_sha256(raw: Option<&str>) -> Result<Option<Sha256Hex>, Ser
 }
 
 /// The parts of an upload as the store takes them.
-fn completed_parts(saved: Vec<SavedPart>) -> Result<Vec<CompletedPart>, ServiceError> {
+fn completed_parts(saved: Vec<SavedPart>) -> Result<Vec<CompletedPart>, TransferError> {
     saved
         .into_iter()
         .map(|part| {

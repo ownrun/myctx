@@ -42,6 +42,7 @@ use crate::schema::search::{
 };
 use crate::schema::{parse_opt_uuid, parse_uuid};
 use crate::text_for_assistant;
+use crate::tools::transfers::of_store;
 
 const WRITE: [AuthScope; 2] = [AuthScope::ContextRead, AuthScope::ContextWrite];
 
@@ -153,6 +154,7 @@ pub(super) fn account_refused(account: &MyAccount) -> ServiceError {
 pub(super) fn service_error(err: ConnectedAccountError) -> ServiceError {
     match err {
         ConnectedAccountError::Database(err) => err,
+        ConnectedAccountError::Store(err) => of_store(err),
         ConnectedAccountError::Invalid(text) => ServiceError::Invalid(text),
         ConnectedAccountError::NotFound(text) => ServiceError::NotFound(text),
         ConnectedAccountError::Changed(text) => ServiceError::Conflict(text),
@@ -902,6 +904,11 @@ mod tests {
             (
                 ConnectedAccountError::Database(of_database),
                 "too_many_requests",
+                "test",
+            ),
+            (
+                ConnectedAccountError::Store(myctx_types::BlobError::NotFound(text())),
+                "not_found",
                 "test",
             ),
             (
