@@ -146,7 +146,7 @@ impl HttpError for UploadError {
 /// server that is busy, or an account that is disabled, tells nothing about the record.
 pub fn hide_reason<T>(found: Result<Option<T>, ServiceError>) -> Result<Option<T>, ServiceError> {
     match found {
-        Err(ServiceError::Tool { code, .. }) if tells_about_record(code) => Ok(None),
+        Err(err) if tells_about_record(err.code()) => Ok(None),
         found => found,
     }
 }
@@ -358,6 +358,17 @@ mod tests {
     #[tokio::test]
     async fn acl_error_codes_serialize_and_map_http_status_codes() -> anyhow::Result<()> {
         let cases = [
+            (ErrorCode::Conflict, "CONFLICT", StatusCode::CONFLICT),
+            (
+                ErrorCode::Unavailable,
+                "UNAVAILABLE",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ErrorCode::ConnectedAccountFailed,
+                "CONNECTED_ACCOUNT_FAILED",
+                StatusCode::BAD_GATEWAY,
+            ),
             (
                 ErrorCode::WriteAccessDenied,
                 "WRITE_ACCESS_DENIED",
@@ -453,6 +464,8 @@ mod tests {
                 "internal_error"
             ]
         );
+        let refused = ServiceError::NotAllowed("test".into());
+        assert!(matches!(hide_reason::<()>(Err(refused)), Ok(None)));
     }
 
     #[test]
