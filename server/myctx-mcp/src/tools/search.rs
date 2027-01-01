@@ -8,9 +8,9 @@ use myctx_database::access::accounts::{MyAccount, my_accounts};
 use myctx_database::access::circles::{KnownUser, list_circles, list_known_users};
 use myctx_database::access::{MemberOrder, my_level};
 use myctx_database::records::files::FileContents;
+use myctx_database::search::orientation::orientation;
 use myctx_search::documents::DocumentListRow;
 use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, list_records};
-use myctx_search::orientation::orientation;
 use myctx_types::{
     AccountAccess, ArchivedFilter, AuthScope, ConnectedAccountStatusFilter, ConnectedAccountUuid,
     RecordKind, RecordPrefix, SnippetSegment, SpaceName, Tag,
@@ -89,7 +89,7 @@ pub async fn orient(
         .filter(|circle| circle.archived_at.is_some())
         .map(|circle| circle.name)
         .collect();
-    let found = orientation(&deps.search, caller, space.as_deref(), TAG_LIMIT).await?;
+    let found = orientation(&deps.database, caller, space.as_deref(), TAG_LIMIT).await?;
     let username = found.who.username.into_inner();
     let allowed_spaces: Vec<String> = found
         .who

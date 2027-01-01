@@ -1,6 +1,4 @@
 //! Search in documents and files, and what a list says about them.
-pub mod catalog;
-pub mod relations;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -85,7 +83,6 @@ pub struct DocumentListRow {
 }
 
 pub const MAX_EXPIRING_FILTER_DAYS: i32 = 3_650;
-pub const DEFAULT_EXPIRING_DAYS: i32 = 90;
 
 /// Shared retrieval window for console pagination and hybrid rank fusion.
 /// Matches the upper bound of context.search.

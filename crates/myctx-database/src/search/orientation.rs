@@ -2,16 +2,16 @@
 use std::collections::HashMap;
 
 use myctx_caller::{Caller, ServiceError};
-use myctx_database::access::accounts::{MyAccount, my_accounts_in_tx};
-use myctx_database::access::circles::{CircleMemberRow, load_members_by_circle};
-use myctx_database::access::{
+use myctx_types::{CircleName, RecordLevel};
+
+use crate::Database;
+use crate::access::accounts::{MyAccount, my_accounts_in_tx};
+use crate::access::circles::{CircleMemberRow, load_members_by_circle};
+use crate::access::{
     MemberOrder, MyCircleRow, WhoamiRow, load_my_circles, load_my_level, load_whoami,
     only_selected_in_tx,
 };
-use myctx_types::{CircleName, RecordLevel};
-
-use crate::Search;
-use crate::documents::catalog::{
+use crate::search::catalog::{
     CatalogRow, ExpiringDocumentRow, PrefixSummary, RecentRecordRow, load_catalog,
     load_expiring_soon, load_prefixes, load_recent_records,
 };
@@ -36,7 +36,7 @@ pub struct Orientation {
 
 /// `space` narrows the tags, prefixes and records.
 pub async fn orientation(
-    Search { pools, .. }: &Search,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     space: Option<&str>,
     tag_limit: u32,
