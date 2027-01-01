@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use myctx_blobs::{
-    BlobListEntry, BlobStoreGc, LocalEncryptedGcStore, LocalPlaintextBlobStore, S3EncryptedGcStore,
-    TmpSweepStats, refuse_overlapping_stores,
+    BlobStoreGc, LocalEncryptedGcStore, LocalPlaintextBlobStore, S3EncryptedGcStore, SweepStats,
+    TmpSweepStats, refuse_overlapping_stores, sweep_unused,
 };
 use myctx_config::stores::s3_location;
 use myctx_config::{Config, FilesConfig, StoreConfig};
@@ -23,47 +23,12 @@ use crate::owner::assert_owner;
 /// Minimum age before an unreferenced orphan blob is eligible for deletion.
 pub const GC_GRACE_PERIOD: Duration = Duration::from_secs(24 * 3600);
 
-/// Page size used when enumerating blobs via [`BlobStoreGc::list_page`].
-const GC_LIST_PAGE_LIMIT: usize = 1000;
-
-/// Defensive upper bound on pagination iterations to protect against misbehaving S3 servers.
-const MAX_GC_PAGES: usize = 100_000;
-
-/// Summary metrics returned by `run_gc_blobs`, `sweep_unreferenced_blobs`, and `GcBlobsReport::totals`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-pub struct GcStats {
-    pub scanned: u64,
-    pub referenced: u64,
-    pub skipped_grace: u64,
-    pub eligible: u64,
-    pub would_delete: u64,
-    pub would_free_bytes: u64,
-    pub deleted: u64,
-    pub freed_bytes: u64,
-    /// Files that could not be deleted, and one more if the store could not be cleaned completely.
-    pub failed: u64,
-}
-
-impl GcStats {
-    fn accumulate(&mut self, other: &Self) {
-        self.scanned = self.scanned.saturating_add(other.scanned);
-        self.referenced = self.referenced.saturating_add(other.referenced);
-        self.skipped_grace = self.skipped_grace.saturating_add(other.skipped_grace);
-        self.eligible = self.eligible.saturating_add(other.eligible);
-        self.would_delete = self.would_delete.saturating_add(other.would_delete);
-        self.would_free_bytes = self.would_free_bytes.saturating_add(other.would_free_bytes);
-        self.deleted = self.deleted.saturating_add(other.deleted);
-        self.freed_bytes = self.freed_bytes.saturating_add(other.freed_bytes);
-        self.failed = self.failed.saturating_add(other.failed);
-    }
-}
-
 fn accumulate_store_gc_totals(
-    totals: &mut GcStats,
-    stats: &GcStats,
+    totals: &mut SweepStats,
+    stats: &SweepStats,
     tmp_orphans: Option<TmpSweepStats>,
 ) {
-    totals.accumulate(stats);
+    totals.add(stats);
     if let Some(tmp) = tmp_orphans {
         totals.failed = totals.failed.saturating_add(tmp.failed);
     }
@@ -113,7 +78,7 @@ pub struct StoreGcReport {
     pub store_type: StoreKind,
     pub dry_run: bool,
     #[serde(flatten)]
-    pub stats: GcStats,
+    pub stats: SweepStats,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tmp_orphans: Option<TmpSweepStats>,
 }
@@ -124,14 +89,14 @@ pub struct GcBlobsReport {
     pub dry_run: bool,
     pub grace_period_secs: u64,
     pub stores: Vec<StoreGcReport>,
-    pub totals: GcStats,
+    pub totals: SweepStats,
 }
 
 /// Offline orphan blob garbage collector (`myctx gc-blobs`) using default options
 /// (all configured stores, the default grace period, live deletion).
 ///
 /// Delegates to [`run_gc_blobs_with_options`].
-pub async fn run_gc_blobs(config: &Config, db_url: &DatabaseUrl) -> Result<GcStats> {
+pub async fn run_gc_blobs(config: &Config, db_url: &DatabaseUrl) -> Result<SweepStats> {
     let report = run_gc_blobs_with_options(config, db_url, GcBlobsOptions::default()).await?;
     Ok(report.totals)
 }
@@ -344,22 +309,21 @@ pub async fn run_gc_blobs_with_options(
 
     // 4. Sweep unreferenced blobs (and `.tmp/*.part` orphans on `LocalEncrypted`).
     let mut store_reports = Vec::with_capacity(prepared.len());
-    let mut totals = GcStats::default();
+    let mut totals = SweepStats::default();
 
     for (store_name, gc_store) in prepared {
         let store_type = gc_store.store_type();
         let referenced = live_refs_by_store.remove(&store_name).unwrap_or_default();
         // Outside of what can fail, so that the report also has what was deleted before.
-        let mut stats = GcStats::default();
+        let mut stats = SweepStats::default();
         let mut tmp_orphans = None;
         let swept = async {
-            sweep_unreferenced_blobs_with_limits(
+            sweep_unused(
                 gc_store.as_gc(),
                 &referenced,
                 effective_grace,
                 cutoff_now,
                 opts.dry_run,
-                MAX_GC_PAGES,
                 &mut stats,
             )
             .await?;
@@ -578,591 +542,17 @@ async fn load_encrypted_store_live_references(
     committed.chain(uploading).collect()
 }
 
-/// Core paginated GC sweep logic over [`BlobStoreGc`] (`list_page` + `delete_batch`),
-/// separated from PostgreSQL for deterministic unit testing on both local and S3 stores.
-#[cfg(test)]
-async fn sweep_unreferenced_blobs(
-    store: &dyn BlobStoreGc,
-    referenced: &HashSet<BlobRef>,
-    grace_period: Duration,
-    now: SystemTime,
-) -> Result<GcStats> {
-    sweep_unreferenced_blobs_with_options(store, referenced, grace_period, now, false).await
-}
-
-#[cfg(test)]
-async fn sweep_unreferenced_blobs_with_options(
-    store: &dyn BlobStoreGc,
-    referenced: &HashSet<BlobRef>,
-    grace_period: Duration,
-    now: SystemTime,
-    dry_run: bool,
-) -> Result<GcStats> {
-    let mut stats = GcStats::default();
-    sweep_unreferenced_blobs_with_limits(
-        store,
-        referenced,
-        grace_period,
-        now,
-        dry_run,
-        MAX_GC_PAGES,
-        &mut stats,
-    )
-    .await?;
-    Ok(stats)
-}
-
-/// Deletes all files of a store that nobody refers to, page by page. `stats` has what was done, also after an error.
-async fn sweep_unreferenced_blobs_with_limits(
-    store: &dyn BlobStoreGc,
-    referenced: &HashSet<BlobRef>,
-    grace_period: Duration,
-    now: SystemTime,
-    dry_run: bool,
-    max_pages: usize,
-    stats: &mut GcStats,
-) -> Result<()> {
-    let mut cursor: Option<String> = None;
-    let mut seen_cursors: HashSet<String> = HashSet::new();
-    let mut pages_fetched: usize = 0;
-
-    loop {
-        pages_fetched += 1;
-        if pages_fetched > max_pages {
-            anyhow::bail!(
-                "gc-blobs aborted pagination after exceeding safety cap of {max_pages} pages"
-            );
-        }
-
-        let page = store
-            .list_page(cursor.as_deref(), GC_LIST_PAGE_LIMIT)
-            .await
-            .context("failed to enumerate blob page")?;
-
-        let mut to_delete: Vec<BlobListEntry> = Vec::new();
-        let mut sizes_by_ref: HashMap<BlobRef, u64> = HashMap::new();
-
-        page.entries.into_iter().for_each(|entry| {
-            stats.scanned += 1;
-            if referenced.contains(&entry.blob_ref) {
-                stats.referenced += 1;
-                return;
-            }
-            // Without a date, or with one in the future, nobody knows the age. Then it stays, also without a grace period.
-            let Some(age) = entry.modified_at.and_then(|at| now.duration_since(at).ok()) else {
-                stats.skipped_grace += 1;
-                return;
-            };
-            if age < grace_period {
-                stats.skipped_grace += 1;
-                return;
-            }
-            stats.eligible += 1;
-            if dry_run {
-                stats.would_delete += 1;
-                stats.would_free_bytes = stats
-                    .would_free_bytes
-                    .saturating_add(entry.stored_size_bytes);
-            } else {
-                sizes_by_ref.insert(entry.blob_ref.clone(), entry.stored_size_bytes);
-                to_delete.push(entry);
-            }
-        });
-
-        if !dry_run && !to_delete.is_empty() {
-            let batch = store
-                .delete_batch(&to_delete)
-                .await
-                .context("failed deleting orphan blob batch")?;
-            batch.deleted.into_iter().for_each(|deleted_ref| {
-                stats.deleted += 1;
-                if let Some(sz) = sizes_by_ref.get(&deleted_ref) {
-                    stats.freed_bytes = stats.freed_bytes.saturating_add(*sz);
-                }
-            });
-            batch.failed.into_iter().for_each(|(failed_ref, reason)| {
-                stats.failed += 1;
-                tracing::warn!(
-                    blob_ref = %failed_ref,
-                    reason = %reason,
-                    "gc-blobs failed to delete orphan blob"
-                );
-            });
-        }
-
-        match page.next_cursor {
-            Some(next) => {
-                if next.is_empty()
-                    || cursor.as_deref() == Some(next.as_str())
-                    || !seen_cursors.insert(next.clone())
-                {
-                    anyhow::bail!(
-                        "gc-blobs detected stuck or cyclic pagination cursor ({next:?}); \
-                         aborting sweep"
-                    );
-                }
-                cursor = Some(next);
-            }
-            None => break,
-        }
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::io::Cursor;
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use myctx_age_keys::AgeRecipient;
-    use myctx_blobs::BlobStore;
     use myctx_blobs::options::RecipientPolicy;
-    use myctx_blobs::{BlobDeleteBatchResult, BlobListPage, lcb2_ciphertext_len};
     use myctx_config::{RuntimeSecrets, StoreConfig};
-    use myctx_test_stores::{DEFAULT_MOCK_MIN_PART_BYTES, TestS3Fixture};
-    use myctx_types::{BlobError, BoxFuture, GenerationCommitment, StoreId, StoreName};
+    use myctx_types::{GenerationCommitment, StoreId, StoreName};
 
     use super::*;
     use crate::blobs::tests::test_s3_store_cfg;
-
-    #[tokio::test]
-    async fn sweep_respects_references_and_grace_period() -> anyhow::Result<()> {
-        let root = myctx_test_basics::TestTempDir::uncreated("gc-test");
-        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
-
-        let kept = store
-            .put(Box::pin(Cursor::new(b"referenced blob".to_vec())), 1024)
-            .await?;
-        let orphan = store
-            .put(Box::pin(Cursor::new(b"orphan blob data".to_vec())), 1024)
-            .await?;
-
-        let mut referenced = HashSet::new();
-        referenced.insert(kept.blob_ref.clone());
-
-        // Within 24h grace period -> orphan MUST NOT be deleted
-        let stats_fresh =
-            sweep_unreferenced_blobs(&store, &referenced, GC_GRACE_PERIOD, SystemTime::now())
-                .await?;
-        assert_eq!(stats_fresh.scanned, 2);
-        assert_eq!(stats_fresh.referenced, 1);
-        assert_eq!(stats_fresh.skipped_grace, 1);
-        assert_eq!(stats_fresh.eligible, 0);
-        assert_eq!(stats_fresh.deleted, 0);
-        assert!(store.size(&orphan.blob_ref).await?.is_some());
-
-        // Past 24h grace period -> orphan deleted, referenced kept
-        let future_now = SystemTime::now() + GC_GRACE_PERIOD + Duration::from_secs(60);
-        let stats_old =
-            sweep_unreferenced_blobs(&store, &referenced, GC_GRACE_PERIOD, future_now).await?;
-        assert_eq!(stats_old.scanned, 2);
-        assert_eq!(stats_old.referenced, 1);
-        assert_eq!(stats_old.skipped_grace, 0);
-        assert_eq!(stats_old.eligible, 1);
-        assert_eq!(stats_old.deleted, 1);
-        assert_eq!(stats_old.freed_bytes, orphan.size_bytes);
-        assert_eq!(stats_old.failed, 0);
-        assert!(store.size(&kept.blob_ref).await?.is_some());
-        assert!(store.size(&orphan.blob_ref).await?.is_none());
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn sweep_s3_store_respects_references_grace_and_never_touches_keys() -> anyhow::Result<()>
-    {
-        let TestS3Fixture { mock, store, .. } = TestS3Fixture::open_new(
-            "gc-s3-bucket",
-            "myb2",
-            "prod",
-            1024 * 1024,
-            5,
-            DEFAULT_MOCK_MIN_PART_BYTES,
-        )
-        .await?;
-
-        let kept = store
-            .put(Box::pin(Cursor::new(b"keep-me".to_vec())), 1024)
-            .await?;
-        let orphan = store
-            .put(Box::pin(Cursor::new(b"delete-me".to_vec())), 1024)
-            .await?;
-
-        let mut referenced = HashSet::new();
-        referenced.insert(kept.blob_ref.clone());
-
-        let future_now = SystemTime::now() + GC_GRACE_PERIOD + Duration::from_secs(60);
-        let stats =
-            sweep_unreferenced_blobs(&store.gc_store(), &referenced, GC_GRACE_PERIOD, future_now)
-                .await?;
-        assert_eq!(stats.scanned, 2);
-        assert_eq!(stats.referenced, 1);
-        assert_eq!(stats.deleted, 1);
-        assert!(store.size(&kept.blob_ref).await?.is_some());
-        assert!(store.size(&orphan.blob_ref).await?.is_none());
-        assert!(
-            mock.get_raw_object("prod/keys/gen-1.age").is_some(),
-            "S3 GC MUST NEVER delete prod/keys/gen-1.age"
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn s3_gc_store_sweeps_without_identities_supports_dry_run_and_preserves_keys()
-    -> anyhow::Result<()> {
-        let TestS3Fixture {
-            mock,
-            store,
-            store_name,
-            options,
-            credentials,
-            ..
-        } = TestS3Fixture::open_new(
-            "gc-store-bucket",
-            "myb2",
-            "prod",
-            1024 * 1024,
-            5,
-            DEFAULT_MOCK_MIN_PART_BYTES,
-        )
-        .await?;
-
-        // Populate blobs using full S3EncryptedBlobStore, then drop it so GC uses S3EncryptedGcStore alone.
-        let referenced_blob = store
-            .put(Box::pin(Cursor::new(b"live-file".to_vec())), 1024)
-            .await?;
-        let fresh_orphan = store
-            .put(Box::pin(Cursor::new(b"fresh-orphan".to_vec())), 1024)
-            .await?;
-        let old_orphan = store
-            .put(
-                Box::pin(Cursor::new(b"expired-orphan-bytes".to_vec())),
-                1024,
-            )
-            .await?;
-        let skew_orphan = store
-            .put(Box::pin(Cursor::new(b"future-clock-skew".to_vec())), 1024)
-            .await?;
-        drop(store);
-
-        let now = SystemTime::now();
-        let BlobRef::StoreV1 {
-            blob_id: old_id, ..
-        } = old_orphan.blob_ref
-        else {
-            anyhow::bail!("expected StoreV1");
-        };
-        let BlobRef::StoreV1 {
-            blob_id: fresh_id, ..
-        } = fresh_orphan.blob_ref
-        else {
-            anyhow::bail!("expected StoreV1");
-        };
-        let BlobRef::StoreV1 {
-            blob_id: skew_id, ..
-        } = skew_orphan.blob_ref
-        else {
-            anyhow::bail!("expected StoreV1");
-        };
-
-        let location = options.location;
-        let old_key = location.blob_object_key(old_id);
-        let fresh_key = location.blob_object_key(fresh_id);
-        let skew_key = location.blob_object_key(skew_id);
-
-        assert!(
-            mock.set_object_last_modified(
-                &old_key,
-                now - GC_GRACE_PERIOD - Duration::from_secs(300)
-            )
-        );
-        assert!(mock.set_object_last_modified(&fresh_key, now - Duration::from_secs(600)));
-        // Clock skew: modified_at in the future must NOT be deleted!
-        assert!(mock.set_object_last_modified(&skew_key, now + Duration::from_secs(3600)));
-
-        // Open S3EncryptedGcStore with S3 credentials ONLY (no age private identities!).
-        let gc_store = S3EncryptedGcStore::open(store_name, location, &credentials)?;
-        let mut referenced = HashSet::new();
-        referenced.insert(referenced_blob.blob_ref.clone());
-
-        // 1. dry_run == true: reports eligible / would_delete / would_free_bytes, deletes NOTHING.
-        let dry_stats = sweep_unreferenced_blobs_with_options(
-            &gc_store,
-            &referenced,
-            GC_GRACE_PERIOD,
-            now,
-            true,
-        )
-        .await?;
-        assert_eq!(dry_stats.scanned, 4);
-        assert_eq!(dry_stats.referenced, 1);
-        assert_eq!(dry_stats.skipped_grace, 2);
-        assert_eq!(dry_stats.eligible, 1);
-        assert_eq!(dry_stats.would_delete, 1);
-        assert_eq!(
-            dry_stats.would_free_bytes,
-            lcb2_ciphertext_len(old_orphan.size_bytes).unwrap_or(0)
-        );
-        assert_eq!(dry_stats.deleted, 0);
-        assert_eq!(dry_stats.freed_bytes, 0);
-        assert_eq!(dry_stats.failed, 0);
-        assert!(
-            mock.get_raw_object(&old_key).is_some(),
-            "dry_run must NEVER delete objects"
-        );
-
-        // 2. dry_run == false: deletes ONLY the expired orphan, preserves keys/ + fresh + skew + live.
-        let live_stats = sweep_unreferenced_blobs_with_options(
-            &gc_store,
-            &referenced,
-            GC_GRACE_PERIOD,
-            now,
-            false,
-        )
-        .await?;
-        assert_eq!(live_stats.scanned, 4);
-        assert_eq!(live_stats.referenced, 1);
-        assert_eq!(live_stats.skipped_grace, 2);
-        assert_eq!(live_stats.eligible, 1);
-        assert_eq!(live_stats.would_delete, 0);
-        assert_eq!(live_stats.would_free_bytes, 0);
-        assert_eq!(live_stats.deleted, 1);
-        assert_eq!(
-            live_stats.freed_bytes,
-            lcb2_ciphertext_len(old_orphan.size_bytes).unwrap_or(0)
-        );
-        assert_eq!(live_stats.failed, 0);
-
-        assert!(mock.get_raw_object(&old_key).is_none());
-        assert!(mock.get_raw_object(&fresh_key).is_some());
-        assert!(mock.get_raw_object(&skew_key).is_some());
-        assert!(
-            mock.get_raw_object("prod/keys/gen-1.age").is_some(),
-            "keys/gen-1.age MUST remain untouched"
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn sweep_s3_reports_partial_delete_errors_without_false_deleted_counts()
-    -> anyhow::Result<()> {
-        let TestS3Fixture {
-            mock,
-            store,
-            store_name,
-            options,
-            credentials,
-            ..
-        } = TestS3Fixture::open_new(
-            "gc-partial-err",
-            "myb2",
-            "vault",
-            1024 * 1024,
-            5,
-            DEFAULT_MOCK_MIN_PART_BYTES,
-        )
-        .await?;
-
-        let ok_orphan = store
-            .put(Box::pin(Cursor::new(b"delete-ok-payload".to_vec())), 1024)
-            .await?;
-        let err_orphan = store
-            .put(Box::pin(Cursor::new(b"delete-err-payload".to_vec())), 1024)
-            .await?;
-        drop(store);
-
-        let BlobRef::StoreV1 { blob_id: ok_id, .. } = ok_orphan.blob_ref else {
-            anyhow::bail!("expected StoreV1");
-        };
-        let BlobRef::StoreV1 {
-            blob_id: err_id, ..
-        } = err_orphan.blob_ref
-        else {
-            anyhow::bail!("expected StoreV1");
-        };
-        let location = options.location;
-        let ok_key = location.blob_object_key(ok_id);
-        let err_key = location.blob_object_key(err_id);
-
-        // Inject `<DeleteResult><Error>` for `err_key` only.
-        mock.set_delete_error_keys([err_key.clone()]);
-
-        let gc_store = S3EncryptedGcStore::open(store_name, location, &credentials)?;
-        let future_now = SystemTime::now() + GC_GRACE_PERIOD + Duration::from_secs(60);
-        let stats = sweep_unreferenced_blobs_with_options(
-            &gc_store,
-            &HashSet::new(),
-            GC_GRACE_PERIOD,
-            future_now,
-            false,
-        )
-        .await?;
-
-        assert_eq!(stats.scanned, 2);
-        assert_eq!(stats.eligible, 2);
-        assert_eq!(stats.deleted, 1);
-        assert_eq!(stats.failed, 1);
-        assert_eq!(
-            stats.freed_bytes,
-            lcb2_ciphertext_len(ok_orphan.size_bytes).unwrap_or(0)
-        );
-        assert!(mock.get_raw_object(&ok_key).is_none());
-        assert!(
-            mock.get_raw_object(&err_key).is_some(),
-            "failed delete object must remain in bucket"
-        );
-        assert!(mock.get_raw_object("vault/keys/gen-1.age").is_some());
-        Ok(())
-    }
-
-    struct StubGcStore {
-        cursors: Mutex<Vec<Option<String>>>,
-        delete_calls: AtomicUsize,
-    }
-
-    impl StubGcStore {
-        fn new(cursors: Vec<Option<String>>) -> Self {
-            Self {
-                cursors: Mutex::new(cursors),
-                delete_calls: AtomicUsize::new(0),
-            }
-        }
-    }
-
-    impl BlobStoreGc for StubGcStore {
-        fn list_page(
-            &self,
-            _cursor: Option<&str>,
-            _limit: usize,
-        ) -> BoxFuture<'_, Result<BlobListPage, BlobError>> {
-            let next = self
-                .cursors
-                .lock()
-                .ok()
-                .and_then(|mut q| {
-                    if q.is_empty() {
-                        None
-                    } else {
-                        Some(q.remove(0))
-                    }
-                })
-                .flatten();
-            Box::pin(async move {
-                let store =
-                    StoreName::try_new("myb2").map_err(|e| BlobError::Internal(e.into()))?;
-                let blob_id = BlobId::now_v7();
-                Ok(BlobListPage {
-                    entries: vec![BlobListEntry {
-                        blob_ref: BlobRef::StoreV1 { store, blob_id },
-                        stored_size_bytes: 128,
-                        modified_at: Some(SystemTime::UNIX_EPOCH),
-                    }],
-                    next_cursor: next,
-                })
-            })
-        }
-
-        fn delete_batch(
-            &self,
-            blobs: &[BlobListEntry],
-        ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
-            self.delete_calls.fetch_add(1, Ordering::SeqCst);
-            let deleted = blobs.iter().map(|b| b.blob_ref.clone()).collect();
-            Box::pin(async move {
-                Ok(BlobDeleteBatchResult {
-                    deleted,
-                    failed: Vec::new(),
-                })
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn sweep_aborts_on_stuck_cyclic_empty_or_excessive_pagination() -> anyhow::Result<()> {
-        let now = SystemTime::now();
-
-        // 1. Stuck cursor: returns same cursor twice ("tok1" -> "tok1")
-        let stuck = StubGcStore::new(vec![Some("tok1".to_string()), Some("tok1".to_string())]);
-        let err = sweep_unreferenced_blobs_with_options(
-            &stuck,
-            &HashSet::new(),
-            GC_GRACE_PERIOD,
-            now,
-            true,
-        )
-        .await
-        .err()
-        .context("stuck cursor must fail")?;
-        assert!(
-            err.to_string()
-                .contains("stuck or cyclic pagination cursor")
-        );
-        assert_eq!(stuck.delete_calls.load(Ordering::SeqCst), 0);
-
-        // 2. Cyclic cursor: "tok1" -> "tok2" -> "tok1"
-        let cyclic = StubGcStore::new(vec![
-            Some("tok1".to_string()),
-            Some("tok2".to_string()),
-            Some("tok1".to_string()),
-        ]);
-        let err = sweep_unreferenced_blobs_with_options(
-            &cyclic,
-            &HashSet::new(),
-            GC_GRACE_PERIOD,
-            now,
-            true,
-        )
-        .await
-        .err()
-        .context("cyclic cursor must fail")?;
-        assert!(
-            err.to_string()
-                .contains("stuck or cyclic pagination cursor")
-        );
-
-        // 3. Empty cursor: Some("")
-        let empty = StubGcStore::new(vec![Some(String::new())]);
-        assert!(
-            sweep_unreferenced_blobs_with_options(
-                &empty,
-                &HashSet::new(),
-                GC_GRACE_PERIOD,
-                now,
-                true
-            )
-            .await
-            .is_err()
-        );
-
-        // 4. Exceeding max_pages safety cap. What was done before is still counted.
-        for (dry_run, deleted, would_delete) in [(true, 0, 2), (false, 2, 0)] {
-            let endless = StubGcStore::new(
-                ["p1", "p2", "p3", "p4"]
-                    .map(|p| Some(p.to_string()))
-                    .to_vec(),
-            );
-            let mut stats = GcStats::default();
-            let err = sweep_unreferenced_blobs_with_limits(
-                &endless,
-                &HashSet::new(),
-                GC_GRACE_PERIOD,
-                now,
-                dry_run,
-                2,
-                &mut stats,
-            )
-            .await
-            .err()
-            .context("excessive pages must fail")?;
-            assert!(err.to_string().contains("exceeding safety cap"));
-            assert_eq!((stats.scanned, stats.eligible), (2, 2));
-            assert_eq!((stats.deleted, stats.would_delete), (deleted, would_delete));
-        }
-        Ok(())
-    }
 
     #[tokio::test]
     async fn run_gc_blobs_with_options_validates_flags_store_name_and_overlapping_namespaces()
@@ -1286,167 +676,9 @@ required_scopes = ["context:read"]
     }
 
     #[tokio::test]
-    async fn sweep_skips_future_and_invalid_timestamps_even_at_zero_grace() -> Result<()> {
-        struct FutureGcStore {
-            entries: Vec<BlobListEntry>,
-            deleted: Mutex<Vec<BlobRef>>,
-        }
-
-        impl BlobStoreGc for FutureGcStore {
-            fn list_page(
-                &self,
-                cursor: Option<&str>,
-                _limit: usize,
-            ) -> BoxFuture<'_, Result<BlobListPage, BlobError>> {
-                let entries = if cursor.is_none() {
-                    self.entries.clone()
-                } else {
-                    Vec::new()
-                };
-                Box::pin(async move {
-                    Ok(BlobListPage {
-                        entries,
-                        next_cursor: None,
-                    })
-                })
-            }
-
-            fn delete_batch(
-                &self,
-                blobs: &[BlobListEntry],
-            ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
-                let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
-                Box::pin(async move {
-                    if let Ok(mut guard) = self.deleted.lock() {
-                        guard.extend(blobs.clone());
-                    }
-                    Ok(BlobDeleteBatchResult {
-                        deleted: blobs,
-                        failed: Vec::new(),
-                    })
-                })
-            }
-        }
-
-        let store_name = StoreName::try_new("local_enc")?;
-        let now = SystemTime::now();
-        let future_ref = BlobRef::StoreV1 {
-            store: store_name.clone(),
-            blob_id: BlobId::now_v7(),
-        };
-        let invalid_ref = BlobRef::StoreV1 {
-            store: store_name.clone(),
-            blob_id: BlobId::now_v7(),
-        };
-        let past_ref = BlobRef::StoreV1 {
-            store: store_name,
-            blob_id: BlobId::now_v7(),
-        };
-
-        let gc_store = FutureGcStore {
-            entries: vec![
-                BlobListEntry {
-                    blob_ref: future_ref.clone(),
-                    stored_size_bytes: 100,
-                    modified_at: Some(now + Duration::from_secs(5)),
-                },
-                BlobListEntry {
-                    blob_ref: invalid_ref.clone(),
-                    stored_size_bytes: 200,
-                    modified_at: None,
-                },
-                BlobListEntry {
-                    blob_ref: past_ref.clone(),
-                    stored_size_bytes: 300,
-                    modified_at: Some(now - Duration::from_secs(1)),
-                },
-            ],
-            deleted: Mutex::new(Vec::new()),
-        };
-
-        let stats = sweep_unreferenced_blobs_with_options(
-            &gc_store,
-            &HashSet::new(),
-            Duration::ZERO,
-            now,
-            false,
-        )
-        .await?;
-
-        assert_eq!(stats.scanned, 3);
-        assert_eq!(stats.skipped_grace, 2);
-        assert_eq!(stats.eligible, 1);
-        assert_eq!(stats.deleted, 1);
-        assert_eq!(stats.freed_bytes, 300);
-        let deleted = gc_store
-            .deleted
-            .lock()
-            .map_err(|_poisoned| anyhow::anyhow!("poisoned"))?
-            .clone();
-        assert_eq!(deleted, vec![past_ref]);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn local_encrypted_gc_sweep_keeps_new_contents() -> Result<()> {
-        let fx = myctx_test_stores::TestLocalEncFixture::open_new(
-            "gc-lenc",
-            "local_enc",
-            RecipientPolicy::PqRequired,
-        )
-        .await?;
-
-        let kept = fx
-            .store
-            .put(Box::pin(Cursor::new(b"live-blob".to_vec())), 1024)
-            .await?;
-        let orphan = fx
-            .store
-            .put(Box::pin(Cursor::new(b"orphan-blob".to_vec())), 1024)
-            .await?;
-
-        // Identity-free GC handle opens with zero age identities
-        let gc_store = LocalEncryptedGcStore::open(fx.store_name.clone(), &fx.root, fx.store_id)?;
-
-        // An upload stores the contents first and saves the file later. Nothing refers to them yet.
-        let during_upload = sweep_unreferenced_blobs_with_options(
-            &gc_store,
-            &HashSet::from([kept.blob_ref.clone()]),
-            GC_GRACE_PERIOD,
-            SystemTime::now(),
-            false,
-        )
-        .await?;
-        assert_eq!(during_upload.deleted, 0);
-        assert!(fx.store.size(&orphan.blob_ref).await?.is_some());
-
-        let mut referenced = HashSet::new();
-        referenced.insert(kept.blob_ref.clone());
-
-        let future_now = SystemTime::now() + GC_GRACE_PERIOD + Duration::from_secs(60);
-        let stats = sweep_unreferenced_blobs_with_options(
-            &gc_store,
-            &referenced,
-            GC_GRACE_PERIOD,
-            future_now,
-            false,
-        )
-        .await?;
-        assert_eq!(stats.scanned, 2);
-        assert_eq!(stats.referenced, 1);
-        assert_eq!(stats.deleted, 1);
-        assert!(fx.store.size(&kept.blob_ref).await?.is_some());
-        assert!(fx.store.size(&orphan.blob_ref).await?.is_none());
-        // keys/gen-1.age MUST remain completely untouched
-        assert!(fx.root.join("keys/gen-1.age").exists());
-
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn gc_totals_include_tmp_orphan_deletion_failures() -> Result<()> {
         let store_name = StoreName::try_new("local_enc")?;
-        let blob_stats = GcStats {
+        let blob_stats = SweepStats {
             scanned: 3,
             referenced: 2,
             deleted: 1,
@@ -1461,7 +693,7 @@ required_scopes = ["context:read"]
             ..Default::default()
         };
 
-        let mut totals = GcStats::default();
+        let mut totals = SweepStats::default();
         accumulate_store_gc_totals(&mut totals, &blob_stats, Some(tmp_stats));
         assert_eq!(
             totals.failed, 2,
@@ -1514,8 +746,12 @@ required_scopes = ["context:read"]
 
                 assert_eq!(live_tmp.failed, 1);
                 assert_eq!(live_tmp.deleted, 0);
-                let mut live_totals = GcStats::default();
-                accumulate_store_gc_totals(&mut live_totals, &GcStats::default(), Some(live_tmp));
+                let mut live_totals = SweepStats::default();
+                accumulate_store_gc_totals(
+                    &mut live_totals,
+                    &SweepStats::default(),
+                    Some(live_tmp),
+                );
                 assert_eq!(live_totals.failed, 1);
             }
         }

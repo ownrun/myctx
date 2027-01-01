@@ -9,6 +9,7 @@ mod qualify;
 mod s3_store;
 mod saved;
 mod store_registry;
+mod sweep;
 
 #[track_caller]
 fn assert_refused<T>(result: Result<T, impl Into<anyhow::Error>>, reason: &str) {

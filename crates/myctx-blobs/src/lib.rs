@@ -24,6 +24,7 @@ mod local_plaintext_store;
 pub mod maintenance;
 pub mod options;
 mod store_registry;
+mod sweep;
 
 pub use blob_store::{
     BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobRangeStream, BlobStore, BlobStoreGc,
@@ -40,3 +41,4 @@ pub use myctx_file_encryption::{
     EncryptedFileInfo, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES, lcb2_ciphertext_len,
 };
 pub use store_registry::{OpenRegistryError, StoreRegistry};
+pub use sweep::{SweepError, SweepStats, sweep_unused};
