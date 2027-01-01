@@ -3,10 +3,10 @@ pub mod limits;
 
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, AgentClientIdentity, AgentId, AgentName, AuthScope, CircleName, EffectiveScopes,
-    RecordKind, RecordLevel, RecordPrefix, RecordUuid, SpaceName, StoredOidcIssuer,
+    AclRole, AgentId, AgentName, AuthScope, CircleName, EffectiveScopes, OidcSubject, RecordKind,
+    RecordLevel, RecordPrefix, RecordUuid, SpaceName, StoredOidcIssuer,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 
 use crate::access::check_access_once;
@@ -14,6 +14,15 @@ use crate::db::DbPools;
 use crate::tx::UserTx;
 use crate::{Caller, Database, ServiceError};
 use crate::{from_sqlx, to_raw_uuids};
+
+/// Verified MCP client identity passed to `context.observe_agent(client, valid_until)`.
+/// Structurally omits `binding`, which `context.observe_agent` explicitly forbids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentClientIdentity {
+    pub issuer: StoredOidcIssuer,
+    pub subject: OidcSubject,
+    pub client_id: String,
+}
 
 /// Notes that this assistant signed in for the person. Returns the scopes that its limits leave, with its ID.
 pub async fn observe_agent(
@@ -436,6 +445,30 @@ mod tests {
 
         json["records"][0]["role"] = json!("superuser");
         assert!(serde_json::from_value::<AgentRecordsPage>(json).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn agent_client_identity_roundtrips_without_binding() -> anyhow::Result<()> {
+        let identity = AgentClientIdentity {
+            issuer: StoredOidcIssuer::try_new("https://idp.example.com")?,
+            subject: OidcSubject::try_new("sub-alice")?,
+            client_id: "claude-mcp".to_string(),
+        };
+        let id_json = serde_json::to_value(&identity)?;
+        assert_eq!(
+            id_json,
+            serde_json::json!({
+                "issuer": "https://idp.example.com",
+                "subject": "sub-alice",
+                "client_id": "claude-mcp",
+            })
+        );
+        assert!(id_json.get("binding").is_none());
+        assert_eq!(
+            serde_json::from_value::<AgentClientIdentity>(id_json)?,
+            identity
+        );
         Ok(())
     }
 }

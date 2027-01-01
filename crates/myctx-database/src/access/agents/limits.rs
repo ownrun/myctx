@@ -1,9 +1,10 @@
 //! New settings of an assistant, and what they mean in words.
 use std::collections::{BTreeMap, BTreeSet};
 
-use myctx_types::{AgentId, CircleName, NewLimits, RecordLevel, RecordUuid};
+use myctx_types::{AgentId, CircleName, RecordLevel, RecordUuid};
 
 use crate::access::agents::{AgentDirectoryEntry, AgentLimits, directory_in_tx};
+use crate::access::assistant_action::NewLimits;
 use crate::access::readers::in_words;
 use crate::tx::UserTx;
 use crate::{ErrorCode, ServiceError, from_sqlx, to_raw_uuids};

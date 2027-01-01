@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use axum::routing::get;
 use myctx_database::ServiceError;
-use myctx_database::records::quotas::UploadBudget;
+use myctx_database::records::quotas::{QuotaResource, UploadBudget};
 use myctx_transfers::TransferError;
-use myctx_types::{BlobError, QuotaResource};
+use myctx_types::BlobError;
 
 pub(crate) use self::files::text_of_contents;
 use crate::ConsoleState;

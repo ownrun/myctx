@@ -10,8 +10,8 @@ use crate::connected_accounts::{
     PaperlessDocIdError, SyncPartError,
 };
 use crate::content::{
-    AuditActionError, AuditReasonError, DocumentTitleError, ExternalKeyError, LinkRelationError,
-    RecordPrefixError, RecordTextError, RecordTitleError, ShortDescriptionError, TagError,
+    AuditReasonError, DocumentTitleError, ExternalKeyError, LinkRelationError, RecordPrefixError,
+    RecordTextError, RecordTitleError, ShortDescriptionError, TagError,
 };
 use crate::embeddings::EmbeddingProfileError;
 use crate::ids::{
@@ -86,8 +86,6 @@ pub enum ValidationError {
     AuditReason(#[from] AuditReasonError),
     #[error(transparent)]
     LinkRelation(#[from] LinkRelationError),
-    #[error(transparent)]
-    AuditAction(#[from] AuditActionError),
     #[error(transparent)]
     EmbeddingProfile(#[from] EmbeddingProfileError),
     #[error(transparent)]

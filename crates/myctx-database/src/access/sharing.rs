@@ -1,13 +1,11 @@
 //! Change who has access to records or where they are, several at once, all or none, and find the files that somebody
 //! cannot see.
 use jiff::Timestamp;
-use myctx_types::{
-    AclRole, CircleAccess, CircleName, RecordUuid, ShareWith, SpaceName, UnshareWith, UserId,
-    Username,
-};
+use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, UserId, Username};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
+use crate::access::assistant_action::{ShareWith, UnshareWith};
 use crate::access::circles::{
     MemberScope, load_scoped_member, lock_target, mutate_scoped_member_role,
     scoped_member_recheck_err, taken,

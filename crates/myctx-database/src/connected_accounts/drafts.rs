@@ -2,12 +2,12 @@
 
 use jiff::Timestamp;
 use myctx_secret::SecretText;
-use myctx_types::{ConnectedAccountUuid, ConnectorKind, SyncMode, TokenHash};
+use myctx_types::{ConnectedAccountUuid, ConnectorKind, SyncMode};
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 
-use crate::{Caller, Database, ServiceError, from_sqlx};
+use crate::{Caller, Database, ServiceError, TokenHash, from_sqlx};
 
 /// The part of a setup link that opens the draft, once and only for its owner. Any text can be one, only
 /// [`ConnectedAccountDraft::consume`] knows if it is real.

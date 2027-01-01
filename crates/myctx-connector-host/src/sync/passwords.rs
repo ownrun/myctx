@@ -3,8 +3,9 @@
 use jiff::Timestamp;
 use myctx_connector_api::{PasswordItem, PasswordList};
 use myctx_database::AuthUser;
+use myctx_database::access::assistant_action::AskedSecret;
 use myctx_database::connected_accounts::passwords::{SealedList, accounts_with_lists, saved_list};
-use myctx_types::{AskedSecret, ConnectedAccountName, ConnectedAccountUuid};
+use myctx_types::{ConnectedAccountName, ConnectedAccountUuid};
 use uuid::Uuid;
 
 use crate::accounts::{ConnectedAccountRecord, get_user_connected_account};

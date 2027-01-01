@@ -3,12 +3,13 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use myctx_types::{
-    AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, CircleName,
-    ConnectedAccountName, ConnectedAccountUuid, QuestionUuid, RecordKind, RecordLevel,
-    RecordPrefix, RecordText, RecordUuid, Sha256Hex, SpaceName, StoredOidcIssuer, Username,
-    VersionUuid,
+    AgentId, AgentName, ApprovalTime, AuditReason, AuthScope, CircleName, ConnectedAccountName,
+    ConnectedAccountUuid, QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordText,
+    RecordUuid, Sha256Hex, SpaceName, StoredOidcIssuer, Username, VersionUuid,
 };
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
+use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::access::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl_rows};
 use crate::tx::UserTx;
@@ -16,6 +17,46 @@ use crate::{Caller, Database, ErrorCode, ServiceError};
 use crate::{
     RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
 };
+
+/// How far an assistant got when it asked for a record.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum AskStatus {
+    /// It can go on.
+    Approved,
+    /// The person can answer the question.
+    Pending,
+    /// The person said no. It cannot ask again for a day.
+    Denied,
+    /// The sign-in or the person has too few rights for this.
+    NotAllowed,
+    Archived,
+    NotFound,
+    RateLimited,
+}
+
+impl AskStatus {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}
 
 /// The most that an approval can give the assistant `g` for the record `r`, as a number like that of
 /// `context.my_level`. The rights of the sign-in count only while a token is valid, because the next one can have others.
@@ -724,4 +765,18 @@ pub async fn activity_names(
     .map_err(from_sqlx)?
     .into_iter()
     .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_reads_and_shows_each_status_with_the_same_name() -> anyhow::Result<()> {
+        AskStatus::VARIANTS.iter().try_for_each(|&status| {
+            assert_eq!(status.as_str().parse::<AskStatus>()?, status);
+            assert_eq!(serde_json::to_value(status)?, status.as_str());
+            anyhow::Ok(())
+        })
+    }
 }

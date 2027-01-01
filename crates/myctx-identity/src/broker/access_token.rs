@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use anyhow::Context as _;
 use jiff::Timestamp;
-use myctx_database::access::agents::observe_agent;
+use myctx_database::access::agents::{AgentClientIdentity, observe_agent};
 use myctx_database::auth::approval_binding::approval_binding;
 use myctx_database::auth::audit::AuthAuditAction;
 use myctx_database::auth::identities::{
@@ -258,13 +258,13 @@ pub async fn verify_access_token(
     #[derive(serde::Serialize)]
     struct SecretClientBinding<'a> {
         #[serde(flatten)]
-        client: &'a myctx_types::AgentClientIdentity,
+        client: &'a AgentClientIdentity,
         binding: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         connection_until: Option<i64>,
     }
 
-    let verified = myctx_types::AgentClientIdentity {
+    let verified = AgentClientIdentity {
         issuer: identity.issuer.clone(),
         subject: identity.subject.clone(),
         client_id: if registered {

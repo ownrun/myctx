@@ -12,13 +12,12 @@ use myctx_console_api::access::{
 };
 use myctx_console_api::endpoints;
 use myctx_database::access::MemberOrder;
+use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::circles as circles_domain;
 use myctx_database::access::circles::{CircleDetail, CircleDetailOptions};
 use myctx_database::access::rights::RecordsToChange;
 use myctx_database::{Caller, ErrorCode, ServiceError};
-use myctx_types::{
-    AssistantAction, AuditReason, CircleName, Sha256Hex, ShortDescription, Username,
-};
+use myctx_types::{AuditReason, CircleName, Sha256Hex, ShortDescription, Username};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 

@@ -2,13 +2,12 @@
 use std::collections::BTreeSet;
 
 use jiff::Timestamp;
-use myctx_types::{
-    AccountAccess, AclRole, AssistantAction, CircleAccess, RecordUuid, Sha256Hex, ShareWith, UserId,
-};
+use myctx_types::{AccountAccess, AclRole, CircleAccess, RecordUuid, Sha256Hex, UserId};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::access::agents::limits::{assistant_now, limit_changes, merged};
+use crate::access::assistant_action::{AssistantAction, ShareWith};
 use crate::access::circles::{
     circle_has_sensitive, left_circle, lock_own_circle, lock_target, other_members,
     ownership_stays, person_label, records_that_leave, sensitive_in,

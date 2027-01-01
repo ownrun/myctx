@@ -11,13 +11,14 @@ use myctx_console_api::records::{
     DocumentLinkDirection, RecordChangeView, SetSensitiveRequest, VersionMutationRequest,
 };
 use myctx_console_api::{DeletedResponse, endpoints};
+use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::rights::{ChangedRecords, RecordsToChange};
 use myctx_database::records::documents::archive::archive_records;
 use myctx_database::records::documents::history::restore_version;
 use myctx_database::records::documents::links::{delete_document_link, upsert_document_link};
 use myctx_database::records::sensitive::set_sensitive;
 use myctx_identity::WebSessionUser;
-use myctx_types::{AssistantAction, AuditReason, LinkRelation, RecordUuid, ShortDescription};
+use myctx_types::{AuditReason, LinkRelation, RecordUuid, ShortDescription};
 
 use crate::ConsoleState;
 use crate::access::sharing::{change, check_count};

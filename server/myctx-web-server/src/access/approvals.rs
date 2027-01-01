@@ -12,10 +12,11 @@ use myctx_console_api::access::{
 use myctx_console_api::endpoints;
 use myctx_database::ServiceError;
 use myctx_database::access::approvals;
+use myctx_database::access::assistant_action::{AskedSecret, AssistantAction};
 use myctx_database::access::requests::asked_secret;
 use myctx_database::changes;
 use myctx_identity::WebSessionUser;
-use myctx_types::{AskedSecret, AssistantAction, QuestionUuid, RecordUuid};
+use myctx_types::{QuestionUuid, RecordUuid};
 
 use crate::ConsoleState;
 use crate::access::agents::parse_agent_id;

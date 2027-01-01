@@ -13,23 +13,6 @@ pub fn is_loopback_url(url: &Url) -> bool {
     }
 }
 
-/// Purpose of a durable OIDC browser transaction in `mcp.auth_transactions`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr, EnumString)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum AuthTransactionPurpose {
-    Login,
-    Invite,
-    Link,
-    Reauth,
-}
-
-impl AuthTransactionPurpose {
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-}
-
 /// Explicit provider-level registration policy for unknown OIDC / external-AS identities.
 #[derive(
     Debug,

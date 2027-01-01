@@ -5,6 +5,7 @@ use anyhow::{Context as _, Result};
 use http::{StatusCode, header};
 use jiff::Timestamp;
 use jsonwebtoken::EncodingKey;
+use myctx_database::TokenHash;
 use myctx_database::auth::audit::AuthAuditAction;
 use myctx_database::auth::sign_ins::ReturnTo;
 use myctx_identity::{ConsoleSessionError, SessionToken, SignInStart, WebSessionUser};
@@ -13,7 +14,7 @@ use myctx_test_server::fixtures::{
     extract_set_cookie_pair, header_str,
 };
 use myctx_test_server::mocks::ed25519_test_key;
-use myctx_types::{TokenHash, UserId};
+use myctx_types::UserId;
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
 use sqlx::Executor as _;

@@ -3,13 +3,32 @@
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_secret::SecretText;
-use myctx_types::{AuthTransactionPurpose, AuthTxUuid, OidcProviderId, TokenHash, UserId};
+use myctx_types::{AuthTxUuid, OidcProviderId, UserId};
 use nutype::nutype;
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
+use strum::{EnumString, IntoStaticStr};
 
 use crate::db::DbPools;
-use crate::{RowEntityUuid, RowTimestamp, RowValidated, ServiceError, from_sqlx};
+use crate::{RowEntityUuid, RowTimestamp, RowValidated, ServiceError, TokenHash, from_sqlx};
+
+/// Purpose of a durable OIDC browser transaction in `mcp.auth_transactions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr, EnumString)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum AuthTransactionPurpose {
+    Login,
+    Invite,
+    Link,
+    Reauth,
+}
+
+impl AuthTransactionPurpose {
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}
 
 const MAX_RETURN_TO_BYTES: usize = 1024;
 

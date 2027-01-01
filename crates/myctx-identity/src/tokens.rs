@@ -3,9 +3,9 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use myctx_database::TokenHash;
 use myctx_database::auth::sessions::CsrfSecret;
 use myctx_secret::SecretText;
-use myctx_types::TokenHash;
 use nutype::nutype;
 
 const WEB_SESSION_TOKEN_PREFIX: &str = "lc_ws_";

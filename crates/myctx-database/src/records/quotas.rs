@@ -1,10 +1,21 @@
 //! What a person may still add: an upload is refused before its bytes arrive, and embeddings before they are made.
-use myctx_types::{QuotaResource, RecordTitle, RecordUuid};
+use myctx_types::{RecordTitle, RecordUuid};
+use strum::{EnumString, IntoStaticStr};
 
 use crate::db::DbPools;
 use crate::from_sqlx;
 use crate::records::files::place::UploadPlace;
 use crate::{Caller, Database, ErrorCode, ServiceError};
+
+/// What a quota limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, EnumString)]
+#[strum(serialize_all = "snake_case")]
+pub enum QuotaResource {
+    Documents,
+    ContentBytes,
+    FileBytes,
+    EmbeddingBytes,
+}
 
 /// What an upload will publish.
 #[derive(Clone, Copy)]

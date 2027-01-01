@@ -8,7 +8,7 @@ use myctx_types::{
     ImapFolderError, ImapUidError, ImapUidValidityError, InvalidScopeCombination,
     InviteTtlHoursError, LinkRelationError, MailAddressError, MailChangeUuidError,
     MailSubjectError, MimeTypeError, OidcIssuerError, OidcProviderIdError, OidcSubjectError,
-    PaperlessDocIdError, QuestionUuidError, QuotaResource, RecordLevel, RecordOrVersionUuidError,
+    PaperlessDocIdError, QuestionUuidError, RecordLevel, RecordOrVersionUuidError,
     RecordPrefixError, RecordTextError, RecordTitleError, RecordUuid, RecordUuidError,
     S3BucketError, S3PrefixError, S3RegionError, SessionUuidError, Sha256HexError,
     ShortDescriptionError, SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError,
@@ -18,6 +18,8 @@ use myctx_types::{
 use serde::Serialize;
 use serde_json::Value;
 use strum::{IntoStaticStr, VariantArray};
+
+use crate::records::quotas::QuotaResource;
 
 /// Machine-readable error codes returned in server error JSON payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, IntoStaticStr, VariantArray)]

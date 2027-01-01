@@ -32,6 +32,7 @@ pub use myctx_console_api::connected_accounts::{
     ConnectedAccountDefaultsView, ConnectedAccountView,
 };
 use myctx_console_api::endpoints;
+use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::changes::open_request;
 use myctx_database::connected_accounts::accounts::{
     delete_connected_account_with_audit, toggle_connected_account_enabled_with_audit,
@@ -47,8 +48,7 @@ use myctx_database::connected_accounts::mail_changes::explain_mail_changes;
 use myctx_database::{AuthUser, ServiceError};
 use myctx_identity::WebSessionUser;
 use myctx_types::{
-    AssistantAction, ConnectedAccountUuid, ConnectorKind, ConnectorSettings, MailChangeState,
-    SyncMode, UserId,
+    ConnectedAccountUuid, ConnectorKind, ConnectorSettings, MailChangeState, SyncMode, UserId,
 };
 use serde::de::DeserializeOwned;
 

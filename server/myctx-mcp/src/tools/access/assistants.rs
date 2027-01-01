@@ -2,10 +2,9 @@
 //! sign-ins `orient` and `get_record` have the addresses of the pages.
 use std::collections::BTreeSet;
 
+use myctx_database::access::assistant_action::{AssistantAction, NewLimits};
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
-use myctx_types::{
-    AccountAccess, AgentId, AssistantAction, AuthScope, CircleName, MAX_BULK_ARCHIVE_IDS, NewLimits,
-};
+use myctx_types::{AccountAccess, AgentId, AuthScope, CircleName, MAX_BULK_ARCHIVE_IDS};
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::assistants::ManageAssistantInput;
