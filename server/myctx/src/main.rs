@@ -232,8 +232,8 @@ fn init_command_tracing() {
 }
 
 fn init_tracing() {
-    let env_filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,myctx=info,myctx_mcp=info,sqlx=warn"));
+    let env_filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn"));
     let compact = std::env::var("MYCTX_LOG_FORMAT")
         .map(|v| v.eq_ignore_ascii_case("compact"))
         .unwrap_or(false);
@@ -338,10 +338,6 @@ async fn cmd_sync_connected_accounts(args: SyncConnectedAccountsArgs) -> Result<
 }
 
 async fn cmd_upsert_connected_account(args: UpsertConnectedAccountArgs) -> Result<()> {
-    if !args.password_stdin {
-        anyhow::bail!("--password-stdin is required");
-    }
-
     let UpsertedConnectedAccount {
         record,
         owner_role,

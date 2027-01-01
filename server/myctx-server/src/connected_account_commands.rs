@@ -2,8 +2,8 @@ use std::io::Read;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use myctx_config::Config;
 use myctx_config::stores;
-use myctx_config::{Config, DbRole};
 use myctx_connector_host::accounts::{
     ConnectedAccountChange, create_connected_account_with_limit, list_user_connected_accounts,
     update_connected_account_tx,
@@ -15,7 +15,7 @@ use myctx_connector_host::{
 use myctx_connector_imap::{
     ImapTransport as _, LiveImapTransport, check_login, settings_of, validate_and_normalize,
 };
-use myctx_database::auth::users::{find_enabled_user, find_enabled_user_by_name};
+use myctx_database::auth::users::{EnabledUser, find_enabled_user, find_enabled_user_by_name};
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
@@ -61,6 +61,16 @@ async fn start_engine() -> Result<(DbPools, ConnectedAccountSyncEngine)> {
     Ok((pools, engine))
 }
 
+/// `user` is an ID or a name.
+async fn enabled_user(pools: &DbPools, user: &str) -> Result<EnabledUser> {
+    let user = user.trim();
+    let found = match UserId::parse(user) {
+        Ok(id) => find_enabled_user(pools, id).await?,
+        Err(_) => find_enabled_user_by_name(pools, &Username::parse(user)?).await?,
+    };
+    found.with_context(|| format!("there is no enabled user {user:?}"))
+}
+
 /// Run `sync` until `stop`, then let others sync these connected accounts.
 async fn sync_until<T>(
     stop: impl Future<Output = ()>,
@@ -93,18 +103,7 @@ pub async fn sync_connected_accounts(
 ) -> Result<(Vec<(ConnectedAccountRecord, Result<SyncOutcome>)>, usize)> {
     let (pools, engine) = start_engine().await?;
     let user_filter = match user {
-        Some(raw) => {
-            let db_user = if let Ok(uid) = UserId::parse(raw) {
-                find_enabled_user(&pools, uid).await?
-            } else {
-                find_enabled_user_by_name(&pools, &DbRole::parse(raw)?).await?
-            };
-            let Some(u) = db_user else {
-                pools.close().await;
-                anyhow::bail!("user {:?} not found in mcp.users_ro", raw.trim());
-            };
-            Some(u.user_id)
-        }
+        Some(raw) => Some(enabled_user(&pools, raw).await?.user_id),
         None => None,
     };
     let sync = Box::pin(engine.sync_all_enabled(user_filter));
@@ -139,13 +138,6 @@ pub async fn upsert_connected_account(
     args: ImapConnectedAccount,
     password: impl Read,
 ) -> Result<UpsertedConnectedAccount> {
-    let raw_user = args.user.trim().to_string();
-    let parsed_uid = UserId::parse(&raw_user).ok();
-    let parsed_role = if parsed_uid.is_none() {
-        Some(DbRole::parse(&raw_user)?)
-    } else {
-        None
-    };
     let name = ConnectedAccountName::try_new(&args.name)?;
     let mut raw_password = Zeroizing::new(String::new());
     password
@@ -164,29 +156,17 @@ pub async fn upsert_connected_account(
     check_login(&creds)?;
 
     let mut config = load_config()?;
-    let ConnectedDatabase {
-        pools,
-        keys,
-        enabled_users,
-    } = connect_database(&pool_options(&config)?, config.secrets.main_key.as_ref()).await?;
+    let ConnectedDatabase { pools, keys, .. } =
+        connect_database(&pool_options(&config)?, config.secrets.main_key.as_ref()).await?;
     config.secrets.drop_private_keys();
     // Before the login goes to the other server.
     keys.require_for_logins().map_err(key_error)?;
 
-    let Some(owner_user) = enabled_users.iter().find(|u| {
-        if let Some(uid) = parsed_uid {
-            u.user_id == uid
-        } else {
-            parsed_role
-                .as_ref()
-                .is_some_and(|r| u.username.as_str() == r.as_str())
-        }
-    }) else {
-        pools.close().await;
-        anyhow::bail!("user {raw_user:?} is not an enabled user in mcp.users_ro");
-    };
-    let owner_user_id = owner_user.user_id;
-    let owner_role = owner_user.username.clone();
+    let EnabledUser {
+        user_id: owner_user_id,
+        username: owner_role,
+        ..
+    } = enabled_user(&pools, &args.user).await?;
 
     let folders = if args.folders.is_empty() {
         vec![myctx_types::ImapFolder::try_new("INBOX")?]
