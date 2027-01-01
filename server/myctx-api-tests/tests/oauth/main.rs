@@ -1257,6 +1257,11 @@ async fn a_broken_lookup_ends_no_session() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_broken_lookup_disconnects_no_assistant() -> Result<()> {
+    myctx_api_tests::with_server(access_tokens::a_broken_lookup_disconnects_no_assistant).await
+}
+
+#[tokio::test]
 async fn console_multi_provider_login_and_logout() -> Result<()> {
     myctx_api_tests::with_server(console_providers).await
 }

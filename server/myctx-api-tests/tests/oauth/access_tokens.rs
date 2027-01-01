@@ -25,9 +25,31 @@ use myctx_test_server::mocks::{TEST_E2E_ES256_PEM, ed25519_test_key, mock_connec
 use myctx_types::{AuthScope, EffectiveScopes, OidcIssuer, ProviderRegistrationMode, UserId};
 use myctx_web_server::{Readiness, WebServer, router};
 use serde_json::{Value, json};
+use sqlx::Executor as _;
 use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 use uuid::Uuid;
+
+/// With a 401, the app would ask the person to connect it again.
+pub async fn a_broken_lookup_disconnects_no_assistant(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let list = async || env.mcp_raw(&jwt, "tools/list", json!({})).await;
+    for (schema, table) in [("mcp", "user_identities"), ("context", "agents")] {
+        let rename = async |from: &str, to: &str| {
+            let sql = format!("ALTER TABLE {schema}.{from} RENAME TO {to}");
+            env.ephemeral_admin_pool
+                .execute(sqlx::AssertSqlSafe(sql))
+                .await
+        };
+        rename(table, "away").await?;
+        let answer = list().await?;
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE, "{table}");
+        assert!(!answer.headers().contains_key(header::WWW_AUTHENTICATE));
+        rename("away", table).await?;
+        assert_eq!(list().await?.status(), StatusCode::OK, "{table}");
+    }
+    Ok(())
+}
 
 use crate::{patched, sign_jwt, with_database};
 

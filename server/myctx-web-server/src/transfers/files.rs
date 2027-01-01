@@ -176,6 +176,13 @@ pub(super) async fn open_file(
     };
     let session = match session {
         Ok(session) => session,
+        Err(ConsoleSessionError::Unavailable) => {
+            return html_error_page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Try again",
+                SESSION_UNAVAILABLE,
+            );
+        }
         // Sign-in just failed and came back here. Show why instead of starting it again.
         Err(_)
             if let Some(code) = query
@@ -189,13 +196,6 @@ pub(super) async fn open_file(
         }
         Err(ConsoleSessionError::EligibilityRecheckRequired { reauth_url, .. }) => {
             return redirect_found(&format!("{reauth_url}&return_to={page}"));
-        }
-        Err(ConsoleSessionError::Unavailable) => {
-            return html_error_page(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Try again",
-                SESSION_UNAVAILABLE,
-            );
         }
     };
     let found = load_file(&state.database, &session.caller(), file_id, version).await;

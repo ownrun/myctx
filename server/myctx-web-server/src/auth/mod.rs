@@ -456,7 +456,7 @@ async fn post_api_logout(State(state): State<Arc<ConsoleState>>, headers: Header
     let session = match read_session_token(&state.options, &headers) {
         Some(token) => match state.oauth.verify_web_session(&token).await {
             Ok(session) => Some(session),
-            // Nobody can use such a session without a new sign-in.
+            // If only the groups need a new check, the session itself goes on without its cookie.
             Err(
                 ConsoleSessionError::Unauthorized
                 | ConsoleSessionError::EligibilityRecheckRequired { .. },
