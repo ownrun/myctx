@@ -455,24 +455,22 @@ async fn post_api_logout(State(state): State<Arc<ConsoleState>>, headers: Header
 
     let session = match read_session_token(&state.options, &headers) {
         Some(token) => match state.oauth.verify_web_session(&token).await {
+            Ok(session) if !verify_csrf(&session, &headers) => {
+                return api_error(
+                    StatusCode::FORBIDDEN,
+                    "Session security token expired or invalid. Please reload and retry.",
+                );
+            }
             Ok(session) => Some(session),
-            // If only the groups need a new check, the session itself goes on without its cookie.
-            Err(
-                ConsoleSessionError::Unauthorized
-                | ConsoleSessionError::EligibilityRecheckRequired { .. },
-            ) => None,
+            // The browser gets no CSRF token before the new check, so here the origin has to be enough.
+            Err(ConsoleSessionError::EligibilityRecheckRequired { session, .. }) => Some(*session),
+            Err(ConsoleSessionError::Unauthorized) => None,
             Err(ConsoleSessionError::Unavailable) => return session_unavailable(),
         },
         None => None,
     };
     let mut logout_url: Option<String> = None;
     if let Some(session) = session {
-        if !verify_csrf(&session, &headers) {
-            return api_error(
-                StatusCode::FORBIDDEN,
-                "Session security token expired or invalid. Please reload and retry.",
-            );
-        }
         let ended = state.oauth.logout_web_session(&session).await;
         invalidate_feed_cache(&state, session.user_id);
         match ended {
