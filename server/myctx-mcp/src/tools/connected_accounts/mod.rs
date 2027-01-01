@@ -26,7 +26,6 @@ use myctx_types::{
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
-use super::{ToolDeps, json_success, reject_if, require_field, require_scopes};
 use crate::schema::connected_accounts::{
     ConnectedAccountSearchHit, GetConnectedItemInput, GetConnectedItemOutput, HitDetails,
     ImportConnectedItemsInput, ImportConnectedItemsOutput, ItemDetails,
@@ -43,6 +42,7 @@ use crate::schema::search::{
 use crate::schema::{parse_opt_uuid, parse_uuid};
 use crate::text_for_assistant;
 use crate::tools::transfers::of_store;
+use crate::tools::{ToolDeps, json_success, reject_if, require_field, require_scopes};
 
 const WRITE: [AuthScope; 2] = [AuthScope::ContextRead, AuthScope::ContextWrite];
 
@@ -168,6 +168,24 @@ pub(super) fn service_error(err: ConnectedAccountError) -> ServiceError {
     }
 }
 
+fn audit_meta(auth: &AuthUser) -> ConnectedAccountAuditMeta<'_> {
+    ConnectedAccountAuditMeta {
+        actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),
+        auth_key_id: auth.caller.credential_id(),
+        session_jti: None,
+        enc_key_id: None,
+    }
+}
+
+/// The same assistant, with why it does this.
+fn for_reason(auth: &AuthUser, reason: String) -> Result<AuthUser, ServiceError> {
+    let reason = AuditReason::try_new(reason)?;
+    Ok(AuthUser {
+        caller: auth.caller.with_reason(reason.into_inner()),
+        ..auth.clone()
+    })
+}
+
 /// What an assistant hears of one mail in an answer that is no error itself. So nobody else logs its cause.
 fn text_of_one(err: ConnectedAccountError) -> String {
     let err = service_error(err);
@@ -229,6 +247,16 @@ pub(super) fn account_request(
     })
 }
 
+impl From<MyAccount> for SearchedAccount {
+    fn from(account: MyAccount) -> Self {
+        Self {
+            account_id: account.id,
+            account_name: account.name,
+            folder: None,
+        }
+    }
+}
+
 /// Where `search` looks for an account. A password manager has a tool of its own.
 pub(super) fn place_of(kind: ConnectorKind) -> Option<SearchPlace> {
     match kind {
@@ -245,11 +273,7 @@ pub(super) fn account_group(
     found: Result<EmailFeedOutcome, NoPage>,
     waited: bool,
 ) -> SearchGroup {
-    let searched = SearchedAccount {
-        account_id: account.id,
-        account_name: account.name,
-        folder: None,
-    };
+    let searched = SearchedAccount::from(account);
     let found = match found {
         Ok(found) => found,
         Err(why) => {
@@ -288,12 +312,7 @@ pub(super) fn account_group(
 
 pub(super) fn closed_group(account: MyAccount, place: SearchPlace) -> SearchGroup {
     let why = why_not(account.access).to_owned();
-    let account = SearchedAccount {
-        account_id: account.id,
-        account_name: account.name,
-        folder: None,
-    };
-    SearchGroup::without_hits(place, account, SearchState::NotAllowed, why)
+    SearchGroup::without_hits(place, account.into(), SearchState::NotAllowed, why)
 }
 
 pub async fn get_connected_item(
@@ -443,11 +462,7 @@ pub async fn manage_mail(
     let (enabled, closed) = may_use(deps, auth, &WRITE).await?;
     let items = parse_items(input.items)?;
     closed.check_items(&items)?;
-    let reason = AuditReason::try_new(input.reason)?;
-    let auth = AuthUser {
-        caller: auth.caller.with_reason(reason.into_inner()),
-        ..auth.clone()
-    };
+    let auth = for_reason(auth, input.reason)?;
     let changed = enabled
         .sync
         .change_mails(&auth, input.action, &items, deps.options.slow_search_time)
@@ -502,11 +517,7 @@ pub async fn save_mail_draft(
         subject: input.subject.map(MailSubject::try_new).transpose()?,
         text: RecordText::try_entered(input.text)?,
     };
-    let reason = AuditReason::try_new(input.reason)?;
-    let auth = AuthUser {
-        caller: auth.caller.with_reason(reason.into_inner()),
-        ..auth.clone()
-    };
+    let auth = for_reason(auth, input.reason)?;
     let saved = enabled
         .sync
         .save_draft(&auth, draft, deps.options.slow_search_time)
@@ -541,7 +552,7 @@ pub async fn manage_connected_account(
 
     match input.action {
         ManageConnectedAccountAction::SetupLink => {
-            manage_connected_account_setup_link(deps, enabled, auth, input).await
+            manage_connected_account_setup_link(deps, auth, input).await
         }
         ManageConnectedAccountAction::Sync => {
             manage_connected_account_sync(deps, enabled, auth, input).await
@@ -571,7 +582,6 @@ struct CheckedAddress {
 
 async fn manage_connected_account_setup_link(
     deps: &ToolDeps,
-    _enabled: &ConnectedAccountsHandle,
     auth: &AuthUser,
     input: ManageConnectedAccountInput,
 ) -> Result<CallToolResult, ServiceError> {
@@ -601,13 +611,7 @@ async fn manage_connected_account_setup_link(
     // Guard against indirect prompt injection phishing: edit setup links must NEVER
     // swap an existing connected account's endpoint, and the person must see only their own settings.
     reject_if(
-        account_id.is_some()
-            && (explicit_kind.is_some()
-                || input.name.is_some()
-                || input.host_or_url.is_some()
-                || input.username.is_some()
-                || input.sync_mode.is_some()
-                || input.enabled.is_some()),
+        account_id.is_some() && input.has_settings(),
         "With `account_id`, `setup_link` takes nothing else. The person changes the settings on the page that it opens.",
     )?;
 
@@ -825,13 +829,7 @@ async fn manage_connected_account_test(
     input: ManageConnectedAccountInput,
 ) -> Result<CallToolResult, ServiceError> {
     reject_if(
-        input.kind.is_some()
-            || input.name.is_some()
-            || input.host_or_url.is_some()
-            || input.username.is_some()
-            || input.sync_mode.is_some()
-            || input.enabled.is_some()
-            || input.items.is_some(),
+        input.has_settings() || input.items.is_some(),
         "`action: \"test\"` only accepts `account_id`.",
     )?;
     let raw_id = require_field(
@@ -840,15 +838,9 @@ async fn manage_connected_account_test(
     )?;
     let account_id = parse_uuid(&raw_id, "account_id")?;
     with_items(deps, auth, account_id).await?;
-    let audit = ConnectedAccountAuditMeta {
-        actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),
-        auth_key_id: auth.caller.credential_id(),
-        session_jti: None,
-        enc_key_id: None,
-    };
     let tested = enabled
         .sync
-        .test_connected_account(auth, account_id, audit)
+        .test_connected_account(auth, account_id, audit_meta(auth))
         .await
         // The answer of the other server does not belong in a chat.
         .map_err(|TestFailure { error, short }| {
@@ -871,13 +863,7 @@ async fn manage_connected_account_triage(
 ) -> Result<CallToolResult, ServiceError> {
     let action = input.action.as_str();
     reject_if(
-        input.account_id.is_some()
-            || input.kind.is_some()
-            || input.name.is_some()
-            || input.host_or_url.is_some()
-            || input.username.is_some()
-            || input.sync_mode.is_some()
-            || input.enabled.is_some(),
+        input.has_settings() || input.account_id.is_some(),
         format!("`action: \"{action}\"` only accepts `items`."),
     )?;
     let items = require_field(
@@ -886,19 +872,13 @@ async fn manage_connected_account_triage(
     )?;
     let items = parse_items(items)?;
     closed.check_items(&items)?;
-    let audit_meta = ConnectedAccountAuditMeta {
-        actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),
-        auth_key_id: auth.caller.credential_id(),
-        session_jti: None,
-        enc_key_id: None,
-    };
     let import_statuses = enabled
         .sync
         .set_dismissed(
             auth,
             &items,
             input.action == ManageConnectedAccountAction::Dismiss,
-            audit_meta,
+            audit_meta(auth),
         )
         .await
         .map_err(service_error)?;

@@ -281,6 +281,18 @@ pub struct ManageConnectedAccountInput {
     pub items: Option<Vec<String>>,
 }
 
+impl ManageConnectedAccountInput {
+    /// Whether it has something that only a link for a new account takes.
+    pub fn has_settings(&self) -> bool {
+        self.kind.is_some()
+            || self.name.is_some()
+            || self.host_or_url.is_some()
+            || self.username.is_some()
+            || self.sync_mode.is_some()
+            || self.enabled.is_some()
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManageMailInput {

@@ -8,7 +8,7 @@ use crate::schema::access::approvals::{
     AskedRecordOutput, CreateApprovalLinkInput, CreateApprovalLinkOutput,
 };
 use crate::schema::parse_uuid;
-use crate::tools::{ToolDeps, json_success, reject_if, require_read};
+use crate::tools::{ToolDeps, approval_url, json_success, reject_if, require_read};
 
 pub async fn create_approval_link(
     deps: &ToolDeps,
@@ -36,12 +36,11 @@ pub async fn create_approval_link(
     let why = AuditReason::try_new(&input.reason)?;
     let caller = auth.caller.with_reason(why.as_str().to_string());
     let asked = ask_access(&deps.database, &caller, &read, &edit, Some(why)).await?;
-    let base = &deps.options.public_base_url;
     json_success(&CreateApprovalLinkOutput {
         approval_url: asked
             .iter()
             .find_map(|record| record.question)
-            .map(|question| format!("{base}/a/{question}")),
+            .map(|question| approval_url(deps, question)),
         records: asked
             .into_iter()
             .map(|record| AskedRecordOutput {

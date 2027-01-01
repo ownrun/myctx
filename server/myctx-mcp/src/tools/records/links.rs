@@ -1,5 +1,5 @@
 use myctx_database::records::documents::links::{delete_document_link, upsert_document_link};
-use myctx_database::{AuthUser, ErrorCode, ServiceError};
+use myctx_database::{AuthUser, ServiceError};
 use myctx_types::{AuditReason, AuthScope, LinkRelation, ShortDescription};
 use rmcp::model::CallToolResult;
 
@@ -8,7 +8,7 @@ use crate::schema::parse_uuid;
 use crate::schema::records::links::{
     ManageRecordLinksAction, ManageRecordLinksInput, ManageRecordLinksOutput,
 };
-use crate::tools::{ToolDeps, json_success, require_scopes};
+use crate::tools::{ToolDeps, json_success, reject_if, require_scopes};
 
 pub async fn manage_record_links(
     deps: &ToolDeps,
@@ -18,33 +18,15 @@ pub async fn manage_record_links(
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let from_id = parse_uuid(&input.from_id, "from_id")?;
     let to_id = parse_uuid(&input.to_id, "to_id")?;
-    if from_id == to_id {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "`from_id` and `to_id` must be different.",
-        ));
-    }
+    reject_if(from_id == to_id, "`from_id` and `to_id` must be different.")?;
     let relation = LinkRelation::try_new(&input.relation)?;
     let reason = AuditReason::try_new(&input.reason)?.into_inner();
     let action = input.action;
-
-    let note = match action {
-        ManageRecordLinksAction::Link => ShortDescription::try_new(input.note.unwrap_or_default())?,
-        ManageRecordLinksAction::Unlink => {
-            if input.note.is_some() {
-                return Err(ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "`note` is not valid for `action: \"unlink\"`.",
-                ));
-            }
-            ShortDescription::default()
-        }
-    };
-
     let caller = auth.caller.with_reason(reason);
 
     let output = match action {
         ManageRecordLinksAction::Link => {
+            let note = ShortDescription::try_new(input.note.unwrap_or_default())?;
             let saved =
                 upsert_document_link(&deps.database, &caller, from_id, to_id, relation, note)
                     .await?;
@@ -59,6 +41,10 @@ pub async fn manage_record_links(
             }
         }
         ManageRecordLinksAction::Unlink => {
+            reject_if(
+                input.note.is_some(),
+                "`note` is not valid for `action: \"unlink\"`.",
+            )?;
             delete_document_link(&deps.database, &caller, from_id, to_id, relation.clone()).await?;
             ManageRecordLinksOutput {
                 action: action.as_str(),

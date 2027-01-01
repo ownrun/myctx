@@ -98,10 +98,8 @@ pub struct CircleSummary {
 pub struct ManageCircleOutput {
     pub circle: String,
     pub action: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub joint_ownership: Option<bool>,
+    pub description: String,
+    pub joint_ownership: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]

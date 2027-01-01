@@ -27,8 +27,8 @@ fn circle_detail_to_output(c: CircleDetail, action: &'static str) -> ManageCircl
     ManageCircleOutput {
         circle: c.name.into_inner(),
         action,
-        description: Some(c.description),
-        joint_ownership: Some(c.auto_co_own),
+        description: c.description,
+        joint_ownership: c.auto_co_own,
         archived_at: c.archived_at,
         my_role: c.my_role,
         members: c
@@ -270,8 +270,8 @@ async fn change_circle(
             ManageCircleOutput {
                 circle: left.name.into_inner(),
                 action: act,
-                description: Some(left.description),
-                joint_ownership: Some(left.auto_co_own),
+                description: left.description,
+                joint_ownership: left.auto_co_own,
                 archived_at: left.archived_at,
                 my_role: None,
                 members: Vec::new(),

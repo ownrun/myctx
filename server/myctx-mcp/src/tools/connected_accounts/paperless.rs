@@ -4,8 +4,8 @@ use myctx_database::ServiceError;
 use myctx_types::{ConnectorKind, SyncMode};
 use serde_json::json;
 
-use super::{CheckedAddress, Entered, service_error};
 use crate::schema::connected_accounts::{ScanHit, ScanItem};
+use crate::tools::connected_accounts::{CheckedAddress, Entered, service_error};
 use crate::tools::reject_if;
 
 pub(super) const SECRET: &str = "API token";

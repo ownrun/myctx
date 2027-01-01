@@ -13,10 +13,6 @@ use jiff::tz::TimeZone;
 use myctx_database::{ErrorCode, ServiceError};
 use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
 
-// ============================================================================
-// Shared Validation & Normalization Helpers
-// ============================================================================
-
 /// Parse ISO-8601 date (`YYYY-MM-DD` -> UTC midnight `00:00:00Z`) or RFC 3339 timestamp.
 pub fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<Timestamp, ServiceError> {
     let trimmed = raw.trim();
@@ -40,10 +36,8 @@ pub fn parse_opt_timestamp(
     raw: Option<&str>,
     field_name: &str,
 ) -> Result<Option<Timestamp>, ServiceError> {
-    match raw {
-        None => Ok(None),
-        Some(s) => Ok(Some(parse_iso_timestamp(s, field_name)?)),
-    }
+    raw.map(|raw| parse_iso_timestamp(raw, field_name))
+        .transpose()
 }
 
 pub fn parse_uuid<T: std::str::FromStr>(raw: &str, field_name: &str) -> Result<T, ServiceError> {
@@ -79,10 +73,7 @@ pub fn parse_opt_uuid<T: std::str::FromStr>(
     raw: Option<&str>,
     field_name: &str,
 ) -> Result<Option<T>, ServiceError> {
-    match raw {
-        None => Ok(None),
-        Some(s) => Ok(Some(parse_uuid(s, field_name)?)),
-    }
+    raw.map(|raw| parse_uuid(raw, field_name)).transpose()
 }
 
 /// Normalize a target member role name (reuses `Username` rules: lowercase identifier, never system or `space_*` role).
