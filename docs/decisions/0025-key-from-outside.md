@@ -24,7 +24,11 @@ A person keeps a copy of the main key offline.
 | 2. Encrypted, and the key is on the server | An encrypted part. `--main-key-file` names the key, for example from systemd | Runs again by itself | A copy of the config. With a TPM also a stolen disk, but not a stolen server |
 | 3. Encrypted, and the key comes from outside | An encrypted part and `unlock_listen` | Waits until somebody sends the key again | A stolen disk and a stolen server |
 
-- **From 1 to 2 or 3:** move the secrets into the encrypted part, also the database key and the store keys from their files or variables. Delete those files and restart. The data does not change. Old backups and an old Git history still have the plain secrets, so change the passwords if somebody else can read those.
+- **From 1 to 2 or 3,** in this order. The data does not change:
+  1. Put the secrets into the encrypted part, also the database key and the store keys. Remove the variables that name their files, but **keep the files.** A key in both places is an error.
+  2. Restart. myctx compares the ID of the database key, and `myctx doctor` checks the store keys.
+  3. Prove your copy of the main key [with the command](#proof) for sensitive records.
+  4. Only now delete the files. Old backups and an old Git history still have the plain secrets, so change the passwords if somebody else can read those.
 - **Between 2 and 3:** only the way of the key changes.
 - **Back to 1:** put the secrets back as plain text, and the database key and the store keys into files or variables.
 
@@ -410,6 +414,8 @@ With a plain config, the disk also opens everything that is on it.
 | A plain config | Your copies of the database key and the store keys |
 
 A new main key does not open older backups. So keep the old one as long as you keep them.
+
+<a name="proof"></a>
 
 - **Sensitive records are off until a person proves that they can recover them.** They run one command with their copy of the main key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
 - **If the main key leaks together with a copy of the config,** all in the list has to change, and each encrypted store needs a new files key.
