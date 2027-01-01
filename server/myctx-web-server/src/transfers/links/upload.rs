@@ -19,7 +19,6 @@ use myctx_types::{MimeType, RecordText, UploadFilename, format_bytes};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
-use super::{LinksState, apply_interstitial_headers, html_error_page, upload_error_response};
 use crate::error::HttpError;
 use crate::headers::{decode_header_filename, verify_same_origin};
 use crate::http_util::apply_json_security_headers;
@@ -27,6 +26,9 @@ use crate::http_util::escape_html;
 use crate::transfers::form::{
     MAX_DESCRIPTION_BYTES, MultipartUploadOpts, ParsedUpload, UploadMimePolicy,
     parse_and_stage_multipart_upload,
+};
+use crate::transfers::links::{
+    LinksState, apply_interstitial_headers, html_error_page, upload_error_response,
 };
 use crate::transfers::views::uploaded_file_view;
 

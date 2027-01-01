@@ -9,12 +9,12 @@ use myctx_database::access::readers::who_reads_versions;
 use myctx_database::records::documents::history;
 use myctx_database::records::files::own_attached;
 
-use super::views::history_view;
 use crate::ConsoleState;
 use crate::access::views::record_ref;
 use crate::error::hide_reason;
 use crate::http::{ApiResult, api_json, no_cache_json, parse_document_id};
 use crate::http::{ConsoleRouter, EndpointRouter as _};
+use crate::records::views::history_view;
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {

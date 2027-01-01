@@ -164,8 +164,8 @@ pub async fn request_answer(
     Ok(Some(match row.validated("status")? {
         RequestStatus::Denied => RequestAnswer::Denied(ends_at),
         RequestStatus::Done => {
-            let Json(records) = row.get("records");
-            let Json(files_left_out) = row.get("files_left_out");
+            let Json(records) = row.try_get("records").map_err(from_sqlx)?;
+            let Json(files_left_out) = row.try_get("files_left_out").map_err(from_sqlx)?;
             RequestAnswer::Done {
                 records,
                 kept: collect_entity_uuids(row.get("kept"))?,

@@ -11,8 +11,8 @@ use myctx_database::access::agents;
 use myctx_database::access::agents::{AgentLimits, AgentRecordsFilter};
 use myctx_types::AgentId;
 
-use super::views::{agent_records_view, agent_view, inactive_agent_view};
 use crate::ConsoleState;
+use crate::access::views::{agent_records_view, agent_view, inactive_agent_view};
 use crate::http::EndpointRouter as _;
 use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, bad_request, no_cache_json, parse_json, parse_query,

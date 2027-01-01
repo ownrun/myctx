@@ -17,11 +17,11 @@ use myctx_database::changes;
 use myctx_identity::WebSessionUser;
 use myctx_types::{AskedSecret, AssistantAction, QuestionUuid, RecordUuid};
 
-use super::agents::parse_agent_id;
-use super::views::{
+use crate::ConsoleState;
+use crate::access::agents::parse_agent_id;
+use crate::access::views::{
     approvals_view, open_question_view, question_view, read_view, record_agent_view, request_view,
 };
-use crate::ConsoleState;
 use crate::connected_accounts::web_session_auth_user;
 use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, no_cache_json, parse_document_id,

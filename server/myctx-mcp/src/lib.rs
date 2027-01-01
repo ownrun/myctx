@@ -20,6 +20,8 @@
 //! - No input takes the login of a connected account. The person enters it in the console, through a setup link that works once.
 //! - A sensitive record opens only with an approval of the person, and each read is logged. For what only the person can
 //!   do, PostgreSQL refuses with `PERSON_REQUIRED`, and the tool passes it on with a link (decision 0020).
+//!
+//! It logs the cause of an internal error, because the assistant hears only that something failed.
 
 mod old_names;
 pub mod options;
@@ -681,15 +683,17 @@ impl ServerHandler for MyctxMcpServer {
             && (auth.caller.secret_client().is_some() || auth.caller.scopes().agent_id().is_some())
         {
             let caller = auth.caller.with_reason("MCP client display name");
-            if myctx_database::access::agents::remember_client_name(
+            if let Err(err) = myctx_database::access::agents::remember_client_name(
                 &self.deps.database,
                 &caller,
                 &request.client_info.name,
             )
             .await
-            .is_err()
             {
-                tracing::warn!("unable to remember MCP client display name");
+                tracing::warn!(
+                    error = %format!("{:#}", anyhow::Error::from(err)),
+                    "unable to remember MCP client display name"
+                );
             }
         }
         context.peer.set_peer_info(request);

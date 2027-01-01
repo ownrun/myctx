@@ -11,7 +11,7 @@ use rmcp::model::CallToolResult;
 use crate::schema::access::assistants::ManageAssistantInput;
 use crate::schema::{parse_ids, parse_uuid};
 use crate::tools::connected_accounts::{account_refused, visible_accounts};
-use crate::tools::{ToolDeps, ask_person, reject_if, request_result, require_scopes};
+use crate::tools::{ToolDeps, ask_person, reject_if, request_result, require_read};
 
 pub async fn manage_assistant(
     deps: &ToolDeps,
@@ -21,9 +21,7 @@ pub async fn manage_assistant(
     if let Some(id) = &input.request_id {
         return request_result(deps, auth, id).await;
     }
-    if !auth.caller.scopes().has(AuthScope::VaultRead) {
-        require_scopes(auth, &[AuthScope::ContextRead])?;
-    }
+    require_read(auth)?;
     let own = auth
         .caller
         .scopes()

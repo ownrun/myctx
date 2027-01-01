@@ -103,7 +103,8 @@ pub(crate) async fn readers(
     .map_err(from_sqlx)?
     .into_iter()
     .map(|row| {
-        let Json(people): Json<BTreeMap<String, (i16, Timestamp)>> = row.get("people");
+        let Json(people): Json<BTreeMap<String, (i16, Timestamp)>> =
+            row.try_get("people").map_err(from_sqlx)?;
         let title: String = row.get("title");
         let before: Option<String> = row.get("title_before");
         Ok(Readers {

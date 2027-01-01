@@ -152,7 +152,7 @@ impl Runtime {
     }
 
     /// Start all work that no request waits for.
-    fn spawn_jobs(&self, shutdown: &watch::Receiver<bool>) -> Result<JoinSet<()>> {
+    fn spawn_jobs(&self, shutdown: &watch::Receiver<bool>) -> JoinSet<()> {
         let Self { config, pools, .. } = self;
         let search = search_options(config);
         let embeddings_on = search.mode != EmbeddingMode::Off;
@@ -193,7 +193,7 @@ impl Runtime {
                     .run_background_loop(poll_interval, shutdown.clone()),
             );
         }
-        Ok(jobs)
+        jobs
     }
 }
 
@@ -222,7 +222,7 @@ async fn finish_jobs(mut jobs: JoinSet<()>) {
 pub async fn worker(wait_for_db: Duration, stop: impl Future<Output = ()>) -> Result<()> {
     let runtime = Runtime::start(wait_for_db).await?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let mut jobs = runtime.spawn_jobs(&shutdown_rx)?;
+    let mut jobs = runtime.spawn_jobs(&shutdown_rx);
     tracing::info!(jobs = jobs.len(), "myctx worker started");
     let outcome = until_stopped(stop, &mut jobs).await;
     shutdown_tx.send_replace(true);
@@ -256,7 +256,7 @@ pub async fn serve(
         });
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut jobs = if with_worker {
-        runtime.spawn_jobs(&shutdown_rx)?
+        runtime.spawn_jobs(&shutdown_rx)
     } else {
         tracing::info!(
             "background jobs do not run in this process. Run `myctx worker` as well, or start with --with-worker"
@@ -361,7 +361,7 @@ async fn run_prune_loop(
                     Ok(_) => {}
                     Err(err) => {
                         tracing::warn!(
-                            error = %err,
+                            error = %format!("{err:#}"),
                             "expired auth row prune completed with errors"
                         );
                     }

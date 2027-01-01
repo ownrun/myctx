@@ -1,6 +1,8 @@
 //! Which command runs, and what does it print?
 //!
 //! Never knows: Requests and SQL.
+//!
+//! It logs the signal that stops the server.
 
 use std::io::Write as _;
 use std::net::SocketAddr;

@@ -8,9 +8,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
 
-use super::access::sharing::CircleSummary;
-use super::connected_accounts::ConnectedAccountSearchHit;
-use super::records::files::AttachedDocument;
+use crate::schema::access::sharing::CircleSummary;
+use crate::schema::connected_accounts::ConnectedAccountSearchHit;
+use crate::schema::records::files::AttachedDocument;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

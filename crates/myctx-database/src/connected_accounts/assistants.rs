@@ -95,7 +95,7 @@ pub async fn assistant_settings(
     .map_err(from_sqlx)?
     .iter()
     .map(|row| {
-        let Json(own) = row.get("own");
+        let Json(own) = row.try_get("own").map_err(from_sqlx)?;
         Ok(AssistantSettings {
             id: row.validated("agent_id")?,
             name: row.get("name"),

@@ -13,7 +13,7 @@ use myctx_types::mime::sniff_mime;
 use myctx_types::{AuditReason, RecordText, UploadFilename, format_bytes};
 use tokio_util::io::StreamReader;
 
-use super::upload::file_details;
+use crate::transfers::upload::file_details;
 use crate::transfers::upload_stream_error;
 
 /// Byte cap of each text field of an upload form and of the `X-Description` header.

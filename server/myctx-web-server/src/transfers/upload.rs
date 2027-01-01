@@ -25,18 +25,18 @@ use myctx_transfers::{
 use myctx_types::{RecordPrefix, RecordText, RecordUuid, SpaceName, UploadUuid};
 use serde::Deserialize;
 
-use super::form::{
-    MAX_DESCRIPTION_BYTES, MultipartUploadOpts, UploadMimePolicy, map_multipart_rejection,
-    parse_and_stage_multipart_upload,
-};
-use super::parts::{completion_status, multipart_error_response, upload_part};
-use super::views::{init_view, part_view, status_view, uploaded_file_view};
 use crate::ConsoleState;
 use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, api_json, parse_json, parse_query};
 use crate::http::{ConsoleRouter, api_error_with_code};
 use crate::http_util::apply_json_security_headers;
 use crate::session::Session;
+use crate::transfers::form::{
+    MAX_DESCRIPTION_BYTES, MultipartUploadOpts, UploadMimePolicy, map_multipart_rejection,
+    parse_and_stage_multipart_upload,
+};
+use crate::transfers::parts::{completion_status, multipart_error_response, upload_part};
+use crate::transfers::views::{init_view, part_view, status_view, uploaded_file_view};
 
 pub fn router(state: &Arc<ConsoleState>, file_timeout: Duration) -> ConsoleRouter {
     use axum::middleware;

@@ -4,6 +4,9 @@
 //!
 //! A program reads the settings and the secrets when it starts. A wrong value is an error. The program then gives every
 //! other crate only its own options, so that no crate sees the secrets of another one.
+//!
+//! It reads `config.toml` and the files with keys, because that is its task, but never uses the network. It logs only a
+//! setting that is ignored now, because the program starts all the same and has no error to return.
 
 mod auth;
 mod cli_loaders;

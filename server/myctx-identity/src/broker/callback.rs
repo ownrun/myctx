@@ -162,7 +162,7 @@ async fn consume_and_validate_callback_tx<'a>(
             ));
         }
         Err(err) => {
-            tracing::error!(error = %err, "failed consuming auth transaction");
+            tracing::error!(error = %format!("{err:#}"), "failed consuming auth transaction");
             return Err(CallbackError::Failed(
                 "Sign-in error",
                 "Failed to verify browser sign-in transaction.",
@@ -206,7 +206,7 @@ async fn consume_and_validate_callback_tx<'a>(
     let discovery = match provider.client.discover().await {
         Ok(doc) => doc,
         Err(err) => {
-            tracing::error!(provider_id = %provider.id(), error = %err, "OIDC discovery failed");
+            tracing::error!(provider_id = %provider.id(), error = %format!("{err:#}"), "OIDC discovery failed");
             return Err(retry(
                 &tx.return_to,
                 CallbackRedirectError::ProviderUnreachable,
@@ -482,7 +482,7 @@ async fn resolve_callback_user(
             }
         }
         Err(err) => {
-            tracing::error!(error = %err, "failed querying mcp.user_identities");
+            tracing::error!(error = %format!("{err:#}"), "failed querying mcp.user_identities");
             Err(retry(
                 &tx.return_to,
                 CallbackRedirectError::UserLookupFailed,
@@ -553,7 +553,7 @@ async fn mint_callback_web_session(
         .await
         .context("failed creating mcp.web_sessions row")
     {
-        tracing::error!(error = %err, "failed persisting mcp.web_sessions row");
+        tracing::error!(error = %format!("{err:#}"), "failed persisting mcp.web_sessions row");
         return Err(retry(
             &ctx.tx.return_to,
             CallbackRedirectError::SessionCreateFailed,

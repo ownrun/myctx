@@ -4,6 +4,9 @@
 //!
 //! Only this crate answers over HTTP: handlers, browser pages, headers and status codes. It turns the rows of the services
 //! into the types of `myctx-console-api`, which the console reads.
+//!
+//! It logs the cause of an internal error, because the browser or app hears only that something failed. It also logs a
+//! file that broke off while it was sent, because then no error can be sent any more.
 
 mod access;
 mod app;

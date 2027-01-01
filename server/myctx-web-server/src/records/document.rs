@@ -23,8 +23,6 @@ use myctx_types::{
 };
 use serde::{Deserialize, Deserializer};
 
-use super::parsing::text_page;
-use super::views::{attached_to_view, file_view};
 use crate::ConsoleState;
 use crate::access::views::{document_circle_view, document_member_view};
 use crate::http::ConsoleRouter;
@@ -33,6 +31,8 @@ use crate::http::{
     ApiErr, ApiResult, api_error, api_error_with_code, api_json, parse_document_id, parse_json_or,
     parse_query,
 };
+use crate::records::parsing::text_page;
+use crate::records::views::{attached_to_view, file_view};
 use crate::session::Session;
 use crate::transfers::text_of_contents;
 

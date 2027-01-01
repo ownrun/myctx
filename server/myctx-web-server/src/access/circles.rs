@@ -22,11 +22,12 @@ use myctx_types::{
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::sharing::change;
 use crate::ConsoleState;
+use crate::access::sharing::change;
 use crate::http::EndpointRouter as _;
 use crate::http::api_json;
 use crate::http::{ApiResult, ConsoleRouter, parse_json, parse_query};
+use crate::records::mutations::reason_or_default;
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -74,10 +75,6 @@ fn circle_view(c: CircleDetail) -> CircleView {
         created_at: c.created_at,
         archived_at: c.archived_at,
     }
-}
-
-fn reason_or_default(reason: Option<AuditReason>, default: &'static str) -> String {
-    reason.map_or_else(|| default.to_string(), AuditReason::into_inner)
 }
 
 // Raw HTTP input DTOs keep JSON syntax/unknown-field rejections distinct from semantic
@@ -211,7 +208,7 @@ fn parse_optional_body<T: Default + DeserializeOwned>(body: &Bytes) -> Result<T,
 
 fn parse_optional_reason_body(body: &Bytes, default: &'static str) -> Result<String, ServiceError> {
     let parsed: OptionalReasonRequest = parse_optional_body(body)?;
-    Ok(reason_or_default(parsed.reason, default))
+    Ok(reason_or_default(parsed.reason.as_ref(), default))
 }
 
 // ============================================================================
@@ -259,7 +256,7 @@ async fn post_api_create_circle(
         .description
         .map(ShortDescription::into_inner)
         .unwrap_or_default();
-    let reason = reason_or_default(req.reason, "Created circle from web console");
+    let reason = reason_or_default(req.reason.as_ref(), "Created circle from web console");
     let caller = session.caller().with_reason(reason);
     let circle = circles_domain::create_circle(
         &state.database,
@@ -294,7 +291,7 @@ async fn put_api_update_circle(
         )
         .into());
     }
-    let reason = reason_or_default(req.reason, "Updated circle from web console");
+    let reason = reason_or_default(req.reason.as_ref(), "Updated circle from web console");
     let caller = session.caller().with_reason(reason);
     if req.joint_ownership == Some(true) {
         let action = AssistantAction::JoinOwnership {
@@ -353,7 +350,7 @@ async fn post_api_restore_circle(
 ) -> ApiResult {
     let req: ConfirmCircleRequest = parse_optional_body(&body)?;
     let circle = normalize_circle_name(&raw_name)?;
-    let reason = reason_or_default(req.reason, "Restored circle from web console");
+    let reason = reason_or_default(req.reason.as_ref(), "Restored circle from web console");
     let caller = session.caller().with_reason(reason);
     let action = AssistantAction::RestoreCircle {
         circle: circle.clone(),
@@ -389,7 +386,10 @@ async fn post_api_invite_circle_member(
     let raw = parse_json(payload)?;
     let name = normalize_circle_name(&raw_name)?;
     let req = InviteCircleMemberRequest::try_from(raw)?;
-    let reason = reason_or_default(req.reason, "Invited circle member from web console");
+    let reason = reason_or_default(
+        req.reason.as_ref(),
+        "Invited circle member from web console",
+    );
     let caller = session.caller().with_reason(reason);
     let action = AssistantAction::AddCircleMember {
         circle: name.clone(),
@@ -410,7 +410,10 @@ async fn put_api_set_circle_member_role(
     let name = normalize_circle_name(&raw_name)?;
     let member = normalize_member_role(&raw_member)?;
     let req = SetRoleRequest::try_from(raw)?;
-    let reason = reason_or_default(req.reason, "Updated circle member role from web console");
+    let reason = reason_or_default(
+        req.reason.as_ref(),
+        "Updated circle member role from web console",
+    );
     let caller = session.caller().with_reason(reason);
     let action = AssistantAction::SetCircleMemberRole {
         circle: name.clone(),
@@ -435,7 +438,7 @@ async fn delete_api_remove_circle_member(
         "Removed circle member from web console"
     };
     let req: ConfirmCircleRequest = parse_optional_body(&body)?;
-    let reason = reason_or_default(req.reason, default_reason);
+    let reason = reason_or_default(req.reason.as_ref(), default_reason);
     let caller = session.caller().with_reason(reason);
     let circle = name.clone();
     let action = if is_self_leave {
