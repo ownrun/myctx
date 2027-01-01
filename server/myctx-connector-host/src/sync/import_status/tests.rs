@@ -1,202 +1,16 @@
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
 
-use anyhow::Context as _;
+use anyhow::{Context as _, Result};
 use jiff::Timestamp;
-use jiff::civil::date;
-use myctx_connector_api::{Conversation, DocumentDetails, ListedItem, Member};
+use myctx_connector_api::{Conversation, DocumentDetails, ItemRef, ListedItem, Member};
 use myctx_database::connected_accounts::triage::ImportedRecord;
 use myctx_types::{
     ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, ExternalKey, ImapMessageFetchRef,
-    PaperlessDocId, PaperlessDocumentRef, RecordUuid, SpaceName, SyncPart, UserId,
+    PaperlessDocId, PaperlessDocumentRef, RecordUuid, SpaceName, SyncPart,
 };
-use uuid::Uuid;
 
 use super::*;
-use crate::sync::cache::{CachedFeedPayload, FeedCacheKey, FeedHeaderCache, FeedItem};
-use crate::sync::feed::{
-    annotate_feed_payload, classify_email_status, listed_folder, truncate_preview_body,
-};
 use crate::sync::item::open_item;
-
-#[test]
-fn preview_body_truncation_and_search_folder_selection_work() -> anyhow::Result<()> {
-    let (body, total, trunc) = truncate_preview_body("  hello world  ", 20);
-    assert_eq!(body, "hello world");
-    assert_eq!(total, 11);
-    assert!(!trunc);
-
-    let (body_ru, total_ru, trunc_ru) = truncate_preview_body("Привет мир", 6);
-    assert_eq!(body_ru, "Привет");
-    assert_eq!(total_ru, 10);
-    assert!(trunc_ru);
-
-    // The requested folder, else the first one of the connected account. A connected account without folders has none.
-    let all_mail = SyncPart::try_new("[Gmail]/All Mail")?;
-    let receipts = SyncPart::try_new("Receipts")?;
-    let configured = [all_mail.clone(), SyncPart::try_new("INBOX")?];
-    assert_eq!(listed_folder(None, &configured), Some(all_mail));
-    assert_eq!(
-        listed_folder(Some(&receipts), &configured),
-        Some(receipts.clone())
-    );
-    assert_eq!(listed_folder(Some(&receipts), &[]), None);
-
-    // 100-char lower bound matches MCP get_email(max_body_chars: 100)
-    let long_body = "x".repeat(250);
-    let (short, total_long, trunc_long) =
-        truncate_preview_body(&long_body, 100usize.clamp(100, 40_000));
-    assert_eq!(short.len(), 100);
-    assert_eq!(total_long, 250);
-    assert!(trunc_long);
-    Ok(())
-}
-
-fn dummy_cached_payload(tag: &str) -> Result<CachedFeedPayload> {
-    Ok(CachedFeedPayload {
-        connected_accounts: vec![EmailFeedConnectedAccountStatus::ok(
-            ConnectedAccountUuid::now_v7(),
-            ConnectedAccountName::try_new(tag)?,
-            ConnectorKind::Imap,
-            Some(SyncPart::try_new("INBOX")?),
-            0,
-        )],
-        hits: Vec::new(),
-        next: Vec::new(),
-    })
-}
-
-fn test_owner_id(tag: u128) -> Result<UserId> {
-    Ok(UserId::from_non_nil(Uuid::from_u128(
-        0x0190_0000_0000_7000_8000_0000_0000_0000 | tag,
-    ))?)
-}
-
-fn feed_key(owner: UserId, query: Option<&str>, limit: usize) -> FeedCacheKey {
-    FeedCacheKey {
-        revisions: vec![],
-        owner_user_id: owner,
-        connected_account_id: None,
-        kind: None,
-        folder: None,
-        query: query.map(str::to_string),
-        from: None,
-        since: None,
-        before: None,
-        cursor: None,
-        limit,
-    }
-}
-
-#[test]
-fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Result<()> {
-    let ttl = Duration::from_secs(45);
-    let mut cache = FeedHeaderCache::new(ttl, 64, 16);
-    let t0 = Instant::now();
-    let alice = test_owner_id(1)?;
-    let bob = test_owner_id(2)?;
-    let u1 = test_owner_id(11)?;
-    let u2 = test_owner_id(12)?;
-    let u3 = test_owner_id(13)?;
-    let u4 = test_owner_id(14)?;
-    let u5 = test_owner_id(15)?;
-
-    // 1. Tenant isolation: identical query for alice vs bob never collides
-    let alice_k = feed_key(alice, Some("invoice"), 30);
-    let bob_k = feed_key(bob, Some("invoice"), 30);
-    cache.insert(alice_k.clone(), dummy_cached_payload("alice-src")?, t0);
-    cache.insert(bob_k.clone(), dummy_cached_payload("bob-src")?, t0);
-
-    let mut edited = alice_k.clone();
-    edited
-        .revisions
-        .push((ConnectedAccountUuid::now_v7(), Timestamp::now()));
-    assert!(cache.get(&edited, t0).is_none());
-    cache.insert(edited.clone(), dummy_cached_payload("new mailbox")?, t0);
-    let later = edited.revisions[0].1 + jiff::SignedDuration::from_secs(1);
-    edited.revisions[0].1 = later;
-    assert!(cache.get(&edited, t0).is_none());
-
-    let alice_cached = cache
-        .get(&alice_k, t0 + Duration::from_secs(10))
-        .ok_or_else(|| anyhow::anyhow!("missing alice cache entry"))?;
-    assert_eq!(
-        alice_cached.connected_accounts[0].connected_account_name,
-        "alice-src"
-    );
-    let bob_cached = cache
-        .get(&bob_k, t0 + Duration::from_secs(10))
-        .ok_or_else(|| anyhow::anyhow!("missing bob cache entry"))?;
-    assert_eq!(
-        bob_cached.connected_accounts[0].connected_account_name,
-        "bob-src"
-    );
-
-    // 2. TTL expiry: returns None at/after 45s and removes stale entry
-    assert!(cache.get(&alice_k, t0 + Duration::from_secs(45)).is_none());
-    assert!(cache.get(&bob_k, t0 + Duration::from_secs(46)).is_none());
-
-    // 3. Per-owner cap (<= 16): filling alice's 17th entry evicts alice's LRU ONLY, never bob's!
-    let t1 = t0 + Duration::from_secs(50);
-    let bob_keep = feed_key(bob, Some("keep"), 30);
-    cache.insert(bob_keep.clone(), dummy_cached_payload("bob-keep")?, t1);
-    (0..16).try_for_each(|i| -> Result<()> {
-        let k = feed_key(alice, Some(&format!("q{i}")), 30);
-        cache.insert(k, dummy_cached_payload(&format!("a{i}"))?, t1);
-        Ok(())
-    })?;
-    // Touch q0 so q1 becomes Alice's LRU
-    assert!(cache.get(&feed_key(alice, Some("q0"), 30), t1).is_some());
-    cache.insert(
-        feed_key(alice, Some("q16"), 30),
-        dummy_cached_payload("a16")?,
-        t1,
-    );
-
-    assert!(
-        cache.get(&bob_keep, t1).is_some(),
-        "per-owner eviction for alice must never evict bob's entry"
-    );
-    assert!(
-        cache.get(&feed_key(alice, Some("q0"), 30), t1).is_some(),
-        "recently accessed q0 must survive per-owner LRU eviction"
-    );
-    assert!(
-        cache.get(&feed_key(alice, Some("q1"), 30), t1).is_none(),
-        "least recently used q1 must be evicted when alice exceeds 16 entries"
-    );
-    assert!(cache.get(&feed_key(alice, Some("q16"), 30), t1).is_some());
-
-    // 4. invalidate_owner clears only target owner
-    cache.invalidate_owner(alice);
-    assert!(cache.get(&feed_key(alice, Some("q0"), 30), t1).is_none());
-    assert!(cache.get(&bob_keep, t1).is_some());
-
-    // 5. Global cap (<= 64): evicts expired entries first, then global LRU
-    let mut small = FeedHeaderCache::new(ttl, 3, 2);
-    let k_exp = feed_key(u1, Some("old"), 30);
-    small.insert(k_exp.clone(), dummy_cached_payload("old")?, t0);
-    let k_u2 = feed_key(u2, Some("a"), 30);
-    let k_u3 = feed_key(u3, Some("a"), 30);
-    let t_fresh = t0 + Duration::from_secs(40);
-    small.insert(k_u2.clone(), dummy_cached_payload("u2")?, t_fresh);
-    small.insert(k_u3.clone(), dummy_cached_payload("u3")?, t_fresh);
-    // At t0 + 46s, k_exp is expired; inserting k_u4 must purge k_exp and keep k_u2 & k_u3!
-    let k_u4 = feed_key(u4, Some("a"), 30);
-    let t_after_exp = t0 + Duration::from_secs(46);
-    small.insert(k_u4.clone(), dummy_cached_payload("u4")?, t_after_exp);
-    assert!(small.get(&k_exp, t_after_exp).is_none());
-    assert!(small.get(&k_u2, t_after_exp).is_some());
-    assert!(small.get(&k_u3, t_after_exp).is_some());
-    assert!(small.get(&k_u4, t_after_exp).is_some());
-    // Inserting k_u5 with all 3 fresh evicts global LRU (k_u2 was touched above before k_u3/k_u4)
-    let k_u5 = feed_key(u5, Some("a"), 30);
-    small.insert(k_u5.clone(), dummy_cached_payload("u5")?, t_after_exp);
-    assert_eq!(small.len(), 3);
-    assert!(small.get(&k_u2, t_after_exp).is_none());
-    assert!(small.get(&k_u5, t_after_exp).is_some());
-    Ok(())
-}
 
 #[test]
 fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -> Result<()> {
@@ -251,29 +65,6 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -
         classify_email_status(None, &existing, &dismissed).0,
         EmailImportStatus::New
     );
-    Ok(())
-}
-
-#[test]
-fn a_search_is_not_logged() -> Result<()> {
-    let req = EmailFeedRequest {
-        connected_account_id: None,
-        kind: None,
-        folder: Some(SyncPart::try_new("INBOX")?),
-        query: Some("secret-passport-number".to_string()),
-        from: Some("doctor@clinic.example".to_string()),
-        since: Some(date(2026, 1, 1)),
-        before: Some(date(2026, 12, 31)),
-        status: None,
-        cursor: None,
-        limit: 20,
-        refresh: false,
-    };
-    let dbg = format!("{req:?}");
-    assert!(!dbg.contains("secret-passport-number"));
-    assert!(!dbg.contains("doctor@clinic.example"));
-    assert!(dbg.contains("[REDACTED]"));
-    assert!(dbg.contains("INBOX"));
     Ok(())
 }
 

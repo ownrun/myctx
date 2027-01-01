@@ -12,7 +12,7 @@ use myctx_types::{ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, Ext
 
 use crate::accounts::{self, ConnectedAccountChange, ConnectedAccountRecord, open_login};
 use crate::error::ConnectedAccountError;
-use crate::sync::feed::{classify_email_status, resolve_email_statuses};
+use crate::sync::import_status::{classify_email_status, resolve_email_statuses};
 use crate::sync::item::open_items_of_one_account;
 use crate::sync::{ConnectedAccountSyncEngine, EmailImportStatus, items_of};
 
