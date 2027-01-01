@@ -11,7 +11,9 @@ use crate::blobs::gc::{GcBlobsOptions, GcBlobsReport, OpenedGc};
 use crate::database::{
     DatabaseUrl, DatabaseUrlArg, connect_same_version, resolve_owner_database_url,
 };
-use crate::trash::{empty_trash, overdue};
+use crate::gc::trash::{empty_trash, overdue};
+
+mod trash;
 
 #[derive(Args)]
 pub struct GcArgs {

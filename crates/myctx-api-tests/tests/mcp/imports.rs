@@ -325,7 +325,7 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
     );
     for (version, old_name) in [(20270114000001, "plugin"), (20270107000001, "source")] {
         let to_old_name = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(version),
             dry_run: false,

@@ -166,7 +166,7 @@ async fn set_up(
     Ok(())
 }
 
-pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
+pub(super) async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
     anyhow::ensure!(
         !args.host.is_empty()
             && !args.host.contains(['/', '@', ',', '?'])

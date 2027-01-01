@@ -568,24 +568,24 @@ pub async fn run_users_cmd(args: UsersArgs, systems: &Connectors) -> Result<()> 
             Ok(())
         }
         UsersCommand::Identities(id_args) => {
-            let (uid, username, documents) = list_user_identities(&pool, &id_args.user).await?;
+            let (uid, username, identities) = list_user_identities(&pool, &id_args.user).await?;
             if id_args.json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "user_id": uid,
                         "username": username,
-                        "identities": documents,
+                        "identities": identities,
                     }))?
                 );
-            } else if documents.is_empty() {
+            } else if identities.is_empty() {
                 println!("No OIDC identities linked to {username} ({uid}).");
             } else {
                 println!(
                     "{:<44} {:<28} {:<26} {:<8}",
                     "ISSUER", "SUBJECT", "EMAIL", "VERIFIED"
                 );
-                documents.into_iter().for_each(|it| {
+                identities.into_iter().for_each(|it| {
                     println!(
                         "{:<44} {:<28} {:<26} {:<8}",
                         it.issuer, it.subject, it.email, it.email_verified

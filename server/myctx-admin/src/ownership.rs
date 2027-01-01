@@ -4,7 +4,7 @@ use anyhow::Result;
 use clap::{Args, Subcommand};
 use myctx_database::{RowValidated, ServiceError};
 use myctx_secret::SecretText;
-use myctx_types::{CircleName, RecordKind, UserId};
+use myctx_types::{AclRole, CircleName, RecordKind, UserId};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -76,12 +76,31 @@ pub struct OwnershipTransferDocumentArgs {
     pub dry_run: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, strum::Display)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum OrphanReason {
+    NoOwners,
+    OwnersDisabledOrUnlinked,
+}
+
+impl OrphanReason {
+    /// For something without an owner who can sign in.
+    fn of(total_owners: i64) -> Self {
+        if total_owners == 0 {
+            Self::NoOwners
+        } else {
+            Self::OwnersDisabledOrUnlinked
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct OrphanCircleEntry {
     pub circle: String,
     pub total_owners: i64,
     pub reachable_owners: i64,
-    pub reason: String,
+    pub reason: OrphanReason,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,7 +111,7 @@ pub struct OrphanDocumentEntry {
     pub title: String,
     pub total_owners: i64,
     pub reachable_owners: i64,
-    pub reason: String,
+    pub reason: OrphanReason,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -129,15 +148,15 @@ pub struct TransferOutcome {
     pub resource_id: String,
     pub target_user_id: UserId,
     pub target_username: String,
-    pub previous_role: Option<String>,
-    pub new_role: &'static str,
+    pub previous_role: Option<AclRole>,
+    pub new_role: AclRole,
 }
 
 pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
     assert_owner(pool).await?;
 
     let circle_rows = sqlx::query(
-        "SELECT
+        "SELECT * FROM (SELECT
            c.name AS circle,
            COUNT(cm.user_id) FILTER (WHERE cm.role = 'owner')::bigint AS total_owners,
            COUNT(cm.user_id) FILTER (
@@ -149,13 +168,9 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
          LEFT JOIN context.circle_members cm ON cm.circle = c.name
          LEFT JOIN context.users u ON u.id = cm.user_id
          WHERE c.archived_at IS NULL
-         GROUP BY c.name
-         HAVING COUNT(cm.user_id) FILTER (
-           WHERE cm.role = 'owner'
-             AND u.enabled = TRUE
-             AND EXISTS (SELECT 1 FROM mcp.user_identities ui WHERE ui.user_id = u.id)
-         ) = 0
-         ORDER BY c.name ASC",
+         GROUP BY c.name) counted
+         WHERE reachable_owners = 0
+         ORDER BY circle ASC",
     )
     .fetch_all(pool)
     .await?;
@@ -165,22 +180,17 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
         .map(|r| {
             let total_owners: i64 = r.get("total_owners");
             let reachable_owners: i64 = r.get("reachable_owners");
-            let reason = if total_owners == 0 {
-                "no_owners".to_string()
-            } else {
-                "owners_disabled_or_unlinked".to_string()
-            };
             OrphanCircleEntry {
                 circle: r.get("circle"),
                 total_owners,
                 reachable_owners,
-                reason,
+                reason: OrphanReason::of(total_owners),
             }
         })
         .collect();
 
     let document_rows = sqlx::query(
-        "SELECT
+        "SELECT * FROM (SELECT
            i.id AS document_id,
            i.kind,
            i.space,
@@ -195,13 +205,9 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
          LEFT JOIN context.record_members im ON im.record_id = i.id
          LEFT JOIN context.users u ON u.id = im.user_id
          WHERE i.archived_at IS NULL AND i.deleted_at IS NULL
-         GROUP BY i.id
-         HAVING COUNT(im.user_id) FILTER (
-           WHERE im.role = 'owner'
-             AND u.enabled = TRUE
-             AND EXISTS (SELECT 1 FROM mcp.user_identities ui WHERE ui.user_id = u.id)
-         ) = 0
-         ORDER BY i.space ASC, i.id ASC",
+         GROUP BY i.id) counted
+         WHERE reachable_owners = 0
+         ORDER BY space ASC, document_id ASC",
     )
     .fetch_all(pool)
     .await?;
@@ -211,11 +217,6 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
         .map(|r| {
             let total_owners: i64 = r.get("total_owners");
             let reachable_owners: i64 = r.get("reachable_owners");
-            let reason = if total_owners == 0 {
-                "no_owners".to_string()
-            } else {
-                "owners_disabled_or_unlinked".to_string()
-            };
             Ok(OrphanDocumentEntry {
                 document_id: r.get("document_id"),
                 kind: r.validated("kind")?,
@@ -223,7 +224,7 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
                 title: r.get("title"),
                 total_owners,
                 reachable_owners,
-                reason,
+                reason: OrphanReason::of(total_owners),
             })
         })
         .collect::<Result<_, ServiceError>>()?;
@@ -322,18 +323,19 @@ pub async fn ownership_transfer_circle(
         Some(true) => {}
     }
 
-    let previous_role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM context.circle_members WHERE circle = $1 AND user_id = $2",
-    )
-    .bind(&circle)
-    .bind(target.id.as_uuid())
-    .fetch_optional(&mut *tx)
-    .await?;
+    let previous_role =
+        sqlx::query("SELECT role FROM context.circle_members WHERE circle = $1 AND user_id = $2")
+            .bind(&circle)
+            .bind(target.id.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?
+            .map(|row| row.validated("role"))
+            .transpose()?;
 
     if args.dry_run {
         tx.rollback().await?;
     } else {
-        if previous_role.as_deref() != Some("owner") {
+        if previous_role != Some(AclRole::Owner) {
             // `trg_audit_acl()` automatically records the exact INSERT or UPDATE in `context.audit_log`.
             sqlx::query(
                 "INSERT INTO context.circle_members (circle, user_id, role)
@@ -354,7 +356,7 @@ pub async fn ownership_transfer_circle(
         target_user_id: target.id,
         target_username: target.username,
         previous_role,
-        new_role: "owner",
+        new_role: AclRole::Owner,
     })
 }
 
@@ -386,18 +388,20 @@ pub async fn ownership_transfer_document(
         anyhow::bail!("{kind} {} is archived or in the trash", args.document_id);
     }
 
-    let previous_role: Option<String> = sqlx::query_scalar(
+    let previous_role = sqlx::query(
         "SELECT role FROM context.record_members WHERE record_id = $1 AND user_id = $2",
     )
     .bind(args.document_id)
     .bind(target.id.as_uuid())
     .fetch_optional(&mut *tx)
-    .await?;
+    .await?
+    .map(|row| row.validated("role"))
+    .transpose()?;
 
     if args.dry_run {
         tx.rollback().await?;
     } else {
-        if previous_role.as_deref() != Some("owner") {
+        if previous_role != Some(AclRole::Owner) {
             // `trg_audit_acl()` automatically records the exact INSERT or UPDATE in `context.audit_log`.
             sqlx::query(
                 "INSERT INTO context.record_members
@@ -420,7 +424,7 @@ pub async fn ownership_transfer_document(
         target_user_id: target.id,
         target_username: target.username,
         previous_role,
-        new_role: "owner",
+        new_role: AclRole::Owner,
     })
 }
 
@@ -532,6 +536,18 @@ mod tests {
         }
         tx.execute(then).await?;
         Ok(tx.commit().await?)
+    }
+
+    #[test]
+    fn a_reason_is_the_same_text_in_json_and_on_the_screen() -> Result<()> {
+        [(0, "no_owners"), (1, "owners_disabled_or_unlinked")]
+            .into_iter()
+            .try_for_each(|(total_owners, text)| {
+                let reason = OrphanReason::of(total_owners);
+                assert_eq!(serde_json::to_value(reason)?, text);
+                assert_eq!(reason.to_string(), text);
+                Ok(())
+            })
     }
 
     #[tokio::test]
