@@ -232,8 +232,10 @@ max_proxied_chunks_per_part = 16
         rauthy = env.rauthy.addr,
     );
 
-    let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone().into());
-    secrets.store_identities = store_identities;
+    let secrets = RuntimeSecrets {
+        store_identities,
+        ..Default::default()
+    };
 
     Config::from_toml_and_secrets(&toml, secrets)
 }
@@ -1642,7 +1644,6 @@ default_store = "my_gc"
         );
         let gc_missing_store_cfg = Config::from_toml_for_blobs_cli_with_env(
             &gc_only_toml,
-            env.context_url.as_ref().clone(),
             false,
             Some(&gc_name),
             |_| None,
@@ -1698,7 +1699,6 @@ default_store = "my_gc"
         );
         let gc_identity_free_cfg = Config::from_toml_for_blobs_cli_with_env(
             &gc_full_cli_toml,
-            env.context_url.as_ref().clone(),
             false,
             Some(&gc_name),
             |v| match v {

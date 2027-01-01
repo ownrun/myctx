@@ -124,7 +124,10 @@ struct RawConfig {
 
 impl RawConfig {
     fn has_secret(&self) -> bool {
-        self.auth.has_secret() || self.files.has_secret() || self.embeddings.has_token()
+        self.server.has_secret()
+            || self.auth.has_secret()
+            || self.files.has_secret()
+            || self.embeddings.has_token()
     }
 }
 

@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -9,7 +8,7 @@ use myctx_types::StoreName;
 use serde::{Deserialize, Deserializer};
 use zeroize::Zeroizing;
 
-use crate::secret_file::{SecretFileError, read_secret_file};
+use crate::secret_file::read_secret_file;
 
 /// A secret in config.toml. One such as `7341` without quotes is a number. The error of `serde` would repeat it, so this
 /// takes any value and refuses it later.
@@ -49,11 +48,9 @@ impl SecretSetting {
     }
 }
 
-/// The secrets that still come from variables or `*_FILE` paths. Decision 0024 moves them to config.toml.
-#[derive(Debug, Clone)]
+/// The private keys, which still come from variables or `*_FILE` paths. Decision 0024 says what happens to them.
+#[derive(Debug, Clone, Default)]
 pub struct RuntimeSecrets {
-    /// As the administrator entered it. `DatabaseUrl` of `myctx-database` makes it fit for `sqlx`.
-    pub db_url: SecretText,
     /// The private `age` key that opens the key for sensitive texts and logins in the database.
     pub main_key: Option<AgeIdentities>,
     /// The private `age` keys of each encrypted store.
@@ -61,16 +58,6 @@ pub struct RuntimeSecrets {
 }
 
 impl RuntimeSecrets {
-    /// Construct minimal empty `RuntimeSecrets` carrying only the `db_url`.
-    pub fn empty_for_db_url(db_url: SecretText) -> Self {
-        Self {
-            db_url,
-            main_key: None,
-            store_identities: HashMap::new(),
-        }
-    }
-
-    /// Load secrets from environment variables / `*_FILE` paths and the private keys of the encrypted stores.
     pub fn load_from_env_for_stores(
         encrypted_stores: &BTreeMap<StoreName, ClassicalKeys>,
     ) -> Result<Self> {
@@ -166,18 +153,11 @@ pub fn load_runtime_secrets_with(
     encrypted_stores: &BTreeMap<StoreName, ClassicalKeys>,
     lookup_var: impl Fn(&str) -> Option<String>,
 ) -> Result<RuntimeSecrets> {
-    // Others may read this file: `prepare.py` makes it so, because the user in the container is not its owner.
-    let db_url = load_var_or_file("MYCTX_DB_URL", &lookup_var, |path| {
-        Ok(fs::read_to_string(path)?.into())
-    })?;
-    let db_url = db_url.context("missing MYCTX_DB_URL or MYCTX_DB_URL_FILE")?;
-
     let main_key = find_main_key(&lookup_var)?;
 
     let store_identities = find_all_store_identities(encrypted_stores, &lookup_var)?;
 
     Ok(RuntimeSecrets {
-        db_url,
         main_key,
         store_identities,
     })
@@ -188,21 +168,13 @@ fn load_secret(
     var_name: &str,
     lookup_var: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<SecretText>> {
-    load_var_or_file(var_name, lookup_var, read_secret_file)
-}
-
-fn load_var_or_file(
-    var_name: &str,
-    lookup_var: &impl Fn(&str) -> Option<String>,
-    read_file: impl Fn(&Path) -> Result<SecretText, SecretFileError>,
-) -> Result<Option<SecretText>> {
     let file_var_name = format!("{var_name}_FILE");
     if let Some(path) = lookup_var(&file_var_name)
         && !path.trim().is_empty()
     {
         let path = path.trim();
         // Without the value, because somebody may have put the secret itself here.
-        let contents = read_file(Path::new(path))
+        let contents = read_secret_file(Path::new(path))
             .with_context(|| format!("failed to read the file that {file_var_name} names"))?;
         let trimmed = contents.expose().trim();
         if trimmed.is_empty() {
