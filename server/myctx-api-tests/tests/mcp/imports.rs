@@ -772,7 +772,7 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     [
         "read everything in this mailbox",
         "login codes",
-        "move mails to the archive and back, only as far as",
+        "move mails to the archive and back, and save drafts, only as far as",
         "until you change it",
     ]
     .into_iter()

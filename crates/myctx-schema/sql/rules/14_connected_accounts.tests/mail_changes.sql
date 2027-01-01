@@ -138,11 +138,10 @@ BEGIN
 
   -- After 90 days the details go, and the entry stays.
   RESET ROLE;
-  DELETE FROM ingest.mail_changes WHERE id = draft;
-  UPDATE ingest.mail_changes SET changed_at = now() - CASE id WHEN first THEN interval '91 days' ELSE interval '89 days' END;
+  UPDATE ingest.mail_changes SET changed_at = now() - CASE WHEN id IN (first, draft) THEN interval '91 days' ELSE interval '89 days' END;
   PERFORM context.purge_trash();
-  PERFORM pg_temp.same('after 90 days', pg_temp.changes(), 'archive done empty, archive unknown, unarchive unknown by the person');
-  PERFORM pg_temp.same('and the keys', (SELECT string_agg((external_key IS NULL)::text, ', ' ORDER BY id) FROM ingest.mail_changes), 'true, false, false');
+  PERFORM pg_temp.same('after 90 days', pg_temp.changes(), 'archive done empty, archive unknown, unarchive unknown by the person, draft done empty');
+  PERFORM pg_temp.same('and the keys', (SELECT string_agg((external_key IS NULL)::text, ', ' ORDER BY id) FROM ingest.mail_changes), 'true, false, false, true');
 END;
 $$;
 ROLLBACK;
