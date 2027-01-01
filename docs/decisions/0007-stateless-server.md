@@ -182,7 +182,7 @@ sequenceDiagram
     C->>DB: Finish with current claim
 ```
 
-The [indexer](../../server/myctx-search/src/embeddings/index.rs) holds no
+The [indexer](../../crates/myctx-search/src/embeddings/index.rs) holds no
 database locks while the encoder runs. It encodes a long text in
 [steps that end well within a lease](0006-search-execution.md#25-when-changes-become-searchable)
 and saves each one, so the next claim goes on from there. Before saving
@@ -197,7 +197,7 @@ job, the next worker can reuse any committed vectors after the lease
 expires. During a rolling upgrade, this guarantee applies to all writes
 once every indexer runs the new claim check.
 
-[Text extraction](../../server/myctx-search/src/text.rs) protects two things:
+[Text extraction](../../crates/myctx-search/src/text.rs) protects two things:
 
 - **The pages.** It checks the version of the file and the access again when it saves them.
 - **The job.** Each claim has a ticket, and only with it can a worker finish the job or try again later. A new version or a

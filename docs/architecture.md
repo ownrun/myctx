@@ -183,7 +183,7 @@ The [MCP handler](../server/myctx-mcp/src/tools/search.rs) applies
 
 ### 5.3 Semantic search
 
-The [coordinator](../server/myctx-search/src/documents.rs) uses keyword search
+The [coordinator](../crates/myctx-search/src/documents.rs) uses keyword search
 alone when semantic search is off or the [query and filters](decisions/0006-search-execution.md#211-query-syntax-and-filters)
 are ineligible. Both semantic modes require a plain query sorted by relevance.
 
@@ -210,7 +210,7 @@ explains why a title can match before its vectors are ready.
 
 In hybrid mode both clients use the same [candidate limit](../crates/myctx-database/src/search/documents.rs).
 The application combines the two rankings by
-[reciprocal rank fusion](../server/myctx-search/src/embeddings/mod.rs).
+[reciprocal rank fusion](../crates/myctx-search/src/embeddings/mod.rs).
 An exact normalized title gets an extra first-place contribution so it
 can lead even while indexing is pending. For the same file, a numbered
 keyword page takes precedence. A semantic hit can supply a missing page.
