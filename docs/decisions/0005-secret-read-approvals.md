@@ -31,7 +31,7 @@ retires outstanding requests and grants. Sharing the same record again requires 
 
 ## 3. Connection identity
 
-A stateless MCP server cannot observe a client closing a tab. The [verified access token](../../server/myctx-identity/src/broker/oidc.rs)
+A stateless MCP server cannot observe a client closing a tab. The [verified access token](../../server/myctx-identity/src/broker/access_token.rs)
 identifies the current authorization. A MAC keyed by the deployment binds the request to that exact token,
 user, issuer, subject and client. A [client ID alone](https://www.rfc-editor.org/rfc/rfc6749.html#section-2.2)
 does not identify an installation. No operator-maintained list of clients is required.
