@@ -11,7 +11,7 @@ use strum::IntoStaticStr;
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 #[schemars(inline)]
-pub enum ManageCircleAction {
+pub(crate) enum ManageCircleAction {
     Create,
     Update,
     Archive,
@@ -30,7 +30,7 @@ impl ManageCircleAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManageCircleInput {
+pub(crate) struct ManageCircleInput {
     pub action: ManageCircleAction,
     pub circle: String,
     pub description: Option<String>,
@@ -48,7 +48,7 @@ pub struct ManageCircleInput {
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 #[schemars(inline)]
-pub enum ManageRecordAccessAction {
+pub(crate) enum ManageRecordAccessAction {
     Share,
     SetRole,
     Unshare,
@@ -58,7 +58,7 @@ pub enum ManageRecordAccessAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManageRecordAccessInput {
+pub(crate) struct ManageRecordAccessInput {
     /// `share` gives at least `role`, `set_role` exactly it. `leave` is for the person.
     pub action: ManageRecordAccessAction,
     /// All or none, 1..=100.
@@ -77,13 +77,13 @@ pub struct ManageRecordAccessInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct CircleMemberSummary {
+pub(crate) struct CircleMemberSummary {
     pub member: String,
     pub role: AclRole,
 }
 
 #[derive(Debug, Serialize)]
-pub struct CircleSummary {
+pub(crate) struct CircleSummary {
     pub name: String,
     pub description: String,
     pub my_role: AclRole,
@@ -95,13 +95,11 @@ pub struct CircleSummary {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ManageCircleOutput {
+pub(crate) struct ManageCircleOutput {
     pub circle: String,
     pub action: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub joint_ownership: Option<bool>,
+    pub description: String,
+    pub joint_ownership: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,7 +109,7 @@ pub struct ManageCircleOutput {
 
 /// What a change did.
 #[derive(Debug, Serialize)]
-pub struct ChangeOutput {
+pub(crate) struct ChangeOutput {
     pub records: Vec<RequestedRecord>,
     /// Sentences for the person: who can do more or less now, or what is gone. Only with a change at once, because the page for a click
     /// has shown them.
@@ -157,7 +155,7 @@ impl From<AccessChanged> for ChangeOutput {
 
 /// People and circles that can see the document but not the file on it.
 #[derive(Debug, Serialize)]
-pub struct CannotSeeOutput {
+pub(crate) struct CannotSeeOutput {
     pub members: Vec<Username>,
     pub circles: Vec<CircleName>,
 }

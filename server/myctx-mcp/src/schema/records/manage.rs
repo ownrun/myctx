@@ -4,7 +4,7 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
-pub enum ManageRecordAction {
+pub(crate) enum ManageRecordAction {
     Archive,
     Restore,
     RestoreVersion,
@@ -15,7 +15,7 @@ pub enum ManageRecordAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManageRecordInput {
+pub(crate) struct ManageRecordInput {
     pub action: ManageRecordAction,
     /// All or none, 1..=100. Not for `restore_version`.
     pub ids: Option<Vec<String>>,

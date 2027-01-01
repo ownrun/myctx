@@ -31,7 +31,7 @@ use crate::tools::connected_accounts::{
     account_group, account_request, closed_group, place_of, service_error, visible_accounts,
 };
 use crate::tools::{
-    ToolDeps, json_success, reject_if, require_field, require_read, require_scopes,
+    ToolDeps, assistants_url, json_success, reject_if, require_field, require_read, require_scopes,
 };
 
 /// Tags and prefixes in `orient`.
@@ -45,9 +45,8 @@ fn console_pages(deps: &ToolDeps) -> ConsolePages {
             .connected_accounts
             .is_some()
             .then(|| page("connected-accounts")),
-        // The open requests are above the list of assistants.
-        requests: page("agents"),
-        assistants: page("agents"),
+        requests: assistants_url(deps),
+        assistants: assistants_url(deps),
         actions: page("actions"),
         account: page("auth"),
     }
@@ -68,7 +67,7 @@ fn first_people(
     (people.collect(), truncated)
 }
 
-pub async fn orient(
+pub(crate) async fn orient(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: OrientInput,
@@ -378,7 +377,7 @@ fn hits_for_each(limit: usize, in_myctx: bool, accounts: usize) -> usize {
     limit.min((left / accounts.max(1)).max(1))
 }
 
-pub async fn search(
+pub(crate) async fn search(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: SearchInput,
@@ -418,10 +417,10 @@ pub async fn search(
     };
     let filters = used_filters(&input);
     filters.iter().try_for_each(|(name, of)| {
-        let of: Vec<_> = of.iter().map(|place| place.as_str()).collect();
+        let names: Vec<_> = of.iter().map(|place| place.as_str()).collect();
         reject_if(
-            !places.iter().any(|place| of.contains(&place.as_str())),
-            format!("`{name}` works only with `in`: {}.", of.join(" or ")),
+            !places.iter().any(|place| of.contains(place)),
+            format!("`{name}` works only with `in`: {}.", names.join(" or ")),
         )
     })?;
     // `myctx` refuses the filters that do not go with it, but the other places do not know it.

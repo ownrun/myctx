@@ -9,18 +9,20 @@ use myctx_types::{AuthScope, MAX_QUERY_CHARS, QuestionUuid};
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
-use super::connected_accounts::{may_use, service_error};
-use super::{ToolDeps, ask_person, denied, json_success, no_request, reject_if, waits};
 use crate::schema::parse_uuid;
 use crate::schema::passwords::{
     GetPasswordInput, GetPasswordOutput, PasswordHit, PasswordListStatus, SearchPasswordsInput,
     SearchPasswordsOutput, SecretHit,
 };
+use crate::tools::connected_accounts::{may_use, service_error};
+use crate::tools::{
+    ToolDeps, approval_url, ask_person, denied, json_success, no_request, reject_if, waits,
+};
 
 const MAX_HITS: usize = 30;
 const NEVER_SHOWN: &str = "Bitwarden asks for the master password again before it shows a secret of this item, so you never get one. The person opens it in Bitwarden.";
 
-pub async fn search_passwords(
+pub(crate) async fn search_passwords(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: SearchPasswordsInput,
@@ -77,7 +79,7 @@ pub async fn search_passwords(
     })
 }
 
-pub async fn get_password(
+pub(crate) async fn get_password(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: GetPasswordInput,
@@ -109,7 +111,7 @@ pub async fn get_password(
         key: input.key,
         revision: found.item.revision,
     });
-    Err(ask_person(deps, auth, &input.reason, &action).await?)
+    ask_person(deps, auth, &input.reason, &action).await
 }
 
 /// The secret of a request, once, if the person allowed it on the page and on their phone.
@@ -170,10 +172,9 @@ async fn allowed_password(
             "The person allowed it, but no request waits on their phone. Give them `approval_url`, where they ask the phone again. After they approved there, repeat this call with `request_id`."
         }
     };
-    let base = &deps.options.public_base_url;
     Err(ServiceError::tool_with_details(
         ErrorCode::PersonRequired,
         message,
-        json!({ "request_id": id, "approval_url": format!("{base}/a/{id}") }),
+        json!({ "request_id": id, "approval_url": approval_url(deps, id) }),
     ))
 }

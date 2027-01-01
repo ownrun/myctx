@@ -14,7 +14,7 @@ use crate::schema::access::sharing::CannotSeeOutput;
 /// Without `Debug`, because the description can be sensitive.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CreateUploadLinkInput {
+pub(crate) struct CreateUploadLinkInput {
     /// Attach to it. Sensitive if it is.
     pub document_id: Option<String>,
     /// New file only. Later reads need approval.
@@ -37,7 +37,7 @@ pub struct CreateUploadLinkInput {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct UploadFileInput {
+pub(crate) struct UploadFileInput {
     /// Attach to it. Sensitive if it is.
     pub document_id: Option<String>,
     /// New file only. Later reads need approval.
@@ -95,10 +95,10 @@ impl fmt::Debug for UploadFileInput {
 
 /// Whoever has it can upload.
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
-pub struct UploadUrl(SecretText);
+pub(crate) struct UploadUrl(SecretText);
 
 #[derive(Debug, Serialize)]
-pub struct CreateUploadLinkOutput {
+pub(crate) struct CreateUploadLinkOutput {
     #[serde(serialize_with = "myctx_secret::expose_in_json")]
     pub upload_url: UploadUrl,
     #[serde(serialize_with = "myctx_secret::expose_in_json")]
@@ -121,7 +121,7 @@ pub struct CreateUploadLinkOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct UploadFileOutput {
+pub(crate) struct UploadFileOutput {
     pub id: RecordUuid,
     pub version_id: VersionUuid,
     /// Missing if the person lets the assistant change the file, but not read it.
@@ -149,7 +149,7 @@ pub struct UploadFileOutput {
 
 /// Decode and bound mutually exclusive `content_text` / `content_base64` for direct MCP file uploads.
 /// Returns `(raw_bytes, is_text)` where `is_text` is `true` when `content_text` was supplied.
-pub fn decode_upload_content(
+pub(crate) fn decode_upload_content(
     content_text: Option<&str>,
     content_base64: Option<&str>,
     max_bytes: usize,

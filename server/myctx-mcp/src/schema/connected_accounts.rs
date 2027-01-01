@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
 
 #[derive(Debug, Serialize)]
-pub struct EmailSearchThreadMember {
+pub(crate) struct EmailSearchThreadMember {
     pub item: ConnectedAccountItem,
     pub from: String,
     pub subject: String,
@@ -29,7 +29,7 @@ pub struct EmailSearchThreadMember {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ConnectedAccountSearchHit {
+pub(crate) struct ConnectedAccountSearchHit {
     pub item: ConnectedAccountItem,
     pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,13 +45,13 @@ pub struct ConnectedAccountSearchHit {
 /// What only a mail or only a scan has.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
-pub enum HitDetails {
+pub(crate) enum HitDetails {
     Mail(MailHit),
     Scan(ScanHit),
 }
 
 #[derive(Debug, Serialize)]
-pub struct MailHit {
+pub(crate) struct MailHit {
     pub from: String,
     pub subject: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,7 +69,7 @@ pub struct MailHit {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ScanHit {
+pub(crate) struct ScanHit {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub correspondent: Option<String>,
@@ -85,7 +85,7 @@ pub struct ScanHit {
 
 /// An account of the person that `search_passwords` left out, because the assistant may not use it.
 #[derive(Debug, Serialize)]
-pub struct NotSearched {
+pub(crate) struct NotSearched {
     pub account_id: ConnectedAccountUuid,
     pub account_name: ConnectedAccountName,
     pub kind: ConnectorKind,
@@ -95,7 +95,7 @@ pub struct NotSearched {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetConnectedItemInput {
+pub(crate) struct GetConnectedItemInput {
     /// From a search.
     pub item: String,
     /// 100..=40000 in all (default 8000, for a thread 40000).
@@ -105,7 +105,7 @@ pub struct GetConnectedItemInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct EmailAttachmentSummary {
+pub(crate) struct EmailAttachmentSummary {
     /// For `attachment_indices`.
     pub index: usize,
     pub filename: String,
@@ -116,7 +116,7 @@ pub struct EmailAttachmentSummary {
 
 /// Without `Debug`, because it has the text of a mail or a scan.
 #[derive(Serialize)]
-pub struct GetConnectedItemOutput {
+pub(crate) struct GetConnectedItemOutput {
     pub account_id: ConnectedAccountUuid,
     pub account_name: ConnectedAccountName,
     pub kind: ConnectorKind,
@@ -134,7 +134,7 @@ pub struct GetConnectedItemOutput {
 
 /// Without `Debug`, because it has the texts of mails.
 #[derive(Serialize)]
-pub struct GetThreadOutput {
+pub(crate) struct GetThreadOutput {
     pub account_id: ConnectedAccountUuid,
     pub account_name: ConnectedAccountName,
     pub kind: ConnectorKind,
@@ -146,7 +146,7 @@ pub struct GetThreadOutput {
 }
 
 #[derive(Serialize)]
-pub struct ThreadMessage {
+pub(crate) struct ThreadMessage {
     pub item: ConnectedAccountItem,
     pub text: String,
     pub text_truncated: bool,
@@ -156,7 +156,7 @@ pub struct ThreadMessage {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ThreadMessageWithoutText {
+pub(crate) struct ThreadMessageWithoutText {
     pub item: ConnectedAccountItem,
     pub from: String,
     pub subject: String,
@@ -167,13 +167,13 @@ pub struct ThreadMessageWithoutText {
 /// What only a mail or only a scan has.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
-pub enum ItemDetails {
+pub(crate) enum ItemDetails {
     Mail(MailItem),
     Scan(ScanItem),
 }
 
 #[derive(Debug, Serialize)]
-pub struct MailItem {
+pub(crate) struct MailItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<SyncPart>,
     pub from: String,
@@ -188,7 +188,7 @@ pub struct MailItem {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ScanItem {
+pub(crate) struct ScanItem {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub correspondent: Option<String>,
@@ -207,7 +207,7 @@ pub struct ScanItem {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ImportConnectedItemsInput {
+pub(crate) struct ImportConnectedItemsInput {
     /// One, or the mails of one thread as one document (max 25).
     pub items: Vec<String>,
     pub space: Option<String>,
@@ -225,7 +225,7 @@ pub struct ImportConnectedItemsInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ImportConnectedItemsOutput {
+pub(crate) struct ImportConnectedItemsOutput {
     pub kind: ConnectorKind,
     pub outcome: ImportEmailStatus,
     pub id: RecordUuid,
@@ -248,7 +248,7 @@ pub struct ImportConnectedItemsOutput {
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 #[schemars(inline)]
-pub enum ManageConnectedAccountAction {
+pub(crate) enum ManageConnectedAccountAction {
     SetupLink,
     Sync,
     Test,
@@ -264,7 +264,7 @@ impl ManageConnectedAccountAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManageConnectedAccountInput {
+pub(crate) struct ManageConnectedAccountInput {
     pub action: ManageConnectedAccountAction,
     /// Not for `dismiss` and `undismiss`. `setup_link` takes nothing else with it.
     pub account_id: Option<String>,
@@ -281,9 +281,21 @@ pub struct ManageConnectedAccountInput {
     pub items: Option<Vec<String>>,
 }
 
+impl ManageConnectedAccountInput {
+    /// Whether it has something that only a link for a new account takes.
+    pub fn has_settings(&self) -> bool {
+        self.kind.is_some()
+            || self.name.is_some()
+            || self.host_or_url.is_some()
+            || self.username.is_some()
+            || self.sync_mode.is_some()
+            || self.enabled.is_some()
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManageMailInput {
+pub(crate) struct ManageMailInput {
     pub action: MoveAction,
     /// 1..=100, of one account.
     pub items: Vec<String>,
@@ -291,13 +303,13 @@ pub struct ManageMailInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ManageMailOutput {
+pub(crate) struct ManageMailOutput {
     /// In the order of `items`.
     pub results: Vec<ManageMailResult>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ManageMailResult {
+pub(crate) struct ManageMailResult {
     pub item: ConnectedAccountItem,
     pub result: MailChangeState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -309,7 +321,7 @@ pub struct ManageMailResult {
 /// Without `Debug`, because it has the text of a mail.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SaveMailDraftInput {
+pub(crate) struct SaveMailDraftInput {
     /// For a new mail, with `to`.
     pub account_id: Option<String>,
     /// Or the mail to answer.
@@ -324,7 +336,7 @@ pub struct SaveMailDraftInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SaveMailDraftOutput {
+pub(crate) struct SaveMailDraftOutput {
     pub account_name: ConnectedAccountName,
     pub folder: SyncPart,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -341,10 +353,10 @@ pub struct SaveMailDraftOutput {
 
 /// It has the token of a draft.
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
-pub struct SetupUrl(SecretText);
+pub(crate) struct SetupUrl(SecretText);
 
 #[derive(Debug, Serialize)]
-pub struct ManageConnectedAccountSetupLinkOutput {
+pub(crate) struct ManageConnectedAccountSetupLinkOutput {
     pub action: &'static str,
     #[serde(serialize_with = "myctx_secret::expose_in_json")]
     pub url: SetupUrl,
@@ -355,7 +367,7 @@ pub struct ManageConnectedAccountSetupLinkOutput {
 
 /// The connection works.
 #[derive(Debug, Serialize)]
-pub struct ManageConnectedAccountTestOutput {
+pub(crate) struct ManageConnectedAccountTestOutput {
     pub action: &'static str,
     pub account_id: ConnectedAccountUuid,
     /// All folders of the mailbox.
@@ -366,7 +378,7 @@ pub struct ManageConnectedAccountTestOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ManageConnectedAccountSyncOutput {
+pub(crate) struct ManageConnectedAccountSyncOutput {
     pub action: &'static str,
     pub account_id: ConnectedAccountUuid,
     pub account_name: ConnectedAccountName,
@@ -379,14 +391,14 @@ pub struct ManageConnectedAccountSyncOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ManageConnectedAccountTriageOutput {
+pub(crate) struct ManageConnectedAccountTriageOutput {
     pub action: &'static str,
     /// In the order of `items`.
     pub import_statuses: Vec<EmailImportStatus>,
 }
 
 /// Parse a strict `YYYY-MM-DD` date filter for IMAP `SINCE` / `BEFORE`.
-pub fn parse_imap_date_filter(raw: &str, field_name: &str) -> Result<Date, ServiceError> {
+pub(crate) fn parse_imap_date_filter(raw: &str, field_name: &str) -> Result<Date, ServiceError> {
     let trimmed = raw.trim();
     Date::strptime("%Y-%m-%d", trimmed).map_err(|_not_a_date| {
         ServiceError::tool(
@@ -396,7 +408,7 @@ pub fn parse_imap_date_filter(raw: &str, field_name: &str) -> Result<Date, Servi
     })
 }
 
-pub fn parse_opt_imap_date_filter(
+pub(crate) fn parse_opt_imap_date_filter(
     raw: Option<&str>,
     field_name: &str,
 ) -> Result<Option<Date>, ServiceError> {
@@ -408,7 +420,7 @@ pub fn parse_opt_imap_date_filter(
 }
 
 /// Validate an optional IMAP search filter term (rejects CRLF/NUL/control chars and overlong inputs).
-pub fn validate_imap_search_term(
+pub(crate) fn validate_imap_search_term(
     raw: Option<&str>,
     field_name: &str,
     max_chars: usize,

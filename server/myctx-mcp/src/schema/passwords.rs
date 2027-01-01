@@ -5,16 +5,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::connected_accounts::NotSearched;
+use crate::schema::connected_accounts::NotSearched;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SearchPasswordsInput {
+pub(crate) struct SearchPasswordsInput {
     pub query: String,
 }
 
 #[derive(Debug, Serialize)]
-pub struct SearchPasswordsOutput {
+pub(crate) struct SearchPasswordsOutput {
     pub items: Vec<PasswordHit>,
     /// How many items fit. `items` has only the first ones.
     pub found: usize,
@@ -27,7 +27,7 @@ pub struct SearchPasswordsOutput {
 
 /// It names the secrets, but has none of them.
 #[derive(Debug, Serialize)]
-pub struct PasswordHit {
+pub(crate) struct PasswordHit {
     pub account_id: ConnectedAccountUuid,
     pub item_id: Uuid,
     pub kind: PasswordItemKind,
@@ -47,7 +47,7 @@ pub struct PasswordHit {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SecretHit {
+pub(crate) struct SecretHit {
     pub key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -56,7 +56,7 @@ pub struct SecretHit {
 /// The first three as `search_passwords` returns them.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetPasswordInput {
+pub(crate) struct GetPasswordInput {
     pub account_id: String,
     pub item_id: String,
     /// Of one of its `secrets`.
@@ -68,7 +68,7 @@ pub struct GetPasswordInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct GetPasswordOutput {
+pub(crate) struct GetPasswordOutput {
     #[serde(serialize_with = "myctx_secret::expose_in_json")]
     pub secret: RevealedSecret,
     /// Only of a one-time code.
@@ -77,7 +77,7 @@ pub struct GetPasswordOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct PasswordListStatus {
+pub(crate) struct PasswordListStatus {
     pub account_id: ConnectedAccountUuid,
     pub account_name: ConnectedAccountName,
     /// `null` if nothing was read yet.

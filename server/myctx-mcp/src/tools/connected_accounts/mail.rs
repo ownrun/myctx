@@ -6,11 +6,11 @@ use myctx_database::ServiceError;
 use myctx_types::{ConnectorKind, SpaceName};
 use serde_json::json;
 
-use super::{CheckedAddress, Entered, service_error};
 use crate::schema::connected_accounts::{
     EmailAttachmentSummary, EmailSearchThreadMember, GetThreadOutput, MailHit, MailItem,
     ThreadMessage, ThreadMessageWithoutText,
 };
+use crate::tools::connected_accounts::{CheckedAddress, Entered, service_error};
 use crate::tools::{invalid_input, reject_if};
 
 pub(super) const SECRET: &str = "password";

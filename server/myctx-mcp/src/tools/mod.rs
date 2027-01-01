@@ -22,20 +22,22 @@ use myctx_types::{AgentId, AuditReason, AuthScope, QuestionUuid, RecordKind, Rec
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::json;
 
-pub use self::access::{
-    create_approval_link, manage_assistant, manage_circle, manage_record_access,
-};
-pub use self::connected_accounts::{
-    get_connected_item, import_connected_items, manage_connected_account, manage_mail,
-    save_mail_draft,
-};
-pub use self::passwords::{get_password, search_passwords};
-pub use self::records::{get_record, manage_record, manage_record_links, save_record};
-pub use self::search::{orient, search};
-pub use self::transfers::{create_upload_link, upload_file};
 use crate::options::McpOptions;
 use crate::schema::access::sharing::ChangeOutput;
 use crate::schema::parse_uuid;
+pub(crate) use crate::tools::access::{
+    create_approval_link, manage_assistant, manage_circle, manage_record_access,
+};
+pub(crate) use crate::tools::connected_accounts::{
+    get_connected_item, import_connected_items, manage_connected_account, manage_mail,
+    save_mail_draft,
+};
+pub(crate) use crate::tools::passwords::{get_password, search_passwords};
+pub(crate) use crate::tools::records::{
+    get_record, manage_record, manage_record_links, save_record,
+};
+pub(crate) use crate::tools::search::{orient, search};
+pub(crate) use crate::tools::transfers::{create_upload_link, upload_file};
 
 /// All that the tools can use.
 #[derive(Clone)]
@@ -60,6 +62,16 @@ fn json_success<T: serde::Serialize>(val: &T) -> Result<CallToolResult, ServiceE
 fn console_url(deps: &ToolDeps, kind: RecordKind, id: RecordUuid) -> String {
     let base = &deps.options.public_base_url;
     format!("{base}/?{kind}={id}")
+}
+
+/// The list of assistants, with the open requests above it.
+fn assistants_url(deps: &ToolDeps) -> String {
+    format!("{}/?tab=agents", deps.options.public_base_url)
+}
+
+/// Where the person answers a request.
+fn approval_url(deps: &ToolDeps, id: QuestionUuid) -> String {
+    format!("{}/a/{id}", deps.options.public_base_url)
 }
 
 fn require_scopes(auth: &AuthUser, required: &[AuthScope]) -> Result<(), ServiceError> {
@@ -123,36 +135,35 @@ async fn or_ask(
 ) -> Result<CallToolResult, ServiceError> {
     match (action, result) {
         (Some(action), Err(err)) if err.code() == ErrorCode::PersonRequired => {
-            Err(ask_person(deps, auth, reason, &action).await?)
+            ask_person(deps, auth, reason, &action).await
         }
         (_, result) => result,
     }
 }
 
-/// Ask, and say what the assistant does next. That is an error, so that nobody takes the link for the result.
+/// Ask, and say what the assistant does next. That is always an error, so that nobody takes the link for the result.
 async fn ask_person(
     deps: &ToolDeps,
     auth: &AuthUser,
     reason: &str,
     action: &AssistantAction,
-) -> Result<ServiceError, ServiceError> {
+) -> Result<CallToolResult, ServiceError> {
     let why = AuditReason::try_new(reason)?;
     let caller = auth.caller.with_reason(why.as_str().to_string());
     let asked = ask_action(&deps.database, &caller, action, &why).await?;
-    let base = &deps.options.public_base_url;
-    Ok(match (asked.status, asked.id, asked.ends_at) {
+    Err(match (asked.status, asked.id, asked.ends_at) {
         (RequestStatus::Pending, Some(id), Some(ends_at)) => waits(deps, id, ends_at),
         (RequestStatus::Denied, _, Some(ends_at)) => denied(deps, auth, ends_at),
         (RequestStatus::RateLimited, ..) => ServiceError::tool_with_details(
             ErrorCode::TooManyRequests,
             "Too many of your requests wait for the person. Give them `console_url` and let them answer those first.",
-            json!({ "console_url": format!("{base}/?tab=agents") }),
+            json!({ "console_url": assistants_url(deps) }),
         ),
         (RequestStatus::Link, ..) => {
             let url = match action.records().first() {
                 // The console opens a file here too. With several records the person starts with the first one.
-                Some(id) => format!("{base}/?document={id}"),
-                None => format!("{base}/?tab=agents"),
+                Some(id) => console_url(deps, RecordKind::Document, *id),
+                None => assistants_url(deps),
             };
             ServiceError::tool_with_details(
                 ErrorCode::PersonRequired,
@@ -160,31 +171,25 @@ async fn ask_person(
                 json!({ "approval_url": url }),
             )
         }
-        (status, ..) => {
-            return Err(ServiceError::Internal(anyhow::anyhow!(
-                "a new request cannot be {status}"
-            )));
-        }
+        (status, ..) => ServiceError::Internal(anyhow::anyhow!("a new request cannot be {status}")),
     })
 }
 
 /// Not `APPROVAL_REQUIRED`, which asks for `create_approval_link`.
 fn waits(deps: &ToolDeps, id: QuestionUuid, ends_at: Timestamp) -> ServiceError {
-    let base = &deps.options.public_base_url;
     ServiceError::tool_with_details(
         ErrorCode::PersonRequired,
         "Nothing happened yet, because only the person can allow this. Give them `approval_url`. When they allow it there, the server does it. Do not poll. After they answer, repeat this call with `request_id` to get the result.",
-        json!({ "request_id": id, "approval_url": format!("{base}/a/{id}"), "ends_at": ends_at }),
+        json!({ "request_id": id, "approval_url": approval_url(deps, id), "ends_at": ends_at }),
     )
 }
 
 fn denied(deps: &ToolDeps, auth: &AuthUser, ends_at: Timestamp) -> ServiceError {
-    let base = &deps.options.public_base_url;
     let agent = auth.caller.scopes().agent_id().map_or("", AgentId::as_str);
     ServiceError::tool_with_details(
         ErrorCode::RequestDenied,
         "The person said no. Do not ask about this again before `ends_at`, unless they say that they let you ask again at `console_url`.",
-        json!({ "ends_at": ends_at, "console_url": format!("{base}/?tab=agents&agent={agent}") }),
+        json!({ "ends_at": ends_at, "console_url": format!("{}&agent={agent}", assistants_url(deps)) }),
     )
 }
 

@@ -10,9 +10,9 @@ use rmcp::model::CallToolResult;
 use crate::schema::access::assistants::ManageAssistantInput;
 use crate::schema::{parse_ids, parse_uuid};
 use crate::tools::connected_accounts::{account_refused, visible_accounts};
-use crate::tools::{ToolDeps, ask_person, reject_if, request_result, require_read};
+use crate::tools::{ToolDeps, ask_person, invalid_input, reject_if, request_result, require_read};
 
-pub async fn manage_assistant(
+pub(crate) async fn manage_assistant(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageAssistantInput,
@@ -33,7 +33,7 @@ pub async fn manage_assistant(
         && input.record_ids.is_none();
     if let Some(account) = &input.use_account {
         reject_if(!no_limits, "`use_account` goes alone, with `reason`.")?;
-        return Err(use_account(deps, auth, own, account, &input.reason).await?);
+        return use_account(deps, auth, own, account, &input.reason).await;
     }
     reject_if(
         no_limits,
@@ -71,7 +71,7 @@ pub async fn manage_assistant(
             },
         },
     };
-    Err(ask_person(deps, auth, &input.reason, &action).await?)
+    ask_person(deps, auth, &input.reason, &action).await
 }
 
 /// Ask for one connected account. PostgreSQL checks the setting too.
@@ -81,7 +81,7 @@ async fn use_account(
     assistant: AgentId,
     account: &str,
     reason: &str,
-) -> Result<ServiceError, ServiceError> {
+) -> Result<CallToolResult, ServiceError> {
     let accounts = visible_accounts(deps, auth, &[AuthScope::ContextRead]).await?;
     let id = parse_uuid(account, "use_account")?;
     let account = accounts
@@ -89,7 +89,7 @@ async fn use_account(
         .find(|account| account.id == id)
         .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Connected account not found."))?;
     match account.access {
-        AccountAccess::Allow => reject_if(true, "You can use this account already.")?,
+        AccountAccess::Allow => return Err(invalid_input("You can use this account already.")),
         AccountAccess::Deny => return Err(account_refused(&account)),
         AccountAccess::Ask => {}
     }
