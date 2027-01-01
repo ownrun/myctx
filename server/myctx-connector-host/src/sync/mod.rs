@@ -22,7 +22,7 @@ pub use item::account_of_item;
 pub use mail_changes::ChangedMail;
 pub use mail_drafts::{DraftFor, DraftOutcome, NewDraft};
 pub use management::TestFailure;
-use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
+use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_connector_api::{Connection, Connector, ConnectorError, ItemRef, Items, Limits, Login};
 use myctx_database::Database;
 use myctx_database::connected_accounts::audit::{
@@ -47,23 +47,21 @@ pub use types::{
 };
 
 use crate::accounts::{ConnectedAccountRecord, get_user_connected_account, open_login};
+use crate::error::ConnectedAccountError;
 use crate::options::SyncOptions;
 use crate::sync::cache::{
     FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
 };
 use crate::sync::claim::SyncClaims;
-use crate::{Connections, Connectors, service_error};
+use crate::{Connections, Connectors};
 
 /// The app that the history shows for a sync.
 const SYNC_ACTOR: &str = "email-sync";
 
 /// Only some systems have mails or documents.
-fn items_of(system: &dyn Connector) -> Result<&dyn Items, ServiceError> {
+fn items_of(system: &dyn Connector) -> Result<&dyn Items, ConnectedAccountError> {
     system.items().ok_or_else(|| {
-        ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "This connected account has no mails or documents.",
-        )
+        ConnectedAccountError::invalid("This connected account has no mails or documents.")
     })
 }
 
@@ -116,7 +114,7 @@ impl ConnectedAccountSyncEngine {
         cache.invalidate_owner(owner_user_id);
     }
 
-    fn system(&self, kind: ConnectorKind) -> Result<&dyn Connector, ServiceError> {
+    fn system(&self, kind: ConnectorKind) -> Result<&dyn Connector, ConnectedAccountError> {
         self.connections.systems.get(kind)
     }
 
@@ -212,10 +210,10 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         connected_account_id: ConnectedAccountUuid,
-    ) -> Result<ConnectedAccountRecord, ServiceError> {
+    ) -> Result<ConnectedAccountRecord, ConnectedAccountError> {
         get_user_connected_account(&self.connections, &auth.caller, connected_account_id)
             .await?
-            .ok_or_else(|| service_error(ConnectorError::NotFound))
+            .ok_or_else(|| ConnectorError::NotFound.into())
     }
 
     /// The connected account, its system and its login, if the person may use it now.
@@ -223,16 +221,13 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         connected_account_id: ConnectedAccountUuid,
-    ) -> Result<(ConnectedAccountRecord, &dyn Connector, Login), ServiceError> {
+    ) -> Result<(ConnectedAccountRecord, &dyn Connector, Login), ConnectedAccountError> {
         let connected_account = self
             .connected_account_of_item(auth, connected_account_id)
             .await?;
         let system = self.system(connected_account.kind)?;
         if !connected_account.enabled {
-            return Err(ServiceError::tool(
-                ErrorCode::InvalidInput,
-                system.wording().paused,
-            ));
+            return Err(ConnectedAccountError::invalid(system.wording().paused));
         }
         let login = open_login(&connected_account, &self.keys)?;
         Ok((connected_account, system, login))

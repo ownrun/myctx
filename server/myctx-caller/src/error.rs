@@ -125,10 +125,6 @@ pub enum ServiceError {
     #[error("{0}")]
     Unavailable(String),
 
-    /// The work with a connected system failed.
-    #[error("{0}")]
-    ConnectedAccountFailed(String),
-
     #[error("database error")]
     Database(#[source] Box<dyn std::error::Error + Send + Sync>),
 
@@ -224,7 +220,6 @@ impl ServiceError {
             Self::Conflict(_) => ErrorCode::Conflict,
             Self::LimitReached(_) => ErrorCode::TooManyRequests,
             Self::Unavailable(_) => ErrorCode::Unavailable,
-            Self::ConnectedAccountFailed(_) => ErrorCode::ConnectedAccountFailed,
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => ErrorCode::InternalError,
         }
     }
@@ -242,8 +237,7 @@ impl ServiceError {
             | Self::WrongFileType(message)
             | Self::Unusable(message)
             | Self::LimitReached(message)
-            | Self::Unavailable(message)
-            | Self::ConnectedAccountFailed(message) => Cow::Borrowed(message),
+            | Self::Unavailable(message) => Cow::Borrowed(message),
             Self::Validation(err) => Cow::Owned(err.to_string()),
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
                 Cow::Borrowed("An internal server error occurred.")
@@ -429,12 +423,6 @@ mod tests {
                 None,
             ),
             (
-                ServiceError::ConnectedAccountFailed("upstream timeout".into()),
-                ErrorCode::ConnectedAccountFailed,
-                "upstream timeout",
-                None,
-            ),
-            (
                 ServiceError::Database("secret pg detail".into()),
                 ErrorCode::InternalError,
                 "An internal server error occurred.",
@@ -468,13 +456,12 @@ mod tests {
             | ServiceError::Unusable(_)
             | ServiceError::LimitReached(_)
             | ServiceError::Unavailable(_)
-            | ServiceError::ConnectedAccountFailed(_)
             | ServiceError::Database(_)
             | ServiceError::Io(_)
             | ServiceError::Internal(_) => {}
         };
 
-        assert_eq!(cases.len(), 16);
+        assert_eq!(cases.len(), 15);
         cases
             .into_iter()
             .for_each(|(err, expected_code, expected_msg, expected_details)| {

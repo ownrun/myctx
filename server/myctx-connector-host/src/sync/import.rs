@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use jiff::Timestamp;
-use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
+use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_connector_api::{Asked, Content, Draft, DraftFile, DraftMessage, ItemRef, Wish};
 use myctx_database::connected_accounts::audit::ConnectedAccountAuditAction;
 use myctx_database::connected_accounts::import_stats::{ConnectedAccountImportStats, import_stats};
@@ -20,7 +20,7 @@ use myctx_types::{
 };
 
 use crate::Connections;
-use crate::error::{original_error, service_error};
+use crate::error::ConnectedAccountError;
 use crate::sync::item::open_item;
 use crate::sync::types::{
     ImportEmailStatus, ImportOptions, ImportOutcome, ImportRequest, Original, SyncAuditContext,
@@ -38,7 +38,7 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         request: ImportRequest,
         audit: SyncAuditContext<'_>,
-    ) -> Result<ImportOutcome, ServiceError> {
+    ) -> Result<ImportOutcome, ConnectedAccountError> {
         let ImportOptions {
             space,
             prefix,
@@ -50,12 +50,11 @@ impl ConnectedAccountSyncEngine {
         let space = match space {
             Some(space) => space,
             None => SpaceName::try_new(auth.db_role.as_str())
-                .map_err(|err| ServiceError::Internal(err.into()))?,
+                .map_err(|err| ConnectedAccountError::Internal(err.into()))?,
         };
         let (connected_account_id, asked) = open_request(&request.items)?;
         if matches!(asked, Asked::Conversation(_)) && request.only_files.is_some() {
-            return Err(ServiceError::tool(
-                ErrorCode::InvalidInput,
+            return Err(ConnectedAccountError::invalid(
                 "`attachment_indices` is only for a single mail.",
             ));
         }
@@ -86,7 +85,7 @@ impl ConnectedAccountSyncEngine {
                         self.preview_item(auth, item, 0).await?;
                     }
                 }
-                return Err(service_error(err));
+                return Err(err.into());
             }
         };
         let keys: Vec<ExternalKey> = draft.messages.iter().map(|m| m.key.clone()).collect();
@@ -101,9 +100,7 @@ impl ConnectedAccountSyncEngine {
             space: &space,
             link: link.as_ref(),
         };
-        let preflight = preflight_import(&self.database, &auth.caller, wanted)
-            .await
-            .map_err(original_error)?;
+        let preflight = preflight_import(&self.database, &auth.caller, wanted).await?;
         let updates = matches!(preflight, ImportPreflight::ReadyToUpdate { .. });
         let outcome = match preflight {
             ImportPreflight::Archived(saved) => {
@@ -247,10 +244,11 @@ impl ConnectedAccountSyncEngine {
         draft: Draft<'_>,
         target: UploadTarget,
         can_add_files: bool,
-    ) -> Result<StagedDraft, ServiceError> {
+    ) -> Result<StagedDraft, ConnectedAccountError> {
         // Nobody can correct a mail or a scan, so it is not refused.
         let title = mark_hidden(&draft.title);
-        let body = RecordText::try_new(mark_hidden(&draft.body).into())?;
+        let body = RecordText::try_new(mark_hidden(&draft.body).into())
+            .map_err(|err| ConnectedAccountError::invalid(err.to_string()))?;
         let (files, not_allowed) = if can_add_files {
             (draft.files, Vec::new())
         } else {
@@ -290,12 +288,12 @@ impl ConnectedAccountSyncEngine {
         })
     }
 
-    async fn stage_file(&self, file: DraftFile<'_>) -> Result<StagedFile, ServiceError> {
+    async fn stage_file(&self, file: DraftFile<'_>) -> Result<StagedFile, ConnectedAccountError> {
         let mut filename = file.filename;
         let bytes = match file.content {
             Content::Bytes(bytes) => Some(bytes),
             Content::Download(download) => {
-                let (name, bytes) = download.await.map_err(service_error)?;
+                let (name, bytes) = download.await?;
                 filename = name;
                 Some(bytes)
             }
@@ -323,8 +321,8 @@ impl ConnectedAccountSyncEngine {
 /// The connected account and the items that one import asks for.
 fn open_request(
     items: &[ConnectedAccountItem],
-) -> Result<(ConnectedAccountUuid, Asked), ServiceError> {
-    let invalid = |text: String| ServiceError::tool(ErrorCode::InvalidInput, text);
+) -> Result<(ConnectedAccountUuid, Asked), ConnectedAccountError> {
+    let invalid = |text: String| ConnectedAccountError::invalid(text);
     let mut seen = HashSet::new();
     let items: Vec<_> = items
         .iter()

@@ -47,10 +47,10 @@ pub struct ConnectedAccountRecord<S> {
 }
 
 impl<S> ConnectedAccountRecord<S> {
-    pub fn with_settings<T>(
+    pub fn with_settings<T, E>(
         self,
-        read: impl FnOnce(ConnectorKind, S) -> Result<T, ServiceError>,
-    ) -> Result<ConnectedAccountRecord<T>, ServiceError> {
+        read: impl FnOnce(ConnectorKind, S) -> Result<T, E>,
+    ) -> Result<ConnectedAccountRecord<T>, E> {
         Ok(ConnectedAccountRecord {
             settings: read(self.kind, self.settings)?,
             id: self.id,

@@ -193,7 +193,6 @@ pub fn is_definite_business_rejection(err: &UploadError) -> bool {
             | ServiceError::Unusable(_) => true,
             ServiceError::Tool { code, .. } => is_final(*code),
             ServiceError::LimitReached(_)
-            | ServiceError::ConnectedAccountFailed(_)
             | ServiceError::Unavailable(_)
             | ServiceError::Database(_)
             | ServiceError::Io(_)

@@ -12,7 +12,6 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use myctx_caller::{AuthUser, ServiceError};
-use myctx_connector_host::Settings;
 use myctx_connector_host::accounts::{
     ConnectedAccountRecord, get_user_connected_account, list_user_connected_accounts,
 };
@@ -20,6 +19,7 @@ use myctx_connector_host::sync::{
     ChangedMail, ConnectedAccountSyncEngine, PasswordAnswer, PasswordRequest, SavedPasswordList,
     SyncAuditContext, SyncOutcome,
 };
+use myctx_connector_host::{ConnectedAccountError, Settings};
 use myctx_console_api::DeletedResponse;
 use myctx_console_api::access::MovedBackResponse;
 use myctx_console_api::connected_accounts::{
@@ -59,6 +59,7 @@ use crate::connected_accounts::input::{
     preview_limit,
 };
 use crate::connected_accounts::views::{feed_view, imported_view, preview_view};
+use crate::error::of_connected_account;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, api_error, api_json, bad_request, parse_json, parse_uuid};
@@ -291,7 +292,7 @@ pub async fn load_connected_account_views(
     sync: &ConnectedAccountSyncEngine,
     session: &WebSessionUser,
 ) -> Result<Vec<ConnectedAccountView>, Response> {
-    let failed = |err: ServiceError| {
+    let failed = |err: ConnectedAccountError| {
         tracing::error!(error = %err, db_role = %session.db_role, "failed listing user connected accounts");
         api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -304,7 +305,7 @@ pub async fn load_connected_account_views(
         .map_err(failed)?;
     let assistants = assistant_settings(&state.database, &caller)
         .await
-        .map_err(failed)?;
+        .map_err(|err| failed(err.into()))?;
 
     records
         .iter()
@@ -427,14 +428,16 @@ async fn post_api_move_back(
     let auth = web_session_auth_user(&session);
     let results = sync.move_back(&auth, call, MOVE_BACK_TIME).await?;
     let done = |one: &&ChangedMail| one.state == MailChangeState::Done;
+    let moved = results.iter().filter(done).count();
     let errors: BTreeSet<_> = results
-        .iter()
-        .filter_map(|one| Some(one.error.as_ref()?.public_message().into_owned()))
+        .into_iter()
+        .filter_map(|one| one.error.map(of_connected_account))
+        .map(|error| error.public_message().into_owned())
         .collect();
     Ok(api_json(
         StatusCode::OK,
         &MovedBackResponse {
-            moved: results.iter().filter(done).count(),
+            moved,
             errors: errors.into_iter().collect(),
         },
     ))

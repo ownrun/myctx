@@ -20,7 +20,7 @@ use sha2::{Digest as _, Sha256};
 use crate::accounts::{
     ConnectedAccountRecord, get_user_connected_account, list_user_connected_accounts, open_login,
 };
-use crate::error::{original_error, service_error};
+use crate::error::ConnectedAccountError;
 use crate::sync::cache::{CachedFeedPayload, FeedCacheKey, FeedItem, Place};
 use crate::sync::item::{from_text, name_item, open_item, to_text};
 use crate::sync::types::{
@@ -69,8 +69,8 @@ impl FeedCursor {
 }
 
 impl FeedFilterParams {
-    fn from_request(req: &EmailFeedRequest) -> Result<Self, ServiceError> {
-        let invalid = |text: &str| ServiceError::tool(ErrorCode::InvalidInput, text);
+    fn from_request(req: &EmailFeedRequest) -> Result<Self, ConnectedAccountError> {
+        let invalid = |text: &str| ConnectedAccountError::invalid(text);
         let folder = req.folder.clone();
         let query = trim_non_empty(req.query.as_deref());
         let from = trim_non_empty(req.from.as_deref());
@@ -89,7 +89,7 @@ impl FeedFilterParams {
             req.before,
             req.status.map(EmailImportStatus::as_str),
         ))
-        .map_err(|err| ServiceError::Internal(err.into()))?;
+        .map_err(|err| ConnectedAccountError::Internal(err.into()))?;
         let inputs = Sha256::digest(inputs)
             .iter()
             .take(8)
@@ -239,7 +239,7 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         req: &EmailFeedRequest,
-    ) -> Result<EmailFeedOutcome, ServiceError> {
+    ) -> Result<EmailFeedOutcome, ConnectedAccountError> {
         let filters = FeedFilterParams::from_request(req)?;
         let selected_connected_accounts = match self
             .resolve_feed_connected_accounts(auth, req, &filters)
@@ -317,7 +317,7 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         requests: Vec<EmailFeedRequest>,
         time: Duration,
-    ) -> Result<Vec<Result<EmailFeedOutcome, NoPage>>, ServiceError> {
+    ) -> Result<Vec<Result<EmailFeedOutcome, NoPage>>, ConnectedAccountError> {
         use futures_util::{StreamExt as _, TryStreamExt as _};
 
         let deadline = tokio::time::Instant::now() + time;
@@ -326,9 +326,7 @@ impl ConnectedAccountSyncEngine {
                 let found = self.fetch_connected_accounts_feed(auth, &request);
                 match tokio::time::timeout_at(deadline, found).await {
                     Ok(Ok(found)) => Ok((index, Ok(found))),
-                    Ok(Err(error)) if error.code() == ErrorCode::NotFound => {
-                        Ok((index, Err(NoPage::Gone)))
-                    }
+                    Ok(Err(error)) if is_missing(&error) => Ok((index, Err(NoPage::Gone))),
                     Ok(Err(error)) => Err(error),
                     Err(_too_late) => {
                         let connected_account_id =
@@ -366,15 +364,14 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         req: &EmailFeedRequest,
         filters: &FeedFilterParams,
-    ) -> Result<FeedConnectedAccountSelection, ServiceError> {
+    ) -> Result<FeedConnectedAccountSelection, ConnectedAccountError> {
         let filtered = filters.folder.is_some()
             || filters.from.is_some()
             || filters.since.is_some()
             || filters.before.is_some();
         let check_kind = |kind| {
             if filtered && !self.connections.can_filter(kind) {
-                return Err(ServiceError::tool(
-                    ErrorCode::InvalidInput,
+                return Err(ConnectedAccountError::invalid(
                     "This connected account cannot filter by `folder`, `from`, `since` or `before`.",
                 ));
             }
@@ -391,9 +388,8 @@ impl ConnectedAccountSyncEngine {
                 get_user_connected_account(&self.connections, &auth.caller, connected_account_id)
                     .await?
             else {
-                return Err(ServiceError::tool(
-                    ErrorCode::NotFound,
-                    "Connected account not found.",
+                return Err(ConnectedAccountError::NotFound(
+                    "Connected account not found.".into(),
                 ));
             };
             check_kind(src.kind)?;
@@ -582,7 +578,7 @@ impl ConnectedAccountSyncEngine {
             .await
             .map_err(|err| ListFailure {
                 short: system.explain(&err),
-                error: service_error(err),
+                error: err.into(),
             })
     }
 
@@ -594,10 +590,8 @@ impl ConnectedAccountSyncEngine {
         connected_account_id: ConnectedAccountUuid,
         saved_keys: Vec<String>,
         files: bool,
-    ) -> Result<(), ServiceError> {
-        require_original(&self.database, &auth.caller, &saved_keys, files)
-            .await
-            .map_err(original_error)?;
+    ) -> Result<(), ConnectedAccountError> {
+        require_original(&self.database, &auth.caller, &saved_keys, files).await?;
         self.require_accounts(auth, &[connected_account_id]).await
     }
 
@@ -607,7 +601,7 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         connected_account_ids: &[ConnectedAccountUuid],
-    ) -> Result<(), ServiceError> {
+    ) -> Result<(), ConnectedAccountError> {
         if auth.caller.scopes().is_console_full() {
             return Ok(());
         }
@@ -615,7 +609,7 @@ impl ConnectedAccountSyncEngine {
         let is_usable = |id: &ConnectedAccountUuid| usable.iter().any(|one| one.id == *id);
         match connected_account_ids.iter().all(is_usable) {
             true => Ok(()),
-            false => Err(service_error(ConnectorError::NotFound)),
+            false => Err(ConnectorError::NotFound.into()),
         }
     }
 
@@ -625,15 +619,14 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         item: &ConnectedAccountItem,
         max_chars: usize,
-    ) -> Result<PreviewOutcome, ServiceError> {
+    ) -> Result<PreviewOutcome, ConnectedAccountError> {
         let (connected_account_id, item) = open_item(item)?;
         let (connected_account, system, login) = self
             .open_connected_account(auth, connected_account_id)
             .await?;
         let mut preview = items_of(system)?
             .preview(&self.connection(&connected_account, &login), &item)
-            .await
-            .map_err(service_error)?;
+            .await?;
 
         let saved_keys = std::mem::take(&mut preview.saved_keys);
         self.require_original(auth, connected_account_id, saved_keys, preview.text_of_file)
@@ -661,6 +654,14 @@ impl ConnectedAccountSyncEngine {
     }
 }
 
+fn is_missing(error: &ConnectedAccountError) -> bool {
+    match error {
+        ConnectedAccountError::NotFound(_) => true,
+        ConnectedAccountError::Database(error) => error.code() == ErrorCode::NotFound,
+        _ => false,
+    }
+}
+
 /// Why a search has nothing of a connected account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoPage {
@@ -677,7 +678,7 @@ pub fn account_of_cursor(cursor: &str) -> Option<ConnectedAccountUuid> {
 
 /// `error` is for the log, and `short` for the person.
 struct ListFailure {
-    error: ServiceError,
+    error: ConnectedAccountError,
     short: &'static str,
 }
 
@@ -760,7 +761,7 @@ fn annotate_thread_members(
     conversation: &Conversation,
     existing_map: &HashMap<String, ImportedRecord>,
     dismissed_set: &HashSet<String>,
-) -> Result<AnnotatedThread, ServiceError> {
+) -> Result<AnnotatedThread, ConnectedAccountError> {
     let thread_info = existing_map.get(&conversation.key);
     let mut annotated_members = Vec::with_capacity(conversation.members.len());
 
@@ -782,7 +783,7 @@ fn annotate_thread_members(
             existing_space,
             matched: m.matched,
         });
-        Ok::<_, ServiceError>(())
+        Ok::<_, ConnectedAccountError>(())
     })?;
 
     let any_new = annotated_members
@@ -847,7 +848,7 @@ fn annotate_item(
     row: FeedItem,
     existing_map: &HashMap<String, ImportedRecord>,
     dismissed_set: &HashSet<String>,
-) -> Result<EmailFeedHit, ServiceError> {
+) -> Result<EmailFeedHit, ConnectedAccountError> {
     let FeedItem {
         connected_account_id,
         connected_account_name,
@@ -917,7 +918,7 @@ pub fn annotate_feed_payload(
         EmailFeedCounts,
         Vec<EmailFeedHit>,
     ),
-    ServiceError,
+    ConnectedAccountError,
 > {
     let mut counts = EmailFeedCounts::default();
     let mut hit_count_by_connected_account: HashMap<ConnectedAccountUuid, usize> = HashMap::new();
@@ -942,7 +943,7 @@ pub fn annotate_feed_payload(
         }
         counts.total += 1;
         messages.push(hit);
-        Ok::<_, ServiceError>(())
+        Ok::<_, ConnectedAccountError>(())
     })?;
 
     connected_accounts.iter_mut().for_each(|src_status| {

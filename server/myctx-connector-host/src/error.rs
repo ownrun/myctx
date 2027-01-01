@@ -2,31 +2,68 @@ use myctx_caller::ServiceError;
 use myctx_connector_api::ConnectorError;
 use myctx_database::connected_accounts::originals::OriginalError;
 
-/// What a person or an assistant hears when a connector fails.
-pub fn service_error(err: ConnectorError) -> ServiceError {
-    match err {
-        ConnectorError::Invalid(message) | ConnectorError::Refused(message) => {
-            ServiceError::Invalid(message)
+/// Why the work with a connected account failed. People and assistants see the texts that a variant holds. For the other
+/// variants, the web server and the tools choose what to say.
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectedAccountError {
+    #[error(transparent)]
+    Database(#[from] ServiceError),
+    /// What somebody entered or asked for cannot work.
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
+    NotFound(String),
+    /// The account or the other system changed since somebody looked.
+    #[error("{0}")]
+    Changed(String),
+    #[error("{0}")]
+    TooLarge(String),
+    /// The other system sent another kind of file than it said.
+    #[error("{0}")]
+    WrongFile(String),
+    /// The other system did not do it, or nobody knows if it did.
+    #[error("{0}")]
+    Failed(String),
+    #[error("only the person can do this")]
+    PersonRequired,
+    #[error("internal error")]
+    Internal(#[source] anyhow::Error),
+}
+
+impl ConnectedAccountError {
+    pub(crate) fn invalid(text: impl Into<String>) -> Self {
+        Self::Invalid(text.into())
+    }
+}
+
+impl From<ConnectorError> for ConnectedAccountError {
+    fn from(err: ConnectorError) -> Self {
+        match err {
+            ConnectorError::Invalid(message) | ConnectorError::Refused(message) => {
+                Self::Invalid(message)
+            }
+            ConnectorError::Validation(err) => Self::Invalid(err.to_string()),
+            ConnectorError::Unavailable(failure) => {
+                // The person sees only the text, without the causes.
+                tracing::warn!(error = %format!("{:#}", failure.error), "a connector could not use the other system");
+                Self::Failed(failure.to_string())
+            }
+            ConnectorError::NotFound => Self::NotFound(err.to_string()),
+            ConnectorError::Changed(message) => Self::Changed(message),
+            ConnectorError::TooLarge(message) => Self::TooLarge(message),
+            ConnectorError::WrongFile(message) => Self::WrongFile(message),
+            ConnectorError::Other(err) => Self::Internal(err),
         }
-        ConnectorError::Validation(err) => ServiceError::Validation(err),
-        ConnectorError::Unavailable(failure) => {
-            // The person sees only the text, without the causes.
-            tracing::warn!(error = %format!("{:#}", failure.error), "a connector could not use the other system");
-            ServiceError::ConnectedAccountFailed(failure.to_string())
-        }
-        ConnectorError::NotFound => ServiceError::NotFound(err.to_string()),
-        ConnectorError::Changed(message) => ServiceError::Conflict(message),
-        ConnectorError::TooLarge(message) => ServiceError::TooLarge(message),
-        ConnectorError::WrongFile(message) => ServiceError::Unusable(message),
-        ConnectorError::Other(err) => ServiceError::Internal(err),
     }
 }
 
 /// An item that must look as if it does not exist gets the answer of one that does not.
-pub fn original_error(err: OriginalError) -> ServiceError {
-    match err {
-        OriginalError::LooksMissing => service_error(ConnectorError::NotFound),
-        OriginalError::Service(err) => err,
+impl From<OriginalError> for ConnectedAccountError {
+    fn from(err: OriginalError) -> Self {
+        match err {
+            OriginalError::LooksMissing => ConnectorError::NotFound.into(),
+            OriginalError::Service(err) => err.into(),
+        }
     }
 }
 
@@ -35,49 +72,54 @@ mod tests {
     use std::mem::discriminant;
 
     use myctx_connector_api::Reason;
+    use myctx_types::ConnectedAccountItemError;
 
     use super::*;
 
     #[test]
-    fn a_failure_of_a_connected_account_keeps_its_code_and_text() {
+    fn a_failure_of_a_connector_keeps_its_kind_and_text() {
         let text = || "what happened".to_string();
         [
             (
                 ConnectorError::Invalid(text()),
-                ServiceError::Invalid(text()),
+                ConnectedAccountError::Invalid(text()),
             ),
             (
                 ConnectorError::Refused(text()),
-                ServiceError::Invalid(text()),
+                ConnectedAccountError::Invalid(text()),
+            ),
+            (
+                ConnectorError::Validation(ConnectedAccountItemError.into()),
+                ConnectedAccountError::Invalid(ConnectedAccountItemError.to_string()),
             ),
             (
                 ConnectorError::NotFound,
-                ServiceError::NotFound(ConnectorError::NotFound.to_string()),
+                ConnectedAccountError::NotFound(ConnectorError::NotFound.to_string()),
             ),
             (
                 ConnectorError::unavailable(Reason::Other, text()),
-                ServiceError::ConnectedAccountFailed(text()),
+                ConnectedAccountError::Failed(text()),
             ),
             (
                 ConnectorError::Changed(text()),
-                ServiceError::Conflict(text()),
+                ConnectedAccountError::Changed(text()),
             ),
             (
                 ConnectorError::TooLarge(text()),
-                ServiceError::TooLarge(text()),
+                ConnectedAccountError::TooLarge(text()),
             ),
             (
                 ConnectorError::WrongFile(text()),
-                ServiceError::Unusable(text()),
+                ConnectedAccountError::WrongFile(text()),
             ),
             (
                 ConnectorError::Other(anyhow::anyhow!(text())),
-                ServiceError::Internal(anyhow::anyhow!(text())),
+                ConnectedAccountError::Internal(anyhow::anyhow!(text())),
             ),
         ]
         .into_iter()
         .for_each(|(err, expected)| {
-            let err = service_error(err);
+            let err = ConnectedAccountError::from(err);
             assert_eq!(discriminant(&err), discriminant(&expected));
             assert_eq!(err.to_string(), expected.to_string());
         });

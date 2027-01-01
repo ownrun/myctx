@@ -1,7 +1,7 @@
 use myctx_caller::ServiceError;
 use myctx_connector_host::accounts::{ConnectedAccountChange, LoginChange};
 use myctx_connector_host::sync::{EmailFeedRequest, ImportOptions, ImportRequest};
-use myctx_connector_host::{Connections, Login, service_error};
+use myctx_connector_host::{ConnectedAccountError, Connections, Login};
 pub use myctx_console_api::connected_accounts::ConnectedAccountPayload;
 use myctx_console_api::connected_accounts::{
     ConnectedAccountForm, ItemImportPayload, ItemSearchPayload,
@@ -9,6 +9,7 @@ use myctx_console_api::connected_accounts::{
 use myctx_database::records::imports::ImportLink;
 use myctx_types::{AuditReason, ConnectorKind, ImapFolder, Tag};
 
+use crate::error::of_connected_account;
 use crate::options::ConnectedAccountDefaults;
 
 const MAX_EMAIL_SEARCH_TERM_CHARS: usize = 200;
@@ -146,14 +147,19 @@ pub fn parse_connected_account_payload(
     };
     let settings = settings.map_err(|err| ServiceError::Internal(err.into()))?;
     let login = if is_new || has_secret {
-        LoginChange::New(connections.check_login(kind, &login.map_err(service_error)?)?)
+        let checked = login
+            .map_err(ConnectedAccountError::from)
+            .and_then(|login| connections.check_login(kind, &login));
+        LoginChange::New(checked.map_err(of_connected_account)?)
     } else {
         LoginChange::Keep { username }
     };
     Ok(ConnectedAccountChange {
         name: payload.name,
         kind,
-        settings: connections.check_settings(kind, settings)?,
+        settings: connections
+            .check_settings(kind, settings)
+            .map_err(of_connected_account)?,
         login,
         enabled: payload.enabled,
         assistant_access: payload.assistant_access,

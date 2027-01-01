@@ -15,7 +15,7 @@ use myctx_connector_host::accounts::{
     ConnectedAccountChange, create_connected_account_with_limit, list_user_connected_accounts,
     open_login, update_connected_account_tx,
 };
-use myctx_connector_host::{Connections, Login, LoginChange};
+use myctx_connector_host::{ConnectedAccountError, Connections, Login, LoginChange};
 use myctx_database::Database;
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
@@ -345,9 +345,9 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             assistant_access: None,
         })
     };
-    let refused = |result: Result<(), ServiceError>| {
+    let refused = |result: Result<(), ConnectedAccountError>| {
         assert!(
-            matches!(&result, Err(ServiceError::Invalid(text)) if !text.contains("secret")),
+            matches!(&result, Err(ConnectedAccountError::Invalid(text)) if !text.contains("secret")),
             "{result:?}"
         );
     };
@@ -364,7 +364,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let same_name =
         create_connected_account_with_limit(&connections, &caller, owner, 5, change, audit).await;
     assert!(
-        matches!(&same_name, Err(ServiceError::Conflict(text)) if text.contains("\"Personal IMAP\" already exists")),
+        matches!(&same_name, Err(ConnectedAccountError::Database(ServiceError::Conflict(text))) if text.contains("\"Personal IMAP\" already exists")),
         "{same_name:?}"
     );
     let change = with_password(wrong)?;

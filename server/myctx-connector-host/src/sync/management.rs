@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_caller::{AuthUser, ServiceError};
 use myctx_connector_api::{Settings, Tested};
 use myctx_database::connected_accounts::audit::{
     AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
@@ -11,7 +11,7 @@ use myctx_database::connected_accounts::triage::set_triage_with_audit;
 use myctx_types::{ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, ExternalKey};
 
 use crate::accounts::{self, ConnectedAccountChange, ConnectedAccountRecord, open_login};
-use crate::error::service_error;
+use crate::error::ConnectedAccountError;
 use crate::sync::feed::{classify_email_status, resolve_email_statuses};
 use crate::sync::item::open_items_of_one_account;
 use crate::sync::{ConnectedAccountSyncEngine, EmailImportStatus, items_of};
@@ -23,7 +23,7 @@ const MAX_LOOKED_UP_ITEMS: usize = 10;
 
 /// `error` can repeat an answer of the other system. A chat gets `short` instead.
 pub struct TestFailure {
-    pub error: ServiceError,
+    pub error: ConnectedAccountError,
     pub short: &'static str,
 }
 
@@ -43,7 +43,7 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         change: ConnectedAccountChange,
         audit: ConnectedAccountAuditMeta<'_>,
-    ) -> Result<(ConnectedAccountRecord, Option<String>), ServiceError> {
+    ) -> Result<(ConnectedAccountRecord, Option<String>), ConnectedAccountError> {
         let created = accounts::create_connected_account_with_limit(
             &self.connections,
             &auth.caller,
@@ -66,7 +66,7 @@ impl ConnectedAccountSyncEngine {
         connected_account_id: ConnectedAccountUuid,
         change: ConnectedAccountChange,
         audit: ConnectedAccountAuditMeta<'_>,
-    ) -> Result<(ConnectedAccountRecord, Option<String>), ServiceError> {
+    ) -> Result<(ConnectedAccountRecord, Option<String>), ConnectedAccountError> {
         let updated = accounts::update_connected_account_tx(
             &self.connections,
             &auth.caller,
@@ -79,7 +79,7 @@ impl ConnectedAccountSyncEngine {
             },
         )
         .await?
-        .ok_or_else(|| ServiceError::NotFound("Connected account not found.".into()))?;
+        .ok_or_else(|| ConnectedAccountError::NotFound("Connected account not found.".into()))?;
         self.invalidate_feed_cache(updated.0.owner_user_id);
         Ok(updated)
     }
@@ -93,7 +93,7 @@ impl ConnectedAccountSyncEngine {
     pub fn connected_account_username(
         &self,
         connected_account: &ConnectedAccountRecord,
-    ) -> Result<Option<String>, ServiceError> {
+    ) -> Result<Option<String>, ConnectedAccountError> {
         let system = self.system(connected_account.kind)?;
         if system.usernames().is_none() {
             return Ok(None);
@@ -119,7 +119,7 @@ impl ConnectedAccountSyncEngine {
             short: "Unable to read this connected account. Try again.",
         })?
         .ok_or_else(|| TestFailure {
-            error: ServiceError::NotFound("Connected account not found.".into()),
+            error: ConnectedAccountError::NotFound("Connected account not found.".into()),
             short: "Connected account not found.",
         })?;
         let system = self
@@ -137,7 +137,7 @@ impl ConnectedAccountSyncEngine {
             .await
             .map_err(|err| TestFailure {
                 short: system.explain(&err),
-                error: service_error(err),
+                error: err.into(),
             });
         let mut details = result
             .as_ref()
@@ -171,8 +171,8 @@ impl ConnectedAccountSyncEngine {
         items: &[ConnectedAccountItem],
         dismiss: bool,
         audit: ConnectedAccountAuditMeta<'_>,
-    ) -> Result<Vec<EmailImportStatus>, ServiceError> {
-        let invalid = |text| ServiceError::tool(ErrorCode::InvalidInput, text);
+    ) -> Result<Vec<EmailImportStatus>, ConnectedAccountError> {
+        let invalid = |text| ConnectedAccountError::invalid(text);
         let (connected_account_id, opened) = open_items_of_one_account(items, MAX_DISMISSED_ITEMS)?;
         // A paused connected account too, if the list knew the import keys.
         let connected_account = self
@@ -181,11 +181,7 @@ impl ConnectedAccountSyncEngine {
         let system = items_of(self.system(connected_account.kind)?)?;
         let mut keys = opened
             .iter()
-            .map(|reference| {
-                system
-                    .key(connected_account_id, reference)
-                    .map_err(service_error)
-            })
+            .map(|reference| system.key(connected_account_id, reference))
             .collect::<Result<Vec<_>, _>>()?;
         let unknown: HashSet<&ConnectedAccountItem> = keys
             .iter()

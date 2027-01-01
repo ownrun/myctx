@@ -7,7 +7,7 @@ use myctx_connector_host::accounts::{
     ConnectedAccountChange, create_connected_account_with_limit, get_user_connected_account,
     list_user_connected_accounts, open_login, update_connected_account_tx,
 };
-use myctx_connector_host::{Connections, Login, LoginChange, Settings};
+use myctx_connector_host::{ConnectedAccountError, Connections, Login, LoginChange, Settings};
 use myctx_database::Database;
 use myctx_database::connected_accounts::accounts::delete_connected_account_with_audit;
 use myctx_database::connected_accounts::audit::{
@@ -1283,7 +1283,7 @@ async fn check_accounts_that_do_not_open(env: &TestServer) -> Result<()> {
         .await?;
         let kept = update(&good, keep()).await?;
         assert!(
-            matches!(&kept, Err(ServiceError::Invalid(text)) if text.starts_with(answer)),
+            matches!(&kept, Err(ConnectedAccountError::Invalid(text)) if text.starts_with(answer)),
             "{kept:?}"
         );
         update(&good, new_login()?).await??.context("a new login")?;

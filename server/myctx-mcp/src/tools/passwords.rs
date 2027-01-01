@@ -8,7 +8,7 @@ use myctx_types::{AskedSecret, AssistantAction, AuthScope, MAX_QUERY_CHARS, Ques
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
-use super::connected_accounts::may_use;
+use super::connected_accounts::{may_use, service_error};
 use super::{ToolDeps, ask_person, denied, json_success, no_request, reject_if, waits};
 use crate::schema::parse_uuid;
 use crate::schema::passwords::{
@@ -29,7 +29,11 @@ pub async fn search_passwords(
         input.query.trim().is_empty() || input.query.chars().count() > MAX_QUERY_CHARS,
         format!("`query` must have between 1 and {MAX_QUERY_CHARS} characters."),
     )?;
-    let found = enabled.sync.search_passwords(auth, &input.query).await?;
+    let found = enabled
+        .sync
+        .search_passwords(auth, &input.query)
+        .await
+        .map_err(service_error)?;
     json_success(&SearchPasswordsOutput {
         found: found.items.len(),
         items: found
@@ -87,7 +91,8 @@ pub async fn get_password(
     let found = enabled
         .sync
         .listed_secret(auth, account_id, item_id, &input.key)
-        .await?
+        .await
+        .map_err(service_error)?
         .ok_or_else(|| {
             ServiceError::tool(
                 ErrorCode::NotFound,
@@ -119,7 +124,11 @@ async fn allowed_password(
         RequestAnswer::Denied(ends_at) => return Err(denied(deps, auth, ends_at)),
         RequestAnswer::Done { .. } => {}
     }
-    let message = match sync.password_for_assistant(auth, id).await? {
+    let message = match sync
+        .password_for_assistant(auth, id)
+        .await
+        .map_err(service_error)?
+    {
         PasswordForAssistant::Revealed(revealed) => {
             return json_success(&GetPasswordOutput {
                 secret: revealed.secret,

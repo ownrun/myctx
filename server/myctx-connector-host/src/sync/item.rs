@@ -1,36 +1,35 @@
 //! The texts that stand for an item or a place in a list outside of the server.
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{ConnectedAccountItem, ConnectedAccountItemError, ConnectedAccountUuid};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::ItemRef;
+use crate::error::ConnectedAccountError;
 
 pub(super) fn name_item(
     connected_account: ConnectedAccountUuid,
     item: &ItemRef,
-) -> Result<ConnectedAccountItem, ServiceError> {
-    Ok(ConnectedAccountItem::try_new(to_text(&(
-        connected_account,
-        item,
-    ))?)?)
+) -> Result<ConnectedAccountItem, ConnectedAccountError> {
+    let named = ConnectedAccountItem::try_new(to_text(&(connected_account, item))?);
+    named.map_err(|err| ConnectedAccountError::invalid(err.to_string()))
 }
 
 /// Whoever uses the connected account still has to check that it belongs to the person.
 pub(super) fn open_item(
     item: &ConnectedAccountItem,
-) -> Result<(ConnectedAccountUuid, ItemRef), ServiceError> {
-    Ok(from_text(item.as_str()).ok_or(ConnectedAccountItemError)?)
+) -> Result<(ConnectedAccountUuid, ItemRef), ConnectedAccountError> {
+    from_text(item.as_str())
+        .ok_or_else(|| ConnectedAccountError::invalid(ConnectedAccountItemError.to_string()))
 }
 
 /// The same for the items of one call, which must all be of one connected account.
 pub(super) fn open_items_of_one_account(
     items: &[ConnectedAccountItem],
     max: usize,
-) -> Result<(ConnectedAccountUuid, Vec<ItemRef>), ServiceError> {
-    let invalid = |text| ServiceError::tool(ErrorCode::InvalidInput, text);
+) -> Result<(ConnectedAccountUuid, Vec<ItemRef>), ConnectedAccountError> {
+    let invalid = |text| ConnectedAccountError::invalid(text);
     let opened = items.iter().map(open_item).collect::<Result<Vec<_>, _>>()?;
     let id = match opened.first() {
         Some((id, _)) if opened.len() <= max => *id,
@@ -45,12 +44,15 @@ pub(super) fn open_items_of_one_account(
 }
 
 /// The connected account that an item names. Anybody can write such a text, so this proves nothing.
-pub fn account_of_item(item: &ConnectedAccountItem) -> Result<ConnectedAccountUuid, ServiceError> {
+pub fn account_of_item(
+    item: &ConnectedAccountItem,
+) -> Result<ConnectedAccountUuid, ConnectedAccountError> {
     Ok(open_item(item)?.0)
 }
 
-pub(super) fn to_text(value: &impl Serialize) -> Result<String, ServiceError> {
-    let json = serde_json::to_vec(value).map_err(|err| ServiceError::Internal(err.into()))?;
+pub(super) fn to_text(value: &impl Serialize) -> Result<String, ConnectedAccountError> {
+    let json =
+        serde_json::to_vec(value).map_err(|err| ConnectedAccountError::Internal(err.into()))?;
     Ok(URL_SAFE_NO_PAD.encode(json))
 }
 
@@ -74,10 +76,10 @@ mod tests {
         assert_eq!(open_item(&named)?, (connected_account, item));
         assert_eq!(account_of_item(&named)?, connected_account);
         let cut = ConnectedAccountItem::try_new(&named.as_str()[1..])?;
-        assert_eq!(
-            open_item(&cut).err().map(|err| err.code()),
-            Some(ErrorCode::InvalidInput)
-        );
+        assert!(matches!(
+            open_item(&cut),
+            Err(ConnectedAccountError::Invalid(_))
+        ));
         Ok(())
     }
 }
