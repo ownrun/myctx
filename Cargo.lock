@@ -3721,7 +3721,6 @@ dependencies = [
  "myctx-test-stores",
  "myctx-types",
  "nutype",
- "rstest",
  "serde",
  "serde_json",
  "sha2 0.11.3",

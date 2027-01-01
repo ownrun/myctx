@@ -135,7 +135,7 @@ impl HttpError for UploadError {
                 UploadErrorKind::LimitExceeded => StatusCode::TOO_MANY_REQUESTS,
                 UploadErrorKind::ChecksumMismatch => StatusCode::UNPROCESSABLE_ENTITY,
             },
-            Self::App(err) => err.status_code(),
+            Self::Transfer(err) => err.status_code(),
         }
     }
 
@@ -165,7 +165,7 @@ impl HttpError for UploadError {
                 apply_json_security_headers(resp.headers_mut());
                 resp
             }
-            Self::App(err) => err.into_response(),
+            Self::Transfer(err) => err.into_response(),
         }
     }
 }
@@ -279,7 +279,7 @@ mod tests {
         let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
         let responses = [
             HttpError::into_response as fn(TransferError) -> Response,
-            |err| UploadError::App(err).into_response(),
+            |err| UploadError::Transfer(err).into_response(),
             |err| of_transfer(err).into_response(),
             |err| crate::http::ApiErr::from(err).into_response(),
         ];
@@ -721,7 +721,7 @@ mod tests {
             let capital = code.to_uppercase();
             let answers = [
                 (make().into_response(), capital.as_str()),
-                (UploadError::App(make()).into_response(), &capital),
+                (UploadError::Transfer(make()).into_response(), &capital),
                 (crate::http::ApiErr::from(make()).into_response(), code),
             ];
             for (response, code) in answers {

@@ -7,7 +7,7 @@ use myctx_types::{MultipartUploadStatus, UploadUuid};
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::multipart::caller::MultipartCaller;
-use crate::multipart::no_such_upload;
+use crate::multipart::{log_unsaved, no_such_upload};
 
 impl FileTransfers {
     /// Cancels an upload that is not being completed. Does nothing if it was canceled before.
@@ -18,7 +18,8 @@ impl FileTransfers {
         caller: &MultipartCaller,
         upload_id: UploadUuid,
     ) -> Result<(), UploadError> {
-        // The place does not matter here. It can be gone, and the upload still counts as open.
+        // Refuse others before the upload is locked. The place does not matter here: it can be gone, and the upload still
+        // counts as open.
         self.load_session_access(caller, upload_id).await?;
 
         let session = cancel_session(&self.pools, upload_id, |session| {
@@ -59,9 +60,7 @@ impl FileTransfers {
         let s3_cleaned = match session.upload.s3_upload_id {
             None => true,
             Some(ref uid) => {
-                if let Some(ref registry) = self.registry
-                    && let Some(upload_store) = registry.multipart_upload_store(&session.store_name)
-                {
+                if let Some(upload_store) = self.multipart_upload_store(&session.store_name) {
                     match upload_store.abort_upload(&session.upload.s3_key, uid).await {
                         Ok(()) => true,
                         Err(err) => {
@@ -74,11 +73,11 @@ impl FileTransfers {
                 }
             }
         };
-        if s3_cleaned
-            && !session.all_parts_sent()
-            && let Err(err) = note_session_aborted(&self.pools, upload_id).await
-        {
-            tracing::warn!(upload_id = %upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to record upload state; sweeper will reconcile");
+        if s3_cleaned && !session.all_parts_sent() {
+            log_unsaved(
+                upload_id,
+                note_session_aborted(&self.pools, upload_id).await,
+            );
         }
 
         Ok(())

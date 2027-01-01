@@ -5,10 +5,7 @@ use bytes::Bytes;
 use myctx_console_api::transfers::NewFileDetails;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::records::quotas::UploadBudget;
-use myctx_transfers::{
-    FileStore, Staged, TransferError, extract_and_validate_filename,
-    resolve_and_enforce_upload_policy,
-};
+use myctx_transfers::{FileStore, Staged, TransferError, resolve_and_enforce_upload_policy};
 use myctx_types::mime::sniff_mime;
 use myctx_types::{AuditReason, RecordText, UploadFilename, format_bytes};
 use tokio_util::io::StreamReader;
@@ -287,7 +284,7 @@ fn resolve_multipart_file_type(
             } else {
                 filename
             };
-            let filename = extract_and_validate_filename(filename)?;
+            let filename = UploadFilename::try_from_path(filename)?;
             let Some(sniffed) = sniff_mime(prefix) else {
                 return Err(TransferError::WrongFileType(
                     "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."

@@ -31,9 +31,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 pub use error::{TransferError, UploadError, UploadErrorCode, UploadErrorKind};
-pub use file_type::{
-    extract_and_validate_filename, resolve_and_enforce_upload_policy, resolve_upload_mime,
-};
+pub use file_type::{resolve_and_enforce_upload_policy, resolve_upload_mime};
 pub use link_uploads::{LinkMultipartInput, ReservedUpload};
 pub use links::{
     DownloadLink, DownloadToken, FileLinks, NewUploadLink, UploadLink, UploadState, UploadToken,

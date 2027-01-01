@@ -5,11 +5,25 @@ use myctx_types::{MimeType, UploadFilename};
 
 use crate::error::TransferError;
 
+/// The type that a client declares. A blank text is none.
+pub(crate) fn parse_declared_mime(raw: Option<&str>) -> Result<Option<MimeType>, TransferError> {
+    raw.map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(MimeType::from_header)
+        .transpose()
+        .map_err(|_invalid| {
+            TransferError::Invalid(
+                "Invalid mime_type format (expected lowercase type/subtype such as application/pdf or text/plain)."
+                    .to_string(),
+            )
+        })
+}
+
 /// Resolve the stored `mime_type` for programmatic raw/direct uploads:
 /// - If `explicit_mime` is provided (and non-blank), normalize and validate it against the
 ///   rules of [`MimeType`] (a malformed value is `Invalid`).
 ///   When a generic transport MIME (`application/octet-stream` or `application/x-www-form-urlencoded`,
-///   e.g. `curl --data-binary`) is sent for bytes whose magic header matches a known binary format
+///   which some programs send by default) is sent for bytes whose magic header matches a known binary format
 ///   (PDF/JPEG/PNG/GIF/WebP/HEIC), upgrade to the sniffed MIME type.
 /// - Otherwise fall back to magic-byte `sniff_mime(head)`, then `text/plain` when `is_text`,
 ///   else `application/octet-stream`.
@@ -19,25 +33,16 @@ pub fn resolve_upload_mime(
     is_text: bool,
 ) -> Result<String, TransferError> {
     let sniffed = sniff_mime(head).map(|s| s.mime);
-    if let Some(raw) = explicit_mime {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            let normalized = MimeType::from_header(trimmed).map_err(|_invalid| {
-                TransferError::Invalid(
-                    "Invalid mime_type format (expected lowercase type/subtype such as application/pdf or text/plain)."
-                        .to_string(),
-                )
-            })?;
-            if let Some(detected) = sniffed
-                && matches!(
-                    normalized.as_str(),
-                    "application/octet-stream" | "application/x-www-form-urlencoded"
-                )
-            {
-                return Ok(detected.to_string());
-            }
-            return Ok(normalized.into_inner());
+    if let Some(declared) = parse_declared_mime(explicit_mime)? {
+        if let Some(detected) = sniffed
+            && matches!(
+                declared.as_str(),
+                "application/octet-stream" | "application/x-www-form-urlencoded"
+            )
+        {
+            return Ok(detected.to_string());
         }
+        return Ok(declared.into_inner());
     }
 
     if let Some(detected) = sniffed {
@@ -49,20 +54,13 @@ pub fn resolve_upload_mime(
     Ok("application/octet-stream".to_string())
 }
 
-/// Sanitize a required caller-supplied filename (`X-Filename`, `?filename=`, or `upload_file`),
-/// rejecting empty or traversal/control-only inputs instead of silently
-/// fabricating `upload.<ext>`.
-pub fn extract_and_validate_filename(raw: &str) -> Result<UploadFilename, TransferError> {
-    Ok(UploadFilename::try_from_path(raw)?)
-}
-
 /// Apply upload MIME & canonical filename extension policy to an ALREADY-validated filename:
 /// 1. Resolve MIME via [`resolve_upload_mime`] (`is_text = false`).
 /// 2. When `strict_mime_allowlist` is `true`, require magic-byte sniff match AND
 ///    [`is_inline_preview_allowed`] (otherwise [`TransferError::WrongFileType`]).
 /// 3. Enforce the canonical file extension via [`UploadFilename::try_with_mime`].
 ///
-/// Use this when the filename was already sanitized by [`extract_and_validate_filename`] (e.g.,
+/// Use this when the filename was already sanitized by [`UploadFilename::try_from_path`] (e.g.,
 /// multipart part-1 upload against `session.filename`) so non-idempotent leading-dot stripping
 /// does not run twice.
 ///
@@ -89,7 +87,7 @@ pub(crate) fn enforce_upload_mime_policy(
 }
 
 /// Apply the complete upload MIME & filename policy:
-/// 1. Validate `raw_filename` via [`extract_and_validate_filename`].
+/// 1. Validate `raw_filename` via [`UploadFilename::try_from_path`].
 /// 2. Enforce MIME allowlist & canonical extension via [`enforce_upload_mime_policy`].
 ///
 /// Returns `(adjusted_filename, resolved_mime)`.
@@ -99,7 +97,7 @@ pub fn resolve_and_enforce_upload_policy(
     prefix: &[u8],
     strict_mime_allowlist: bool,
 ) -> Result<(UploadFilename, String), TransferError> {
-    let validated_filename = extract_and_validate_filename(raw_filename)?;
+    let validated_filename = UploadFilename::try_from_path(raw_filename)?;
     enforce_upload_mime_policy(
         validated_filename.as_str(),
         declared_mime,
@@ -110,8 +108,6 @@ pub fn resolve_and_enforce_upload_policy(
 
 #[cfg(test)]
 mod tests {
-    use rstest::rstest;
-
     use super::*;
 
     #[test]
@@ -149,29 +145,6 @@ mod tests {
         Ok(())
     }
 
-    #[rstest]
-    #[case::normal("scan-2026.pdf", Some("scan-2026.pdf"))]
-    #[case::traversal("../../etc/report.csv", Some("report.csv"))]
-    #[case::unicode_ru("паспорт 2026.pdf", Some("паспорт 2026.pdf"))]
-    #[case::rejects_empty("", None)]
-    #[case::rejects_whitespace("   \t  ", None)]
-    #[case::rejects_dots_only("...", None)]
-    #[case::rejects_traversal_only("../../..", None)]
-    #[case::rejects_control_only("\r\n\0", None)]
-    fn extract_and_validate_filename_cases(
-        #[case] raw: &str,
-        #[case] expected: Option<&str>,
-    ) -> anyhow::Result<()> {
-        match expected {
-            Some(name) => assert_eq!(extract_and_validate_filename(raw)?, name),
-            None => assert!(matches!(
-                extract_and_validate_filename(raw),
-                Err(TransferError::Invalid(_))
-            )),
-        }
-        Ok(())
-    }
-
     #[test]
     fn resolve_and_enforce_upload_policy_enforces_strict_allowlist_and_extension()
     -> anyhow::Result<()> {
@@ -206,7 +179,7 @@ mod tests {
         let pdf_prefix = b"%PDF-1.7\nhello world";
 
         // First pass at init sanitizes `. .report.pdf` -> `.report.pdf`.
-        let init_name = extract_and_validate_filename(". .report.pdf")?;
+        let init_name = UploadFilename::try_from_path(". .report.pdf")?;
         assert_eq!(init_name, ".report.pdf");
 
         // Part-1 MIME policy enforcement MUST preserve `.report.pdf` instead of stripping the
@@ -221,7 +194,7 @@ mod tests {
         assert_eq!(part1_mime, "application/pdf");
 
         // Similarly, `. .` -> `.` on init must NOT be rejected as empty on part-1 MIME enforcement.
-        let dot_init = extract_and_validate_filename(". .")?;
+        let dot_init = UploadFilename::try_from_path(". .")?;
         assert_eq!(dot_init, ".");
         let (dot_name, dot_mime) =
             enforce_upload_mime_policy(dot_init.as_str(), None, pdf_prefix, true)?;

@@ -30,7 +30,6 @@ uuid = { workspace = true }
 myctx-test-basics = { workspace = true }
 myctx-test-database = { workspace = true }
 myctx-test-stores = { workspace = true }
-rstest = { workspace = true }
 sqlx = { workspace = true, features = ["macros", "uuid"] }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }

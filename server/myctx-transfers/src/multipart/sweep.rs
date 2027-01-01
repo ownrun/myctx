@@ -112,7 +112,7 @@ impl FileTransfers {
             Ok(upload) => upload,
             Err(err) => {
                 // `resume_session_upload` has logged the other causes.
-                if let UploadError::App(err) = err {
+                if let UploadError::Transfer(err) = err {
                     tracing::warn!(
                         upload_id = %session.id,
                         store = %session.store_name,
@@ -232,11 +232,7 @@ impl FileTransfers {
         session: &UploadSession,
         stats: &mut MultipartSweepStats,
     ) {
-        let upload_store = self
-            .registry
-            .as_ref()
-            .and_then(|reg| reg.multipart_upload_store(&session.store_name));
-        let Some(upload_store) = upload_store else {
+        let Some(upload_store) = self.multipart_upload_store(&session.store_name) else {
             tracing::warn!(
                 upload_id = %session.id,
                 store = %session.store_name,
@@ -288,7 +284,7 @@ impl FileTransfers {
                     before: MultipartUploadStatus::AbortRequested,
                     ..
                 })) => {
-                    // File is published in context.record_versions -> NEVER delete S3 object!
+                    // The file is published, so its object in S3 must stay.
                     stats.object_committed_published += 1;
                     return;
                 }

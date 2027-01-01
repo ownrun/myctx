@@ -334,6 +334,23 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case::normal("scan-2026.pdf", Some("scan-2026.pdf"))]
+    #[case::traversal("../../etc/report.csv", Some("report.csv"))]
+    #[case::unicode_ru("паспорт 2026.pdf", Some("паспорт 2026.pdf"))]
+    #[case::rejects_empty("", None)]
+    #[case::rejects_whitespace("   \t  ", None)]
+    #[case::rejects_dots_only("...", None)]
+    #[case::rejects_traversal_only("../../..", None)]
+    #[case::rejects_control_only("\r\n\0", None)]
+    fn an_upload_is_named_after_the_last_part_of_its_path(
+        #[case] raw: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        let name = UploadFilename::try_from_path(raw).ok();
+        assert_eq!(name.as_ref().map(UploadFilename::as_str), expected);
+    }
+
     #[test]
     fn upload_filename_validates_the_final_unicode_basename() -> Result<(), UploadFilenameError> {
         let stem = "界".repeat(UploadFilename::MAX_CHARS - 4);

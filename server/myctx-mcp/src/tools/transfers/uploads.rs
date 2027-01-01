@@ -163,14 +163,7 @@ pub async fn upload_file(
         },
     )?;
     let filename = UploadFilename::try_new(&input.filename)?.into_inner();
-    let reason = AuditReason::try_new(&input.reason)?.into_inner();
-
-    let mime_type = input
-        .mime_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let reason = AuditReason::try_new(&input.reason)?;
 
     let files = deps.transfers.options();
     let max_blob_usize = usize::try_from(files.max_blob_bytes).unwrap_or(usize::MAX);
@@ -189,7 +182,7 @@ pub async fn upload_file(
             place,
             filename,
             bytes,
-            mime_type,
+            mime_type: input.mime_type,
             is_text,
             description: RecordText::try_entered(input.text.unwrap_or_default())?,
             reason,

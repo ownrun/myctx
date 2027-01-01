@@ -15,7 +15,7 @@ use myctx_blobs::multipart_uploads::{
 use myctx_database::ServiceError;
 use myctx_database::transfers::multipart::complete::{JoinedParts, note_joined_parts};
 use myctx_database::transfers::multipart::{SavedPart, UploadSession};
-use myctx_types::Sha256Hex;
+use myctx_types::{Sha256Hex, StoreName, UploadUuid};
 
 use crate::FileTransfers;
 use crate::error::{TransferError, UploadError, UploadErrorCode};
@@ -33,6 +33,13 @@ const UPLOAD_LOST: &str = "The storage no longer has this upload. Start a new on
 /// The same answer if it never existed and if it belongs to somebody else.
 fn no_such_upload() -> TransferError {
     TransferError::NotFound("Upload session not found.".to_string())
+}
+
+/// The answer to the person does not depend on it, and the sweeper looks at the upload again.
+fn log_unsaved<T>(upload_id: UploadUuid, saved: Result<T, ServiceError>) {
+    if let Err(err) = saved {
+        tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to record upload state; sweeper will reconcile");
+    }
 }
 
 /// The SHA-256 that a client expects, from the text that it sent. A blank text is none.
@@ -80,9 +87,14 @@ impl FileTransfers {
     }
 
     fn default_multipart_upload_store(&self) -> Option<MultipartUploadStore> {
-        let registry = self.registry.as_ref()?;
-        let upload_store = registry.multipart_upload_store(registry.default_store_name())?;
+        let upload_store =
+            self.multipart_upload_store(self.registry.as_ref()?.default_store_name())?;
         upload_store.accepts_uploads().then_some(upload_store)
+    }
+
+    /// `None` if the settings have no store in S3 with this name.
+    fn multipart_upload_store(&self, name: &StoreName) -> Option<MultipartUploadStore> {
+        self.registry.as_ref()?.multipart_upload_store(name)
     }
 
     /// The person only gets to know that the settings changed. The log says what the administrator can put back.
@@ -104,11 +116,7 @@ impl FileTransfers {
                 "The storage settings of the server changed, so this upload cannot go on. Start a new one, or ask your administrator. If you used a link, ask for a new link.",
             )
         };
-        let Some(upload_store) = self
-            .registry
-            .as_ref()
-            .and_then(|registry| registry.multipart_upload_store(&session.store_name))
-        else {
+        let Some(upload_store) = self.multipart_upload_store(&session.store_name) else {
             return Err(settings_changed("the settings have no such store in S3"));
         };
         if require_writable_policy && !upload_store.accepts_uploads() {
