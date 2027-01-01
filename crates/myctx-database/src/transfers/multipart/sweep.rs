@@ -117,18 +117,6 @@ pub async fn find_abort_requested(
     .await
 }
 
-/// Which column cannot be read. What is below it in the error can contain the value.
-fn unreadable_column(err: &ServiceError) -> String {
-    match err {
-        ServiceError::Internal(cause) => cause.to_string(),
-        ServiceError::Database(cause) => match cause.downcast_ref() {
-            Some(sqlx::Error::ColumnDecode { index, .. }) => format!("cannot read column {index}"),
-            _ => err.to_string(),
-        },
-        _ => err.to_string(),
-    }
-}
-
 /// One that cannot be read does not stop the others. It goes to the end of the line, so that the next pass takes others.
 async fn read_sessions(
     pools: &DbPools,
@@ -142,7 +130,7 @@ async fn read_sessions(
             Ok(session) => Some(session),
             Err(err) => {
                 let upload_id = row.get("id");
-                tracing::error!(%upload_id, error = %unreadable_column(&err), "the sweeper skips an upload that it cannot read");
+                tracing::error!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "the sweeper skips an upload that it cannot read");
                 unreadable.push(upload_id);
                 None
             }
