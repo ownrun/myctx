@@ -1,13 +1,14 @@
+//! What an assistant filled in for a new connected account, until the person opens its setup link.
+
 use jiff::Timestamp;
-use myctx_caller::ServiceError;
-use myctx_database::from_sqlx;
+use myctx_caller::{Caller, ServiceError};
 use myctx_secret::SecretText;
-use myctx_types::{ConnectedAccountUuid, ConnectorKind, SyncMode, TokenHash, UserId};
+use myctx_types::{ConnectedAccountUuid, ConnectorKind, SyncMode, TokenHash};
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 
-use crate::Connections;
+use crate::{Database, from_sqlx};
 
 /// The part of a setup link that opens the draft, once and only for its owner. Any text can be one, only
 /// [`ConnectedAccountDraft::consume`] knows if it is real.
@@ -47,15 +48,15 @@ pub struct ConnectedAccountDraft {
 impl ConnectedAccountDraft {
     pub async fn mint(
         self,
-        Connections { pools, .. }: &Connections,
-        owner: UserId,
+        Database { pools, .. }: &Database,
+        caller: &Caller,
     ) -> Result<(DraftToken, Timestamp), ServiceError> {
         let token = DraftToken::new(SecretText::generate());
         let expiry = sqlx::query_scalar::<_, Option<jiff_sqlx::Timestamp>>(
             "SELECT mcp.issue_setup_draft($1,$2,$3)",
         )
         .bind(token.hash().to_bytes())
-        .bind(owner.as_uuid())
+        .bind(caller.user_id().as_uuid())
         .bind(Json(self))
         .fetch_one(pools.system())
         .await
@@ -67,8 +68,8 @@ impl ConnectedAccountDraft {
     }
 
     pub async fn consume(
-        Connections { pools, .. }: &Connections,
-        owner: UserId,
+        Database { pools, .. }: &Database,
+        caller: &Caller,
         token: &DraftToken,
     ) -> Result<Option<Self>, ServiceError> {
         if token.as_ref().expose().trim().len() != 43 {
@@ -76,7 +77,7 @@ impl ConnectedAccountDraft {
         }
         let draft: Option<Json<Self>> = sqlx::query_scalar("SELECT mcp.take_setup_draft($1,$2)")
             .bind(token.hash().to_bytes())
-            .bind(owner.as_uuid())
+            .bind(caller.user_id().as_uuid())
             .fetch_one(pools.system())
             .await
             .map_err(from_sqlx)?;

@@ -3121,7 +3121,6 @@ dependencies = [
  "myctx-test-database",
  "myctx-transfers",
  "myctx-types",
- "nutype",
  "rstest",
  "serde",
  "serde_json",

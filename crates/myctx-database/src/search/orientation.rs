@@ -5,12 +5,12 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_types::{CircleName, RecordLevel};
 
 use crate::Database;
-use crate::access::accounts::{MyAccount, my_accounts_in_tx};
 use crate::access::circles::{CircleMemberRow, load_members_by_circle};
 use crate::access::{
     MemberOrder, MyCircleRow, WhoamiRow, load_my_circles, load_my_level, load_whoami,
     only_selected_in_tx,
 };
+use crate::connected_accounts::assistants::{MyAccount, my_accounts_in_tx};
 use crate::search::catalog::{
     CatalogRow, ExpiringDocumentRow, PrefixSummary, RecentRecordRow, load_catalog,
     load_expiring_soon, load_prefixes, load_recent_records,

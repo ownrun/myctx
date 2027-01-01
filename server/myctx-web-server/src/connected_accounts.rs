@@ -13,7 +13,6 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_connector_host::Settings;
-use myctx_connector_host::draft::{ConnectedAccountDraft, DraftToken};
 use myctx_connector_host::store::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
     ConnectedAccountRecord, delete_connected_account_with_audit, explain_mail_changes,
@@ -37,10 +36,11 @@ pub use myctx_console_api::connected_accounts::{
     ConnectedAccountDefaultsView, ConnectedAccountView,
 };
 use myctx_console_api::endpoints;
-use myctx_database::access::accounts::{
+use myctx_database::changes::open_request;
+use myctx_database::connected_accounts::assistants::{
     AssistantSettings, assistant_settings, set_account_access, set_assistant_account,
 };
-use myctx_database::changes::open_request;
+use myctx_database::connected_accounts::drafts::{ConnectedAccountDraft, DraftToken};
 use myctx_identity::WebSessionUser;
 use myctx_types::{
     AssistantAction, ConnectedAccountUuid, ConnectorKind, ConnectorSettings, MailChangeState,
@@ -271,7 +271,7 @@ async fn get_api_draft(
         .connected_accounts
         .as_ref()
         .ok_or_else(connected_accounts_disabled_response)?;
-    match ConnectedAccountDraft::consume(&state.connections, session.user_id, &tok).await? {
+    match ConnectedAccountDraft::consume(&state.database, &session.caller(), &tok).await? {
         Some(draft) => Ok(api_json(
             StatusCode::OK,
             &DraftEnvelope {
