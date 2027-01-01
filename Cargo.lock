@@ -2881,7 +2881,6 @@ dependencies = [
  "nutype",
  "pbkdf2",
  "rand 0.10.5",
- "rstest",
  "serde",
  "serde_json",
  "sha2 0.11.3",
