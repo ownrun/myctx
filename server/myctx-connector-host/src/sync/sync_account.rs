@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::accounts::{ConnectedAccountRecord, get_user_connected_account, open_login};
 use crate::error::ConnectedAccountError;
 use crate::sync::claim::{SYNC_TIMEOUT, SyncClaim};
-use crate::sync::{ConnectedAccountSyncEngine, SYNC_ACTOR, SyncAuditContext};
+use crate::sync::{ConnectedAccountSyncEngine, SyncAuditContext};
 
 /// Summary returned after syncing one connected account.
 #[derive(Debug, Clone)]
@@ -36,6 +36,9 @@ pub struct SyncOutcome {
     pub skipped_filtered: u32,
     pub skipped_oversized: u32,
 }
+
+/// The app that the history shows for a sync.
+const SYNC_ACTOR: &str = "email-sync";
 
 /// A sync may only read and write documents and files, whoever started it.
 fn background_sync_scopes() -> Result<EffectiveScopes> {
