@@ -2,7 +2,7 @@ mod mail;
 mod paperless;
 
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_connector_host::store::get_user_connected_account;
+use myctx_connector_host::accounts::get_user_connected_account;
 use myctx_connector_host::sync::{
     DraftFor, ImportOptions, ImportOutcome, ImportRequest, NewDraft, NoPage, TestFailure,
     account_of_item,

@@ -6,15 +6,15 @@
 //! opens only for the same connection, person and server. A connector gets it for one call and saves nothing itself. This
 //! crate saves what the connector returns.
 
+pub mod accounts;
 mod connectors;
-pub mod crypto;
 mod error;
 pub mod options;
 pub mod store;
 pub mod sync;
 
+pub use accounts::{ConnectedAccountRecord, LoginChange};
 pub use connectors::Connectors;
-pub use crypto::LoginBinding;
 pub use error::service_error;
 use myctx_caller::ServiceError;
 use myctx_connector_api::{Connector, Items};
@@ -25,12 +25,11 @@ use myctx_database::db::DbPools;
 use myctx_sealing::Keys;
 use myctx_types::ConnectorKind;
 use serde_json::Value;
-pub use store::{ConnectedAccountRecord, LoginChange};
+pub use store::{ConnectedAccountImportStats, ConnectedAccountImportedEmailSummary, LoginBinding};
 pub use sync::{
-    ConnectedAccountImportStats, ConnectedAccountImportedEmailSummary, ConnectedAccountSyncEngine,
-    ConnectedAccountsHandle, EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit,
-    EmailFeedOutcome, EmailFeedRequest, EmailImportStatus, EmailThreadMember, SyncAuditContext,
-    SyncOutcome, query_connected_account_import_stats,
+    ConnectedAccountSyncEngine, ConnectedAccountsHandle, EmailFeedConnectedAccountStatus,
+    EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailImportStatus,
+    EmailThreadMember, SyncAuditContext, SyncOutcome, query_connected_account_import_stats,
 };
 
 /// The connections of people to other systems. It works also while the sync is off.

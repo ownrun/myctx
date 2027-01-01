@@ -36,18 +36,17 @@ use myctx_transfers::FileStore;
 use myctx_types::{ConnectedAccountUuid, ConnectorKind, ExternalKey, RecordUuid, UserId};
 pub use passwords::{
     ITEM_CHANGED, ListedSecret, PasswordAnswer, PasswordForAssistant, PasswordRequest,
-    SavedPasswordList,
+    SavedPasswordList, seal_list_again,
 };
 pub use types::{
-    ConnectedAccountImportStats, ConnectedAccountImportedEmailSummary, ConnectedAccountsHandle,
-    EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit, EmailFeedOutcome,
-    EmailFeedRequest, EmailImportStatus, EmailThreadMember, ImportEmailStatus, ImportOptions,
-    ImportOutcome, ImportRequest, Original, PreviewOutcome, SyncAuditContext, SyncOutcome,
-    ThreadMail, ThreadOutcome,
+    ConnectedAccountsHandle, EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit,
+    EmailFeedOutcome, EmailFeedRequest, EmailImportStatus, EmailThreadMember, ImportEmailStatus,
+    ImportOptions, ImportOutcome, ImportRequest, Original, PreviewOutcome, SyncAuditContext,
+    SyncOutcome, ThreadMail, ThreadOutcome,
 };
 
+use crate::accounts::{ConnectedAccountRecord, get_user_connected_account, open_login};
 use crate::options::SyncOptions;
-use crate::store::{ConnectedAccountRecord, get_user_connected_account};
 use crate::sync::cache::{
     FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
 };
@@ -232,7 +231,7 @@ impl ConnectedAccountSyncEngine {
                 system.wording().paused,
             ));
         }
-        let login = connected_account.open_login(&self.keys)?;
+        let login = open_login(&connected_account, &self.keys)?;
         Ok((connected_account, system, login))
     }
 }

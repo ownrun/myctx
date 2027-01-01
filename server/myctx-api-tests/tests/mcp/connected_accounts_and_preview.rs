@@ -4,9 +4,9 @@ use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_caller::{Caller, ServiceError};
 use myctx_connector_host::Connections;
-use myctx_connector_host::store::get_user_connected_account;
+use myctx_connector_host::accounts::get_user_connected_account;
 use myctx_test_server::fixtures::{
-    TestServer, assert_no_store_headers, extract_location_url, extract_query_params,
+    TestServer, WebClient, assert_no_store_headers, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
 use myctx_test_server::mocks::{NO_ANSWER, mock_connectors};
@@ -704,6 +704,7 @@ pub async fn connected_accounts_ui_and_sync(
     );
     assert_eq!(edit_body["connected_account"]["consecutive_errors"], 0);
     assert!(edit_body["connected_account"]["next_sync_at"].is_null());
+    check_what_a_new_login_changes(env, &alice_web, connected_account_id).await?;
 
     // Run /test immediately after blank-password edit to prove encrypted password was preserved
     let test_after_body = alice_web
@@ -1140,6 +1141,47 @@ pub async fn connected_accounts_ui_and_sync(
 
 fn alice(env: &TestServer) -> Caller {
     crate::alice_with(env, EffectiveScopes::console_full())
+}
+
+/// The mailbox was synced, and then saved without a new password.
+async fn check_what_a_new_login_changes(
+    env: &TestServer,
+    alice: &WebClient<'_>,
+    connected_account_id: Uuid,
+) -> Result<()> {
+    let saved = async || -> Result<(i64, Value, Value)> {
+        Ok(sqlx::query_as(
+            "SELECT (SELECT count(*) FROM ingest.sync_places WHERE connected_account_id = $1),
+                    details -> 'password_rotated', details -> 'endpoint_changed'
+             FROM ingest.audit_log
+             WHERE connected_account_id = $1 AND action = 'connected_account.updated' ORDER BY id DESC LIMIT 1",
+        )
+        .bind(connected_account_id)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?)
+    };
+    let (places, password_is_new, server_is_new) = saved().await?;
+    assert!(places > 0, "the sync starts again for the same login");
+    assert_eq!(
+        (password_is_new, server_is_new),
+        (json!(false), json!(false))
+    );
+    // The next sync starts again. The last login is the first one, for the checks that follow.
+    for (host, password, other_server) in [
+        ("imap.gmail.com", "another-app-pw", false),
+        ("imap.example.com", "another-app-pw", true),
+        ("imap.gmail.com", "super-secret-app-pw", true),
+    ] {
+        let payload = imap_connected_account_payload("Alice Private Inbox Updated", host, password);
+        let path = format!("/api/connected-accounts/{connected_account_id}");
+        alice.put_json(&path, payload, StatusCode::OK).await?;
+        assert_eq!(
+            saved().await?,
+            (0, json!(true), json!(other_server)),
+            "{host}"
+        );
+    }
+    Ok(())
 }
 
 async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) -> Result<()> {

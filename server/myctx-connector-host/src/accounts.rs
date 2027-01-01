@@ -1,0 +1,269 @@
+//! The connected accounts of people, with what only a connector can read in them: the settings and the login.
+
+use myctx_caller::{Caller, ServiceError};
+use myctx_connector_api::{Connector, Login, Settings};
+use myctx_database::connected_accounts::audit::{ConnectedAccountAuditMeta, ConnectedAccountOwner};
+use myctx_sealing::Keys;
+use myctx_types::{AccountAccess, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind};
+
+use crate::Connections;
+use crate::error::service_error;
+use crate::store::{
+    self, AccountFields, ChangedConnectedAccount, CheckedSettings, DecidedLogin, LockedAccount,
+    LoginBinding, NewConnectedAccount,
+};
+
+pub type ConnectedAccountRecord = store::ConnectedAccountRecord<Settings>;
+
+/// A new connected account, or a change of one. A new connected account needs a new login.
+pub struct ConnectedAccountChange {
+    pub name: ConnectedAccountName,
+    pub kind: ConnectorKind,
+    /// Checked by [`Connections::check_settings`].
+    pub settings: Settings,
+    pub login: LoginChange,
+    pub enabled: bool,
+    /// Only for a new connected account. Without a value it gets the default of its kind. `myctx-database` changes it.
+    pub assistant_access: Option<AccountAccess>,
+}
+
+#[derive(Debug, Clone)]
+pub enum LoginChange {
+    /// Its connector checks it before it is saved.
+    New(Login),
+    /// Refused if the settings name another server. `username` is the name in the login, if it has one, and can be new.
+    Keep { username: Option<String> },
+}
+
+pub fn open_login(
+    connected_account: &ConnectedAccountRecord,
+    keys: &Keys,
+) -> Result<Login, ServiceError> {
+    connected_account
+        .open_login(keys, &connected_account.settings.endpoint)
+        .map(Login::from_json)
+}
+
+pub(crate) fn login_binding(connected_account: &ConnectedAccountRecord) -> LoginBinding {
+    connected_account.login_binding(&connected_account.settings.endpoint)
+}
+
+fn checked(settings: &Settings) -> CheckedSettings<'_> {
+    CheckedSettings {
+        saved: &settings.saved,
+        endpoint: &settings.endpoint,
+        sync_mode: settings.sync_mode,
+        noted: &settings.noted,
+    }
+}
+
+pub async fn list_user_connected_accounts(
+    connections: &Connections,
+    caller: &Caller,
+) -> Result<Vec<ConnectedAccountRecord>, ServiceError> {
+    store::list_user_connected_accounts(connections, caller)
+        .await?
+        .into_iter()
+        .map(|saved| connections.systems.read_account(saved))
+        .collect()
+}
+
+pub async fn get_user_connected_account(
+    connections: &Connections,
+    caller: &Caller,
+    connected_account_id: ConnectedAccountUuid,
+) -> Result<Option<ConnectedAccountRecord>, ServiceError> {
+    store::get_user_connected_account(connections, caller, connected_account_id)
+        .await?
+        .map(|saved| connections.systems.read_account(saved))
+        .transpose()
+}
+
+/// Returns the connected account and its username, if its login has one.
+pub async fn create_connected_account_with_limit(
+    Connections {
+        pools,
+        keys,
+        systems,
+    }: &Connections,
+    caller: &Caller,
+    owner: ConnectedAccountOwner<'_>,
+    max_connected_accounts_per_user: usize,
+    change: ConnectedAccountChange,
+    audit_meta: ConnectedAccountAuditMeta<'_>,
+) -> Result<(ConnectedAccountRecord, Option<String>), ServiceError> {
+    let ConnectedAccountChange {
+        name,
+        kind,
+        settings,
+        login,
+        enabled,
+        assistant_access,
+    } = change;
+    let LoginChange::New(login) = login else {
+        return Err(ServiceError::Invalid(
+            "New connected accounts require credentials matching the kind of connected account."
+                .into(),
+        ));
+    };
+    let system = systems.get(kind)?;
+    let login = system.check_login(&login).map_err(service_error)?;
+    let username = username_of(system, &login)?;
+    let new = NewConnectedAccount {
+        fields: AccountFields {
+            name,
+            kind,
+            settings: checked(&settings),
+            enabled,
+        },
+        login: login.as_ref(),
+        assistant_access,
+    };
+    let created = store::create_connected_account(
+        pools,
+        keys,
+        caller,
+        owner,
+        max_connected_accounts_per_user,
+        new,
+        audit_meta,
+    )
+    .await?;
+    Ok((created.with_settings(|_, _| Ok(settings))?, username))
+}
+
+/// Returns the same as [`create_connected_account_with_limit`], or `None` if the caller has no such connected account.
+pub async fn update_connected_account_tx(
+    Connections {
+        pools,
+        keys,
+        systems,
+    }: &Connections,
+    caller: &Caller,
+    owner: ConnectedAccountOwner<'_>,
+    connected_account_id: ConnectedAccountUuid,
+    change: ConnectedAccountChange,
+    audit_meta: ConnectedAccountAuditMeta<'_>,
+) -> Result<Option<(ConnectedAccountRecord, Option<String>)>, ServiceError> {
+    let ConnectedAccountChange {
+        name,
+        kind,
+        settings,
+        login,
+        enabled,
+        assistant_access,
+    } = change;
+    if assistant_access.is_some() {
+        return Err(ServiceError::Invalid(
+            "What assistants may do with a saved connected account has a request of its own."
+                .into(),
+        ));
+    }
+    let fields = AccountFields {
+        name,
+        kind,
+        settings: checked(&settings),
+        enabled,
+    };
+    let mut username = None;
+    let updated = store::update_connected_account(
+        pools,
+        keys,
+        caller,
+        owner,
+        ChangedConnectedAccount {
+            id: connected_account_id,
+            fields,
+        },
+        audit_meta,
+        |saved| {
+            let system = systems.get(kind)?;
+            let decided = decide_login(system, connected_account_id, &saved, &settings, login)?;
+            username = username_of(system, &decided.0)?;
+            Ok(decided.1)
+        },
+    )
+    .await?;
+    updated
+        .map(|updated| Ok((updated.with_settings(|_, _| Ok(settings))?, username)))
+        .transpose()
+}
+
+/// The login from now on, in the form of its connector and in the form that is saved.
+fn decide_login(
+    system: &dyn Connector,
+    connected_account_id: ConnectedAccountUuid,
+    saved: &LockedAccount<'_>,
+    settings: &Settings,
+    change: LoginChange,
+) -> Result<(Login, DecidedLogin), ServiceError> {
+    let previous = match system.read_settings(saved.settings.clone()) {
+        Ok(previous) => Some(previous),
+        Err(error) => {
+            tracing::warn!(%connected_account_id, %error, "replacing settings that cannot be read");
+            None
+        }
+    };
+    let endpoint_changed = previous.is_none_or(|previous| previous.endpoint != settings.endpoint);
+    let login_changed = matches!(change, LoginChange::New(_));
+    let login = match change {
+        LoginChange::New(login) => system.check_login(&login).map_err(service_error)?,
+        // Otherwise a new address could send the saved login to somebody else.
+        LoginChange::Keep { .. } if endpoint_changed => {
+            return Err(ServiceError::Invalid(
+                system.wording().login_for_other_server.to_string(),
+            ));
+        }
+        LoginChange::Keep { username } => {
+            kept_login(system, connected_account_id, saved, username.as_deref())?
+        }
+    };
+    let decided = DecidedLogin {
+        login: login.as_ref().clone(),
+        endpoint_changed,
+        has_places: system.finds_new().is_some(),
+        login_changed,
+        login_changed_field: system.wording().login_changed_field,
+    };
+    Ok((login, decided))
+}
+
+pub(crate) fn username_of(
+    system: &dyn Connector,
+    login: &Login,
+) -> Result<Option<String>, ServiceError> {
+    system
+        .usernames()
+        .map(|usernames| usernames.name(login))
+        .transpose()
+        .map_err(service_error)
+}
+
+/// The saved login with the username that somebody entered. A login without a username stays as it is.
+fn kept_login(
+    system: &dyn Connector,
+    connected_account_id: ConnectedAccountUuid,
+    saved: &LockedAccount<'_>,
+    username: Option<&str>,
+) -> Result<Login, ServiceError> {
+    let username = system
+        .usernames()
+        .map(|usernames| (usernames, username.unwrap_or_default().trim()));
+    if username.as_ref().is_some_and(|(_, name)| name.is_empty()) {
+        return Err(ServiceError::Invalid(
+            "Username must not be empty.".to_string(),
+        ));
+    }
+    let login = saved
+        .open_login()
+        .map(Login::from_json)
+        .and_then(|login| system.check_login(&login).map_err(service_error))
+        .map_err(|err| {
+            tracing::warn!(%connected_account_id, error = ?err, "failed to open the saved login");
+            ServiceError::Invalid(system.wording().login_lost.to_string())
+        })?;
+    match username {
+        Some((usernames, name)) => usernames.rename(&login, name).map_err(service_error),
+        None => Ok(login),
+    }
+}

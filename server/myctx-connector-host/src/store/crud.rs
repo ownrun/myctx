@@ -1,43 +1,39 @@
 use myctx_caller::{Caller, ServiceError};
-use myctx_connector_api::{Connector, Login};
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
     insert_connected_account_audit_in_tx,
 };
+use myctx_database::db::DbPools;
 use myctx_database::records::texts::RowSealed as _;
 use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, from_sqlx};
 use myctx_sealing::Keys;
-use myctx_sealing::SealedValue;
 use myctx_types::{
     AccountAccess, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, UserId,
 };
 use serde_json::{Map, Value};
 use sqlx::Row;
 
-use crate::crypto::LoginBinding;
-use crate::error::service_error;
-use crate::store::types::{ConnectedAccountChange, ConnectedAccountRecord, LoginChange};
-use crate::{Connections, Connectors};
+use crate::Connections;
+use crate::store::logins::LoginBinding;
+use crate::store::types::{
+    AccountFields, ChangedConnectedAccount, CheckedSettings, ConnectedAccountRecord, DecidedLogin,
+    LockedAccount, NewConnectedAccount,
+};
 
 /// For the ID of a person, so that two new connected accounts cannot both be the last one that is allowed.
 const CONNECTED_ACCOUNT_QUOTA_LOCK: i64 = 0x6c63_7371;
 
 /// Parse a row with every column of `ingest.connected_accounts`.
 pub fn parse_connected_account_row(
-    systems: &Connectors,
     row: &sqlx::postgres::PgRow,
-) -> Result<ConnectedAccountRecord, ServiceError> {
-    let owner_user_id: UserId = row.entity_uuid("owner_user_id")?;
-    let kind: ConnectorKind = row.validated("kind")?;
-    let settings = systems.read_settings(kind, row.get("config"))?;
-
+) -> Result<ConnectedAccountRecord<Value>, ServiceError> {
     Ok(ConnectedAccountRecord {
         id: row.entity_uuid("id")?,
-        owner_user_id,
+        owner_user_id: row.entity_uuid("owner_user_id")?,
         name: row.validated("name")?,
-        kind,
-        settings,
-        login: row.sealed("login")?,
+        kind: row.validated("kind")?,
+        settings: row.get("config"),
+        login: row.sealed("login")?.into(),
         enabled: row.get("enabled"),
         assistant_access: row.validated("assistant_access")?,
         changes_explained: row.opt_timestamp("changes_explained_at").is_some(),
@@ -64,9 +60,9 @@ macro_rules! account_columns {
 
 /// Row rules limit every query here to the connected accounts of the caller.
 pub async fn list_user_connected_accounts(
-    Connections { pools, systems, .. }: &Connections,
+    Connections { pools, .. }: &Connections,
     caller: &Caller,
-) -> Result<Vec<ConnectedAccountRecord>, ServiceError> {
+) -> Result<Vec<ConnectedAccountRecord<Value>>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
     let rows = sqlx::query(concat!(
         "SELECT ",
@@ -77,16 +73,14 @@ pub async fn list_user_connected_accounts(
     .await
     .map_err(from_sqlx)?;
     tx.commit().await?;
-    rows.iter()
-        .map(|row| parse_connected_account_row(systems, row))
-        .collect()
+    rows.iter().map(parse_connected_account_row).collect()
 }
 
 pub async fn get_user_connected_account(
-    Connections { pools, systems, .. }: &Connections,
+    Connections { pools, .. }: &Connections,
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
-) -> Result<Option<ConnectedAccountRecord>, ServiceError> {
+) -> Result<Option<ConnectedAccountRecord<Value>>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
     let row = sqlx::query(concat!(
         "SELECT ",
@@ -98,9 +92,7 @@ pub async fn get_user_connected_account(
     .await
     .map_err(from_sqlx)?;
     tx.commit().await?;
-    row.as_ref()
-        .map(|row| parse_connected_account_row(systems, row))
-        .transpose()
+    row.as_ref().map(parse_connected_account_row).transpose()
 }
 
 /// The answer to a change that gives two connected accounts of a person the same name.
@@ -113,16 +105,14 @@ fn name_taken(name: &ConnectedAccountName) -> impl FnOnce(sqlx::Error) -> Servic
 }
 
 fn connected_account_audit_details(
-    connected_account: &ConnectedAccountRecord,
+    connected_account: &ConnectedAccountRecord<Value>,
+    settings: CheckedSettings<'_>,
 ) -> Map<String, Value> {
-    let mut details = connected_account.settings.noted.clone();
+    let mut details = settings.noted.clone();
     details.extend([
         ("name".to_owned(), connected_account.name.as_str().into()),
         ("kind".to_owned(), connected_account.kind.as_str().into()),
-        (
-            "sync_mode".to_owned(),
-            connected_account.settings.sync_mode.as_str().into(),
-        ),
+        ("sync_mode".to_owned(), settings.sync_mode.as_str().into()),
         ("enabled".to_owned(), connected_account.enabled.into()),
         (
             "assistant_access".to_owned(),
@@ -132,42 +122,34 @@ fn connected_account_audit_details(
     details
 }
 
+/// The settings are checked by a connector, and name the server that gets the login.
+///
 /// Encrypt the login for its server and save a new connected account, unless its owner already has
 /// `max_connected_accounts_per_user`. One transaction checks the limit, inserts the connected account
 /// and records `connected_account.created` in `ingest.audit_log`. An advisory
 /// lock per owner keeps two new connected accounts from passing the limit together.
-/// Returns the connected account and its username, if its login has one.
-pub async fn create_connected_account_with_limit(
-    Connections {
-        pools,
-        keys,
-        systems,
-    }: &Connections,
+pub async fn create_connected_account(
+    pools: &DbPools,
+    keys: &Keys,
     caller: &Caller,
     owner: ConnectedAccountOwner<'_>,
     max_connected_accounts_per_user: usize,
-    change: ConnectedAccountChange,
+    new: NewConnectedAccount<'_>,
     audit_meta: ConnectedAccountAuditMeta<'_>,
-) -> Result<(ConnectedAccountRecord, Option<String>), ServiceError> {
-    let ConnectedAccountChange {
-        name,
-        kind,
-        settings,
+) -> Result<ConnectedAccountRecord<Value>, ServiceError> {
+    let NewConnectedAccount {
+        fields:
+            AccountFields {
+                name,
+                kind,
+                settings,
+                enabled,
+            },
         login,
-        enabled,
         assistant_access,
-    } = change;
-    let LoginChange::New(login) = login else {
-        return Err(ServiceError::Invalid(
-            "New connected accounts require credentials matching the kind of connected account."
-                .into(),
-        ));
-    };
+    } = new;
     let id = ConnectedAccountUuid::now_v7();
-    let system = systems.get(kind)?;
-    let login = system.check_login(&login).map_err(service_error)?;
-    let username = username_of(system, &login)?;
-    let login = LoginBinding::new(id, owner.id, &settings.endpoint).seal(keys, &login)?;
+    let login = LoginBinding::new(id, owner.id, settings.endpoint).seal(keys, login)?;
     let mut tx = pools.begin_write_tx(caller).await?;
 
     tx.lock(
@@ -200,7 +182,7 @@ pub async fn create_connected_account_with_limit(
         .bind(owner.id.as_uuid())
         .bind(name.as_str())
         .bind(kind.as_str())
-        .bind(&settings.saved)
+        .bind(settings.saved)
         .bind(login.as_bytes())
         .bind(enabled)
         .bind(
@@ -211,7 +193,7 @@ pub async fn create_connected_account_with_limit(
         .fetch_one(&mut *tx)
         .await
         .map_err(name_taken(&name))?;
-    let created = parse_connected_account_row(systems, &row)?;
+    let created = parse_connected_account_row(&row)?;
 
     insert_connected_account_audit_in_tx(
         &mut tx,
@@ -219,84 +201,39 @@ pub async fn create_connected_account_with_limit(
         created.id,
         ConnectedAccountAuditAction::ConnectedAccountCreated,
         audit_meta,
-        connected_account_audit_details(&created).into(),
+        connected_account_audit_details(&created, settings).into(),
     )
     .await?;
 
     tx.commit().await?;
-    Ok((created, username))
-}
-
-pub(crate) fn username_of(
-    system: &dyn Connector,
-    login: &Login,
-) -> Result<Option<String>, ServiceError> {
-    system
-        .usernames()
-        .map(|usernames| usernames.name(login))
-        .transpose()
-        .map_err(service_error)
-}
-
-/// The saved login with the username that somebody entered. A login without a username stays as it is.
-fn kept_login(
-    system: &dyn Connector,
-    binding: &LoginBinding,
-    keys: &Keys,
-    saved: &SealedValue,
-    username: Option<&str>,
-) -> Result<Login, ServiceError> {
-    let username = system
-        .usernames()
-        .map(|usernames| (usernames, username.unwrap_or_default().trim()));
-    if username.as_ref().is_some_and(|(_, name)| name.is_empty()) {
-        return Err(ServiceError::Invalid(
-            "Username must not be empty.".to_string(),
-        ));
-    }
-    let login = binding
-        .open(keys, saved)
-        .and_then(|login| system.check_login(&login).map_err(service_error))
-        .map_err(|err| {
-            tracing::warn!(connected_account_id = %binding.place().connected_account, error = ?err, "failed to open the saved login");
-            ServiceError::Invalid(system.wording().login_lost.to_string())
-        })?;
-    match username {
-        Some((usernames, name)) => usernames.rename(&login, name).map_err(service_error),
-        None => Ok(login),
-    }
+    Ok(created)
 }
 
 /// Atomically lock the connected account row (`FOR UPDATE`), verify endpoint-swap credential rules against the
 /// locked state, encrypt a new login, update the
 /// row, forget the places of the sync if the server or the login changed, and record `connected_account.updated` in
 /// `ingest.audit_log`.
-pub async fn update_connected_account_tx(
-    Connections {
-        pools,
-        keys,
-        systems,
-    }: &Connections,
+///
+/// The settings are checked as in [`create_connected_account`]. `decide` gets the saved state and says which login the
+/// connected account has from now on.
+pub async fn update_connected_account(
+    pools: &DbPools,
+    keys: &Keys,
     caller: &Caller,
     owner: ConnectedAccountOwner<'_>,
-    connected_account_id: ConnectedAccountUuid,
-    change: ConnectedAccountChange,
+    ChangedConnectedAccount {
+        id: connected_account_id,
+        fields,
+    }: ChangedConnectedAccount<'_>,
     audit_meta: ConnectedAccountAuditMeta<'_>,
-) -> Result<Option<(ConnectedAccountRecord, Option<String>)>, ServiceError> {
-    let ConnectedAccountChange {
+    decide: impl FnOnce(LockedAccount<'_>) -> Result<DecidedLogin, ServiceError>,
+) -> Result<Option<ConnectedAccountRecord<Value>>, ServiceError> {
+    let AccountFields {
         name,
         kind,
         settings,
-        login: login_change,
         enabled,
-        assistant_access,
-    } = change;
-    if assistant_access.is_some() {
-        return Err(ServiceError::Invalid(
-            "What assistants may do with a saved connected account has a request of its own."
-                .into(),
-        ));
-    }
+    } = fields;
     let mut tx = pools.begin_write_tx(caller).await?;
     let existing = sqlx::query(
         "SELECT owner_user_id, kind, config, login
@@ -321,36 +258,23 @@ pub async fn update_connected_account_tx(
         ));
     }
 
-    let system = systems.get(kind)?;
     let existing_login = existing_row.sealed("login")?;
-    let previous = match system.read_settings(existing_row.get("config")) {
-        Ok(previous) => Some(previous),
-        Err(error) => {
-            tracing::warn!(%connected_account_id, %error, "replacing settings that cannot be read");
-            None
-        }
-    };
-    let endpoint_changed = previous.is_none_or(|previous| previous.endpoint != settings.endpoint);
-
-    let binding = LoginBinding::new(connected_account_id, owner_user_id, &settings.endpoint);
-    let login_changed = matches!(login_change, LoginChange::New(_));
-    let new_login = match login_change {
-        LoginChange::New(login) => system.check_login(&login).map_err(service_error)?,
-        // Otherwise a new address could send the saved login to somebody else.
-        LoginChange::Keep { .. } if endpoint_changed => {
-            return Err(ServiceError::Invalid(
-                system.wording().login_for_other_server.to_string(),
-            ));
-        }
-        LoginChange::Keep { username } => {
-            kept_login(system, &binding, keys, &existing_login, username.as_deref())?
-        }
-    };
-    let username = username_of(system, &new_login)?;
+    let binding = LoginBinding::new(connected_account_id, owner_user_id, settings.endpoint);
+    let DecidedLogin {
+        login,
+        endpoint_changed,
+        has_places,
+        login_changed,
+        login_changed_field,
+    } = decide(LockedAccount {
+        settings: existing_row.get("config"),
+        binding: &binding,
+        login: &existing_login,
+        keys,
+    })?;
     // The same login always encrypts to the same value.
-    let sealed_login = binding.seal(keys, &new_login)?;
-    let forget_places =
-        system.finds_new().is_some() && (endpoint_changed || sealed_login != existing_login);
+    let sealed_login = binding.seal(keys, &login)?;
+    let forget_places = has_places && (endpoint_changed || sealed_login != existing_login);
 
     let row = sqlx::query(concat!(
         "UPDATE ingest.connected_accounts
@@ -364,7 +288,7 @@ pub async fn update_connected_account_tx(
     ))
     .bind(connected_account_id.as_uuid())
     .bind(name.as_str())
-    .bind(&settings.saved)
+    .bind(settings.saved)
     .bind(sealed_login.as_bytes())
     .bind(enabled)
     .fetch_optional(&mut *tx)
@@ -374,7 +298,7 @@ pub async fn update_connected_account_tx(
     let Some(updated_row) = row else {
         return Ok(None);
     };
-    let updated = parse_connected_account_row(systems, &updated_row)?;
+    let updated = parse_connected_account_row(&updated_row)?;
 
     if forget_places {
         sqlx::query("DELETE FROM ingest.sync_places WHERE connected_account_id = $1")
@@ -384,12 +308,9 @@ pub async fn update_connected_account_tx(
             .map_err(from_sqlx)?;
     }
 
-    let mut details = connected_account_audit_details(&updated);
+    let mut details = connected_account_audit_details(&updated, settings);
     details.extend([
-        (
-            system.wording().login_changed_field.to_owned(),
-            login_changed.into(),
-        ),
+        (login_changed_field.to_owned(), login_changed.into()),
         ("endpoint_changed".to_owned(), endpoint_changed.into()),
     ]);
     insert_connected_account_audit_in_tx(
@@ -403,7 +324,7 @@ pub async fn update_connected_account_tx(
     .await?;
 
     tx.commit().await?;
-    Ok(Some((updated, username)))
+    Ok(Some(updated))
 }
 
 pub async fn toggle_connected_account_enabled_with_audit(

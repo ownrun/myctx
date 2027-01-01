@@ -11,9 +11,9 @@ use myctx_admin::users::{
     ownership_transfer_circle, ownership_transfer_document, update_user,
 };
 use myctx_caller::{Caller, ServiceError};
-use myctx_connector_host::store::{
+use myctx_connector_host::accounts::{
     ConnectedAccountChange, create_connected_account_with_limit, list_user_connected_accounts,
-    update_connected_account_tx,
+    open_login, update_connected_account_tx,
 };
 use myctx_connector_host::{Connections, Login, LoginChange};
 use myctx_database::connected_accounts::audit::{
@@ -769,8 +769,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     // The assistants of `dave` may not use it before the person allows it.
     assert_eq!(moved.assistant_access, AccountAccess::Ask);
     let moved_name = moved.name.clone();
-    let login: serde_json::Value = moved
-        .open_login(&env.keys)
+    let login: serde_json::Value = open_login(moved, &env.keys)
         .map_err(|e| anyhow::anyhow!("{e:?}"))?
         .read()?;
     assert_eq!(login["password"], "app-password-secret");

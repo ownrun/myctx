@@ -24,7 +24,7 @@ use myctx_types::{
 use serde_json::Value;
 use tokio::sync::{Mutex, watch};
 
-use crate::store::{ConnectedAccountRecord, get_user_connected_account};
+use crate::accounts::{ConnectedAccountRecord, get_user_connected_account, open_login};
 use crate::sync::claim::{SYNC_TIMEOUT, SyncClaim};
 use crate::sync::import::add_file_contents;
 use crate::sync::types::{SyncAuditContext, SyncOutcome};
@@ -382,7 +382,7 @@ impl ConnectedAccountSyncEngine {
             .system(connected_account.kind)?
             .finds_new()
             .context("this connected account has no sync")?;
-        let login = connected_account.open_login(&self.keys)?;
+        let login = open_login(connected_account, &self.keys)?;
         let connection = self.connection(connected_account, &login);
 
         let mut outcome = SyncOutcome {

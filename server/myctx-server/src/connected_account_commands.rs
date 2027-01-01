@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use myctx_caller::Caller;
 use myctx_config::stores;
 use myctx_config::{Config, DbRole};
-use myctx_connector_host::store::{
+use myctx_connector_host::accounts::{
     ConnectedAccountChange, create_connected_account_with_limit, list_user_connected_accounts,
     update_connected_account_tx,
 };

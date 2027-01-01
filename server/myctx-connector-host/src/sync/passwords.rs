@@ -25,11 +25,9 @@ use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 use uuid::Uuid;
 
-use crate::crypto::LoginBinding;
+use crate::accounts::{ConnectedAccountRecord, get_user_connected_account, login_binding};
 use crate::error::service_error;
-use crate::store::{
-    ConnectedAccountRecord, get_user_connected_account, parse_connected_account_row,
-};
+use crate::store::{LoginBinding, parse_connected_account_row};
 use crate::sync::ConnectedAccountSyncEngine;
 
 /// What the console shows while the phone asks.
@@ -102,16 +100,14 @@ const SIGN_IN: &str = "password sign-in";
 pub const ITEM_CHANGED: &str =
     "The item changed since the assistant asked. The assistant has to ask again.";
 
-impl LoginBinding {
-    /// The saved list, encrypted for another data key.
-    pub fn seal_list_again(
-        &self,
-        from: &Keys,
-        to: &Keys,
-        list: &SealedValue,
-    ) -> Result<SealedValue, ServiceError> {
-        self.seal_part(to, LIST, &self.open_part(from, LIST, list)?)
-    }
+/// The saved list, encrypted for another data key.
+pub fn seal_list_again(
+    binding: &LoginBinding,
+    from: &Keys,
+    to: &Keys,
+    list: &SealedValue,
+) -> Result<SealedValue, ServiceError> {
+    binding.seal_part(to, LIST, &binding.open_part(from, LIST, list)?)
 }
 
 /// So nobody can use the answer for one request for another one, or for the list.
@@ -271,9 +267,7 @@ impl ConnectedAccountSyncEngine {
         row: &PgRow,
     ) -> Result<SavedPasswordList, ServiceError> {
         let list = row.sealed("list")?;
-        let list = connected_account
-            .login_binding()
-            .open_part(&self.keys, LIST, &list)?;
+        let list = login_binding(connected_account).open_part(&self.keys, LIST, &list)?;
         Ok(SavedPasswordList {
             list: PasswordList::from_bytes(&list).map_err(service_error)?,
             read_at: row.timestamp("read_at"),
@@ -306,7 +300,10 @@ impl ConnectedAccountSyncEngine {
         let words: Vec<String> = query.split_whitespace().map(fold).collect();
         let (mut lists, mut found) = (Vec::new(), Vec::new());
         rows.iter().try_for_each(|row| {
-            let connected_account = parse_connected_account_row(&self.connections.systems, row)?;
+            let connected_account = self
+                .connections
+                .systems
+                .read_account(parse_connected_account_row(row)?)?;
             if self.system(connected_account.kind)?.passwords().is_none() {
                 return Ok(());
             }
@@ -380,7 +377,7 @@ impl ConnectedAccountSyncEngine {
             .start(&self.connection(&connected_account, &login), wanted)
             .await
             .map_err(service_error)?;
-        let sign_in = connected_account.login_binding().seal_part(
+        let sign_in = login_binding(&connected_account).seal_part(
             &self.keys,
             &sign_in_part(request),
             started.sign_in.as_ref(),
@@ -431,9 +428,7 @@ impl ConnectedAccountSyncEngine {
             Poll::Nothing => return Ok(PasswordAnswer::Gone),
         };
         let sign_in =
-            connected_account
-                .login_binding()
-                .open_part(&self.keys, &sign_in_part(None), &saved)?;
+            login_binding(&connected_account).open_part(&self.keys, &sign_in_part(None), &saved)?;
         let sign_in = SignIn::new(sign_in);
         let approval = match passwords
             .poll(&connection, &sign_in)
@@ -556,7 +551,7 @@ impl ConnectedAccountSyncEngine {
             .open_password_manager(auth, asked.connected_account_id)
             .await?;
         let connection = self.connection(&connected_account, &login);
-        let sign_in = connected_account.login_binding().open_part(
+        let sign_in = login_binding(&connected_account).open_part(
             &self.keys,
             &sign_in_part(Some(request)),
             &saved,
@@ -655,7 +650,7 @@ impl ConnectedAccountSyncEngine {
     ) -> Result<bool, ServiceError> {
         // Not the names: the log is not encrypted.
         let details = json!({ "items": list.items.len(), "unreadable": list.unreadable });
-        let list = connected_account.login_binding().seal_part(
+        let list = login_binding(&connected_account).seal_part(
             &self.keys,
             LIST,
             &list.to_bytes().map_err(service_error)?,

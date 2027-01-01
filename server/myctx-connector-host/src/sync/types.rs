@@ -297,20 +297,3 @@ pub struct Original {
     /// Whether this import also saved the file.
     pub file_saved: bool,
 }
-
-/// Summary of one recently imported email returned by `query_connected_account_import_stats`.
-#[derive(Debug, Clone, Serialize)]
-pub struct ConnectedAccountImportedEmailSummary {
-    pub id: RecordUuid,
-    pub title: String,
-    pub space: SpaceName,
-    pub updated_at: Timestamp,
-    pub link_count: i64,
-}
-
-/// Per-connected-account import counts and recent documents returned by `query_connected_account_import_stats`.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct ConnectedAccountImportStats {
-    pub imported_count: i64,
-    pub recent_imported: Vec<ConnectedAccountImportedEmailSummary>,
-}
