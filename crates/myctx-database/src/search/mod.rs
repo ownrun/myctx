@@ -2,9 +2,14 @@
 //!
 //! Never knows: How a record is changed, or how a text becomes a vector.
 //!
-//! So far it has what is there as a whole, what is near a record, and what an assistant needs to know first. Lists and
-//! the search itself are still in `myctx-search`.
+//! A list and a search have the same filters and rows. The caller joins what the searches by words and by meaning
+//! find, and asks the model for the vectors.
 
 pub mod catalog;
+pub mod documents;
+pub mod file_texts;
+pub mod lists;
+pub mod meaning;
 pub mod orientation;
 pub mod relations;
+pub mod vectors;

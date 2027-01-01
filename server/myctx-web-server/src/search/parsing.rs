@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use myctx_console_api::search::{RecordsQuery, SnippetSegment};
-use myctx_search::lists::{ListQuery, RecordFilter, SharedWith};
+use myctx_database::search::lists::{ListQuery, RecordFilter, SharedWith};
 use myctx_types::{SpaceName, Tag, Username};
 
 const DEFAULT_PAGE_SIZE: i64 = 30;

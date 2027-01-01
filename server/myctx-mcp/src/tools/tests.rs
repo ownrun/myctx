@@ -48,7 +48,10 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
     ToolDeps {
         options: Arc::new(test_options()),
         database: Database::new(pools.clone(), Keys::default(), 3),
-        search: Search::new(Arc::default(), pools.clone()),
+        search: Search::new(
+            Arc::default(),
+            Database::new(pools.clone(), Keys::default(), 3),
+        ),
         connections: Connections::new(
             Database::new(pools.clone(), Keys::default(), 3),
             pools.clone(),

@@ -12,6 +12,8 @@ import tempfile
 from urllib.request import urlopen
 
 BASE = "https://raw.githubusercontent.com/ownrun/myctx"
+# The files of `main` can have settings that no published image knows. .github/release/README.md says when this changes.
+RELEASE = "v0.2.0"
 PASSWORDS = ("POSTGRES_PASSWORD", "CONTEXT_OWNER_PASSWORD", "MYCTX_MCP_PASSWORD")
 
 
@@ -82,6 +84,8 @@ def prepare(args):
             if local.is_file():
                 data = local.read_bytes()
             else:
+                if args.ref == RELEASE:
+                    env["MYCTX_IMAGE"] = f"ghcr.io/ownrun/myctx:{RELEASE}"
                 url = f"{BASE}/{args.ref}/self-hosting/installer/{name}"
                 with urlopen(url, timeout=30) as response:
                     data = response.read()
@@ -104,7 +108,7 @@ if __name__ == "__main__":
     parser.add_argument("--directory", type=Path, default=Path("myctx"))
     parser.add_argument("--external-proxy", action="store_true", help="omit Caddy with existing OIDC")
     parser.add_argument("--prepare-only", action="store_true", help="write files without starting Docker")
-    parser.add_argument("--ref", default="main", help="Git ref for missing sibling Compose files")
+    parser.add_argument("--ref", default=RELEASE, help="Git ref for missing sibling Compose files (default: %(default)s)")
     try:
         prepare(parser.parse_args())
     except ValueError as error:
