@@ -148,13 +148,17 @@ async fn read_sessions(
             }
         })
         .collect();
+    // Not the time of now, which would say that somebody works on it. A newer server that can read it may have claimed it
+    // meanwhile, and keeps it.
     if !unreadable.is_empty()
-        && let Err(err) =
-            sqlx::query("UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = ANY($1)")
-                .bind(&unreadable)
-                .execute(pools.system())
-                .await
-                .map_err(from_sqlx)
+        && let Err(err) = sqlx::query(
+            "UPDATE mcp.blob_uploads SET updated_at = now() - interval '15 minutes'
+             WHERE id = ANY($1) AND updated_at < now() - interval '15 minutes'",
+        )
+        .bind(&unreadable)
+        .execute(pools.system())
+        .await
+        .map_err(from_sqlx)
     {
         // Somebody else may hold one of them. The next pass finds them again, and the others go on now.
         tracing::warn!(

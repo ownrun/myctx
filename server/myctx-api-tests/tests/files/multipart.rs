@@ -3089,9 +3089,11 @@ async fn unreadable_uploads_do_not_stop_the_sweeper(
     .await?;
     assert!(taken);
 
-    // They are still there, for somebody to look at.
+    // They are still there, for somebody to look at, and nobody seems to work on them.
     let kept: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT status, count(*) FROM mcp.blob_uploads WHERE details->>'tags' = 'not a list' GROUP BY status ORDER BY status",
+        "SELECT status, count(*) FROM mcp.blob_uploads
+         WHERE details->>'tags' = 'not a list' AND updated_at < now() - interval '15 minutes'
+         GROUP BY status ORDER BY status",
     )
     .fetch_all(admin)
     .await?;
