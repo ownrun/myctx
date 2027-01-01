@@ -2887,7 +2887,7 @@ fn a_config_with_a_secret_is_not_open_to_everybody(
     let path = secret_file(&dir, "config.toml", &base_toml(settings))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
     let config = Config::read_config_from(Err(std::env::VarError::NotPresent), Some(path.clone()))?;
-    let raw: RawConfig = parse_toml(&config.contents)?;
+    let mut raw: RawConfig = parse_toml(&config.contents)?;
     let checked = config.refuse_open_secret(raw.has_secret());
     assert_eq!(checked.is_ok(), allowed);
     if let Err(error) = checked {

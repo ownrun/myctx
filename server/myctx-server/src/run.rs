@@ -1,11 +1,12 @@
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
-use myctx_config::Config;
 use myctx_config::search::search_options;
 use myctx_config::stores;
+use myctx_config::{Config, KeyUser};
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_database::auth::users::EnabledUser;
 use myctx_database::db::DbPools;
@@ -24,6 +25,7 @@ use crate::doctor::format_zero_users_hint;
 use crate::options::pool_options;
 use crate::options::{file_options, oauth_options, sync_options};
 use crate::self_check::boot_self_check;
+use crate::unlock::load_settings;
 
 // Only repeat read-only initialization. Never replay a migration or serve
 // requests until the normal runtime privilege checks have succeeded.
@@ -93,8 +95,7 @@ struct Runtime {
 }
 
 impl Runtime {
-    async fn start(wait_for_db: Duration) -> Result<Self> {
-        let mut config = Config::load_from_env()?;
+    async fn start(mut config: Config, wait_for_db: Duration) -> Result<Self> {
         config.verify_runtime_prereqs()?;
         // Before the wait, because a wrong setting does not become right.
         let options = pool_options(&config)?;
@@ -210,6 +211,14 @@ async fn until_stopped(stop: impl Future<Output = ()>, jobs: &mut JoinSet<()>) -
     }
 }
 
+/// Nothing if somebody stops the program while it waits for the key.
+async fn settings_or_stop(user: KeyUser, stop: impl Future<Output = ()>) -> Result<Option<Config>> {
+    tokio::select! {
+        config = load_settings(user) => config.map(Some),
+        () = stop => Ok(None),
+    }
+}
+
 /// Let the jobs finish what they are doing.
 async fn finish_jobs(mut jobs: JoinSet<()>) {
     while let Some(result) = jobs.join_next().await {
@@ -221,7 +230,11 @@ async fn finish_jobs(mut jobs: JoinSet<()>) {
 
 /// Run the background jobs until `stop`. While the database is not ready, try again for `wait_for_db`.
 pub async fn worker(wait_for_db: Duration, stop: impl Future<Output = ()>) -> Result<()> {
-    let runtime = Runtime::start(wait_for_db).await?;
+    let mut stop = pin!(stop);
+    let Some(config) = settings_or_stop(KeyUser::Worker, stop.as_mut()).await? else {
+        return Ok(());
+    };
+    let runtime = Runtime::start(config, wait_for_db).await?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut jobs = runtime.spawn_jobs(&shutdown_rx)?;
     tracing::info!(jobs = jobs.len(), "myctx worker started");
@@ -239,7 +252,11 @@ pub async fn serve(
     with_worker: bool,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    let runtime = Runtime::start(wait_for_db).await?;
+    let mut stop = pin!(stop);
+    let Some(config) = settings_or_stop(KeyUser::Server, stop.as_mut()).await? else {
+        return Ok(());
+    };
+    let runtime = Runtime::start(config, wait_for_db).await?;
     runtime
         .oauth
         .discover_all_oidc_providers()

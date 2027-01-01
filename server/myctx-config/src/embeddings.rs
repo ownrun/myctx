@@ -26,10 +26,15 @@ pub(crate) struct RawEmbeddingsConfig {
 }
 
 impl RawEmbeddingsConfig {
-    pub(crate) fn has_token(&self) -> bool {
+    pub(crate) fn secrets(&mut self) -> Vec<&mut SecretSetting> {
         self.profiles
-            .values()
-            .any(|provider| !matches!(provider, RawProvider::Compatible { token: None, .. }))
+            .values_mut()
+            .flat_map(|provider| match provider {
+                RawProvider::BgeM3 { token, .. } => vec![token],
+                RawProvider::Cloudflare { account_id, token } => vec![account_id, token],
+                RawProvider::Compatible { token, .. } => token.iter_mut().collect(),
+            })
+            .collect()
     }
 }
 

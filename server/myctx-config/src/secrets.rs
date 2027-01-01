@@ -8,6 +8,7 @@ use myctx_types::StoreName;
 use serde::{Deserialize, Deserializer};
 use zeroize::Zeroizing;
 
+use crate::encrypted::NamedSecrets;
 use crate::secret_file::read_secret_file;
 
 /// A secret in config.toml. One such as `7341` without quotes is a number. The error of `serde` would repeat it, so this
@@ -18,15 +19,31 @@ use crate::secret_file::read_secret_file;
 #[derive(Debug, Clone)]
 pub(crate) enum SecretSetting {
     Text(SecretText),
+    /// `{ secret = "name" }`: the value is in `[secrets]`.
+    Named(String),
     /// Says why.
     Wrong(&'static str),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Entered {
+    Text(SecretText),
+    Named(Name),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Name {
+    secret: String,
 }
 
 impl<'de> Deserialize<'de> for SecretSetting {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         // `serde` also asks for a field that is not there, and only an `Option` can tell.
-        Ok(match Option::<SecretText>::deserialize(deserializer) {
-            Ok(Some(text)) => Self::Text(text),
+        Ok(match Option::<Entered>::deserialize(deserializer) {
+            Ok(Some(Entered::Text(text))) => Self::Text(text),
+            Ok(Some(Entered::Named(name))) => Self::Named(name.secret),
             Ok(None) => Self::Wrong("it is missing"),
             Err(_) => Self::Wrong("must be a text in quotes"),
         })
@@ -34,9 +51,32 @@ impl<'de> Deserialize<'de> for SecretSetting {
 }
 
 impl SecretSetting {
+    /// Whether whoever reads the file has the secret.
+    pub(crate) fn is_readable(&self) -> bool {
+        !matches!(self, Self::Named(_))
+    }
+
+    /// Put the value in the place of the name.
+    pub(crate) fn open(&mut self, secrets: &NamedSecrets) {
+        if let Self::Named(name) = self
+            && let Some(secret) = secrets.get(name.as_str())
+        {
+            *self = secret.clone();
+        }
+    }
+
+    /// For what needs the other settings and not this secret.
+    pub(crate) fn leave_closed(&mut self) {
+        if let Self::Named(_) = self {
+            *self = Self::Text("closed".into());
+        }
+    }
+
     pub(crate) fn into_text(self) -> Result<SecretText> {
         let text = match self {
             Self::Text(text) => text,
+            // Without the name, because somebody may have put the secret itself there.
+            Self::Named(_) => anyhow::bail!("[secrets] has no secret with this name"),
             Self::Wrong(reason) => anyhow::bail!(reason),
         };
         anyhow::ensure!(!text.expose().is_empty(), "it is empty");

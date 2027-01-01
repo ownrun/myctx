@@ -88,8 +88,12 @@ pub struct RawServerConfig {
 }
 
 impl RawServerConfig {
-    pub(crate) fn has_secret(&self) -> bool {
-        self.db_url.is_some()
+    pub(crate) fn secrets(&mut self) -> Vec<&mut SecretSetting> {
+        self.db_url.iter_mut().collect()
+    }
+
+    pub(crate) fn bind_addr(&self) -> SocketAddr {
+        self.bind_addr
     }
 }
 

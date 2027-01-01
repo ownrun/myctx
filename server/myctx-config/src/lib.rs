@@ -10,6 +10,7 @@ mod cli_loaders;
 mod defaults;
 mod duration;
 mod embeddings;
+mod encrypted;
 mod files;
 mod limits;
 mod old_variables;
@@ -33,6 +34,7 @@ pub use auth::{
 };
 pub use duration::parse_config_duration;
 pub use embeddings::EmbeddingsConfig;
+pub use encrypted::{Delivered, KeyUser, KeyWait};
 pub use files::{
     DEFAULT_LOCAL_STORE_NAME, DEFAULT_MAX_OPEN_UPLOADS_PER_USER,
     DEFAULT_MAX_PROXIED_CHUNKS_PER_PART, DEFAULT_MULTIPART_CHUNKS_PER_PART,
@@ -45,6 +47,7 @@ pub use files::{
     StoreConfig, StoreEncryptionConfig,
 };
 pub use limits::{FreshAuthTtl, InitialMessages, PollInterval, PoolConnections};
+use myctx_age_keys::AgeIdentities;
 use myctx_net_guard::Host;
 use myctx_types::StoreName;
 pub use myctx_types::{DbRole, Username};
@@ -64,9 +67,11 @@ use crate::defaults::{
     default_worker_poll_interval,
 };
 use crate::embeddings::{RawEmbeddingsConfig, resolve_raw_embeddings};
+use crate::encrypted::RawSecrets;
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
 use crate::limits::{ConnectedAccountsPerUser, MessageBytes, WorkerPollInterval};
 use crate::old_variables::refuse_old_variables;
+use crate::secrets::SecretSetting;
 use crate::server::{RawServerConfig, resolve_raw_server};
 
 /// Primary default configuration file path when `MYCTX_CONFIG` is unset.
@@ -119,15 +124,35 @@ struct RawConfig {
     embeddings: RawEmbeddingsConfig,
     #[serde(default)]
     quotas: QuotasConfig,
+    #[serde(default)]
+    secrets: RawSecrets,
 }
 
 impl RawConfig {
-    fn has_secret(&self) -> bool {
-        self.server.has_secret()
-            || self.auth.has_secret()
-            || self.files.has_secret()
-            || self.embeddings.has_token()
+    fn secrets(&mut self) -> Vec<&mut SecretSetting> {
+        let mut secrets = self.server.secrets();
+        secrets.extend(self.auth.secrets());
+        secrets.extend(self.files.secrets());
+        secrets.extend(self.embeddings.secrets());
+        secrets
     }
+
+    fn has_secret(&mut self) -> bool {
+        any_readable(&self.secrets())
+    }
+
+    /// Without an encrypted part, no key is needed.
+    fn open_names(&mut self, key: Option<&AgeIdentities>) -> Result<()> {
+        let named = self.secrets.open(key)?;
+        self.secrets()
+            .into_iter()
+            .for_each(|setting| setting.open(&named));
+        Ok(())
+    }
+}
+
+fn any_readable(secrets: &[&mut SecretSetting]) -> bool {
+    secrets.iter().any(|secret| secret.is_readable())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -324,17 +349,49 @@ impl Config {
         }
     }
 
-    fn read_raw() -> Result<RawConfig> {
+    /// With the names of secrets in the place of their values.
+    fn read_closed() -> Result<RawConfig> {
         let config = Self::read_config_toml()?;
-        let raw: RawConfig = parse_toml(&config.contents)
+        let mut raw: RawConfig = parse_toml(&config.contents)
             .with_context(|| format!("failed to parse configuration from {}", config.source))?;
         config.refuse_open_secret(raw.has_secret())?;
         Ok(raw)
     }
 
+    fn read_raw() -> Result<RawConfig> {
+        let mut raw = Self::read_closed()?;
+        raw.open_names(load_main_key()?.as_ref())?;
+        Ok(raw)
+    }
+
+    /// Whether the server and the worker have to wait for the key before they can start.
+    pub fn key_wait() -> Result<Option<KeyWait>> {
+        refuse_old_variables()?;
+        let raw = Self::read_closed()?;
+        let wait = raw.secrets.key_wait(raw.server.bind_addr())?;
+        anyhow::ensure!(
+            wait.is_none() || load_main_key()?.is_none(),
+            "[secrets] has wait_for_key_in, but MYCTX_MAIN_KEY or MYCTX_MAIN_KEY_FILE gives the key already. Remove one of them"
+        );
+        Ok(wait)
+    }
+
+    /// The settings with the key that somebody brought. It is the main key too.
+    pub fn load_with_key(key: AgeIdentities) -> Result<Self> {
+        let mut raw = Self::read_closed()?;
+        raw.open_names(Some(&key))?;
+        Self::resolve(raw, FilesValidationMode::Strict, |files| {
+            let secrets = RuntimeSecrets::load_from_env_for_stores(&files.encrypted_stores())?;
+            Ok(RuntimeSecrets {
+                main_key: Some(key),
+                ..secrets
+            })
+        })
+    }
+
     /// Resolve the health check address without loading runtime credentials.
     pub fn configured_bind_addr() -> Result<std::net::SocketAddr> {
-        Ok(resolve_raw_server(Self::read_raw()?.server)?.bind_addr)
+        Ok(Self::read_closed()?.server.bind_addr())
     }
 
     pub fn load_from_env() -> Result<Self> {

@@ -12,6 +12,7 @@ mod healthcheck;
 pub mod options;
 mod run;
 mod self_check;
+mod unlock;
 
 pub use self::app::{ServerComponents, build_app};
 pub use self::connected_account_commands::{
@@ -23,3 +24,4 @@ pub use self::doctor::{check_blob_stores, run_doctor};
 pub use self::healthcheck::healthcheck;
 pub use self::run::{serve, worker};
 pub use self::self_check::boot_self_check;
+pub use self::unlock::unlock;

@@ -375,18 +375,21 @@ pub struct RawFilesConfig {
 }
 
 impl RawFilesConfig {
-    pub(crate) fn has_secret(&self) -> bool {
+    pub(crate) fn secrets(&mut self) -> Vec<&mut SecretSetting> {
         self.stores
-            .iter()
-            .flat_map(BTreeMap::values)
-            .any(|store| match store {
-                RawStoreConfig::Local { .. } => false,
-                RawStoreConfig::S3(s3) => {
-                    s3.access_key_id.is_some()
-                        || s3.secret_access_key.is_some()
-                        || s3.session_token.is_some()
-                }
+            .iter_mut()
+            .flat_map(BTreeMap::values_mut)
+            .filter_map(|store| match store {
+                RawStoreConfig::Local { .. } => None,
+                RawStoreConfig::S3(s3) => Some([
+                    &mut s3.access_key_id,
+                    &mut s3.secret_access_key,
+                    &mut s3.session_token,
+                ]),
             })
+            .flatten()
+            .flatten()
+            .collect()
     }
 }
 

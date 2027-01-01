@@ -10,9 +10,11 @@ use crate::files::{
     S3StoreBootstrapConfig, S3StoreCliConfig, StoreConfig, resolve_raw_files,
 };
 use crate::old_variables::refuse_old_variables;
-use crate::secrets::{RuntimeSecrets, find_all_store_identities, find_store_identities};
+use crate::secrets::{
+    RuntimeSecrets, SecretSetting, find_all_store_identities, find_store_identities,
+};
 use crate::server::resolve_raw_server;
-use crate::{Config, RawConfig, one_table};
+use crate::{Config, RawConfig, any_readable, one_table};
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawFilesOnlyConfig {
@@ -67,9 +69,9 @@ impl Config {
     ) -> Result<EncryptedStoreCliConfig> {
         refuse_old_variables()?;
         let config = Self::read_config_toml()?;
-        let raw: RawFilesOnlyConfig = crate::parse_toml(&config.contents)
+        let mut raw: RawFilesOnlyConfig = crate::parse_toml(&config.contents)
             .with_context(|| format!("failed to parse [files] from {}", config.source))?;
-        config.refuse_open_secret(raw.files.has_secret())?;
+        config.refuse_open_secret(any_readable(&raw.files.secrets()))?;
         Self::encrypted_store(raw.files, store_name, opts, |k| std::env::var(k).ok())
     }
 
@@ -141,16 +143,21 @@ impl Config {
         let config = Self::read_config_toml().context(
             "this command needs [embeddings] from config.toml. If the database owner cannot read the file, mount it into the container or put its text into MYCTX_CONFIG_TOML and remove MYCTX_CONFIG",
         )?;
-        let raw: RawEmbeddingsOnlyConfig = crate::parse_toml(&config.contents)
+        let mut raw: RawEmbeddingsOnlyConfig = crate::parse_toml(&config.contents)
             .with_context(|| format!("failed to parse [embeddings] from {}", config.source))?;
-        config.refuse_open_secret(raw.embeddings.has_token())?;
+        config.refuse_open_secret(any_readable(&raw.embeddings.secrets()))?;
         resolve_raw_embeddings(raw.embeddings)
     }
 
     /// Only `[files]`, for `backup-manifest`. It needs no secret from a variable.
     pub fn from_toml_files_only(toml_str: &str) -> Result<FilesConfig> {
-        let raw: RawFilesOnlyConfig =
+        let mut raw: RawFilesOnlyConfig =
             crate::parse_toml(toml_str).context("failed to parse [files] in config.toml")?;
+        // So a backup also works while nobody has brought the key.
+        raw.files
+            .secrets()
+            .into_iter()
+            .for_each(SecretSetting::leave_closed);
         resolve_raw_files(raw.files, FilesValidationMode::Strict)
     }
 

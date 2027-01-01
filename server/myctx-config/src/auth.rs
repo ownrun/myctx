@@ -236,13 +236,13 @@ pub struct RawAuthConfig {
 }
 
 impl RawAuthConfig {
-    pub(crate) fn has_secret(&self) -> bool {
-        self.external_as.introspection_client_secret.is_some()
-            || self
-                .provider
-                .iter()
-                .chain(self.providers.iter().flatten())
-                .any(|provider| provider.client_secret.is_some())
+    pub(crate) fn secrets(&mut self) -> Vec<&mut SecretSetting> {
+        self.provider
+            .iter_mut()
+            .chain(self.providers.iter_mut().flatten())
+            .filter_map(|provider| provider.client_secret.as_mut())
+            .chain(&mut self.external_as.introspection_client_secret)
+            .collect()
     }
 }
 

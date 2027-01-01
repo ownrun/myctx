@@ -3029,6 +3029,7 @@ dependencies = [
 name = "myctx-config"
 version = "0.2.0"
 dependencies = [
+ "age",
  "anyhow",
  "jiff",
  "myctx-age-keys",

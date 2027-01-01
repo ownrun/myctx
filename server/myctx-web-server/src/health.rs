@@ -29,6 +29,29 @@ pub fn router(check: ReadyCheck) -> Router {
         .with_state(check)
 }
 
+/// While the server waits for its key: it runs, but cannot work. `/readyz` says why, and nothing else answers.
+pub fn waiting_router() -> Router {
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route(
+            "/readyz",
+            get(|headers: HeaderMap| async move {
+                if came_through_a_proxy(&headers) {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                let body = Json(serde_json::json!({ "status": "waiting_for_key" }));
+                (StatusCode::SERVICE_UNAVAILABLE, body).into_response()
+            }),
+        )
+        .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE })
+}
+
+fn came_through_a_proxy(headers: &HeaderMap) -> bool {
+    headers.contains_key("x-forwarded-for")
+        || headers.contains_key("x-forwarded-proto")
+        || headers.contains_key(FORWARDED)
+}
+
 async fn healthz() -> Response {
     let mut resp = (StatusCode::OK, Json(serde_json::json!({ "status": "ok" }))).into_response();
     resp.headers_mut()
@@ -40,10 +63,7 @@ async fn healthz() -> Response {
 
 async fn readyz(State(check): State<ReadyCheck>, headers: HeaderMap) -> Response {
     // Reject any request arriving via a reverse proxy (prevents Public VPS Caddy from exposing /readyz).
-    if headers.contains_key("x-forwarded-for")
-        || headers.contains_key("x-forwarded-proto")
-        || headers.contains_key(FORWARDED)
-    {
+    if came_through_a_proxy(&headers) {
         let mut resp = StatusCode::NOT_FOUND.into_response();
         resp.headers_mut()
             .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));

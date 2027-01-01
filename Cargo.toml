@@ -57,7 +57,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 aes = { version = "0.9", features = ["zeroize"] }
-age = { version = "0.13", default-features = false, features = ["legacy-decrypt"] }
+age = { version = "0.13", default-features = false, features = ["armor", "legacy-decrypt"] }
 anyhow = "1"
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 aws-credential-types = "1"

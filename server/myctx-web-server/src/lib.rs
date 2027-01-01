@@ -37,7 +37,7 @@ use myctx_search::Search;
 use myctx_transfers::{FileTransfers, FilesState};
 
 pub use self::app::router;
-pub use self::health::{Readiness, ReadyCheck};
+pub use self::health::{Readiness, ReadyCheck, waiting_router};
 use crate::options::HttpOptions;
 
 /// What the web server needs. [`router`] turns it into all addresses.
