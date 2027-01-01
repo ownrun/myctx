@@ -18,8 +18,8 @@ pub enum S3SseMode {
 /// What a provider accepts. For a provider with other limits, change them in [`S3Connection`]. The caller can have
 /// stricter limits of its own.
 ///
-/// [`S3Client`](crate::S3Client) refuses more parts or deletions than this. The sizes are for the caller, who divides an
-/// object into parts.
+/// [`S3Client`](crate::S3Client) divides a list of deletions by itself. The other limits are for the caller, who divides
+/// an object into parts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct S3Limits {
     /// Parts of one object.

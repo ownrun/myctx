@@ -23,6 +23,7 @@ mod error;
 mod etag;
 mod multipart_object_writer;
 mod options;
+mod signing;
 mod xml;
 
 pub use answers::CompletedPart;
