@@ -4,15 +4,15 @@ use jiff_sqlx::ToSqlx;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_sealing::Keys;
 use myctx_types::{
-    ExternalKey, IMPORTED_OCR_VERSION, LinkRelation, RecordPrefix, RecordText, RecordUuid,
-    Sha256Hex, ShortDescription, SpaceName, VersionUuid,
+    AuthScope, ExternalKey, IMPORTED_OCR_VERSION, LinkRelation, RecordPrefix, RecordText,
+    RecordUuid, Sha256Hex, ShortDescription, SpaceName, VersionUuid,
 };
 use sqlx::Row;
 use sqlx::types::Uuid;
 
 use crate::records::texts::{StoredText, stored_text, text};
 use crate::tx::UserTx;
-use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use crate::{BrokenRule, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 /// A document that has the key already.
 pub struct SavedImport {
@@ -431,17 +431,26 @@ impl ImportLink {
         from: Option<RecordUuid>,
     ) -> Result<(), ServiceError> {
         self.check_ends(from)?;
-        let target: Option<i32> = sqlx::query_scalar("SELECT 1 FROM context.records WHERE id = $1")
-            .bind(self.to_id.as_uuid())
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(from_sqlx)?;
-        target.map(|_exists| ()).ok_or_else(|| {
-            ServiceError::tool(
+        let target: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT kind = 'file', context.has_scope('vault:write') FROM context.records WHERE id = $1",
+        )
+        .bind(self.to_id.as_uuid())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+        let attaches = self.relation.as_str() == "attachment";
+        match target {
+            None => Err(ServiceError::tool(
                 ErrorCode::NotFound,
                 "Link target document not found or not accessible.",
-            )
-        })
+            )),
+            // Another right would not help here.
+            Some((false, _)) if attaches => Err(BrokenRule::AttachmentKind.answer()),
+            Some((true, false)) if attaches => {
+                Err(ServiceError::insufficient_scope(&[AuthScope::VaultWrite]))
+            }
+            Some(_) => Ok(()),
+        }
     }
 
     fn check_ends(&self, from: Option<RecordUuid>) -> Result<(), ServiceError> {

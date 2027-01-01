@@ -140,6 +140,23 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
     }
 }
 
+/// Only if PostgreSQL itself refuses a commit, nothing was saved. After everything else nobody knows, also if the server
+/// stops (57P) or a pooler reports a lost connection (08). Reads end with a commit too, so the text must also fit them.
+pub(crate) fn from_commit(err: sqlx::Error) -> ServiceError {
+    let refused = err
+        .as_database_error()
+        .and_then(|err| err.code())
+        .is_some_and(|code| !code.starts_with("08") && !code.starts_with("57P"));
+    if refused {
+        return from_sqlx(err);
+    }
+    tracing::error!(error = %err, "the connection to the database broke during a commit");
+    ServiceError::Unavailable(
+        "The connection to the database broke at the end. If this was a change, it may have been saved, so look first before you repeat it."
+            .into(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Read as _;

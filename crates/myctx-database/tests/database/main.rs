@@ -2,6 +2,7 @@
 mod access;
 mod auth;
 mod errors;
+mod files;
 mod self_check;
 mod transactions;
 

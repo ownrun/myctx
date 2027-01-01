@@ -9,7 +9,7 @@ use std::ops::{Deref, DerefMut};
 use myctx_caller::ServiceError;
 use sqlx::{PgConnection, Postgres, Transaction};
 
-use crate::error::from_sqlx;
+use crate::error::{from_commit, from_sqlx};
 
 /// A transaction with the rights of one person or assistant. The access rules apply. Only
 /// [`DbPools`](crate::db::DbPools) starts one, after it checked that the account is enabled.
@@ -50,7 +50,7 @@ macro_rules! transaction {
             }
 
             pub async fn commit(self) -> Result<(), ServiceError> {
-                self.0.commit().await.map_err(from_sqlx)
+                self.0.commit().await.map_err(from_commit)
             }
 
             /// Wait for the lock with this name, and keep it until the transaction ends. The same name with another

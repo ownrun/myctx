@@ -86,11 +86,11 @@ impl BrokenRule {
             ),
             Self::AssistantCannotChangeMail => (
                 ErrorCode::WriteAccessDenied,
-                "To change mails you need the level `edit`. If the person wants that, ask them with `manage_assistant`.",
+                "To change mails you need the level `edit`. Ask the person if they want to allow it.",
             ),
             Self::MailChangesNotExplained => (
                 ErrorCode::AccountNotAllowed,
-                "The person connected this mailbox before assistants could change mails. Ask them to open its page once, which explains it: `connected_accounts` in `orient.console_pages`. Then try again.",
+                "The person connected this mailbox before assistants could change mails. Ask them to open the page of this account in the console once, which explains it. Then try again.",
             ),
             Self::AssistantCannotAsk => (
                 ErrorCode::WriteAccessDenied,

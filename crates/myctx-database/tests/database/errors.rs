@@ -23,6 +23,8 @@ const ANSWERS: &str = "\
 42501 | person_required | - | person_required | Only the person can do this, in the console.
 42501 | assistant_cannot_add | - | write_access_denied | The person does not let this assistant add records here, and an approval cannot allow it. They can change this in the console, on the page of the assistant.
 42501 | assistant_cannot_ask | - | write_access_denied | The person does not let this assistant do this, and it cannot ask for it. They can change this in the console, on the page of the assistant.
+42501 | assistant_cannot_change_mail | - | write_access_denied | To change mails you need the level `edit`. Ask the person if they want to allow it.
+42501 | mail_changes_not_explained | - | account_not_allowed | The person connected this mailbox before assistants could change mails. Ask them to open the page of this account in the console once, which explains it. Then try again.
 42501 | sharing_scope_required | - | insufficient_scope | Token lacks required scope(s): sharing:write.
 23505 | - | - | external_key_conflict | Resource already exists.
 23505 | - | something_new | external_key_conflict | Resource already exists.

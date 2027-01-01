@@ -1,3 +1,4 @@
+use myctx_caller::ServiceError;
 use myctx_database::auth::invites::{InviteSummary, find_pending_invite};
 use myctx_database::auth::sign_ins::ReturnTo;
 use myctx_types::{AuthTransactionPurpose, TokenHash};
@@ -28,7 +29,7 @@ impl OAuthState {
     pub async fn pending_invite(
         &self,
         token: &InviteToken,
-    ) -> anyhow::Result<Option<PendingInvite<'_>>> {
+    ) -> Result<Option<PendingInvite<'_>>, ServiceError> {
         let token_hash = token.hash();
         let summary = find_pending_invite(&self.pools, &token_hash).await?;
         Ok(summary.map(|summary| PendingInvite {

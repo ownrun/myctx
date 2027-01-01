@@ -8,7 +8,9 @@ use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid as _, RowValidated as _};
 use myctx_test_database::isolated;
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, SpaceName, UserId};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use tokio::io::copy_bidirectional;
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::{caller, connect, in_console};
 
@@ -165,6 +167,84 @@ async fn a_transaction_has_the_rights_of_who_asks_and_no_others() -> Result<()> 
         assert!(refused(pools.begin_old_contents_read_tx(&worker).await));
         assert!(refused(pools.begin_old_contents_write_tx(&worker).await));
         pools.close().await;
+        Ok(())
+    })
+    .await
+}
+
+/// PostgreSQL may have saved it, so nobody may hear "Please retry", or a new document is there twice.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_lost_commit_does_not_ask_to_repeat_it() -> Result<()> {
+    isolated(async |db| {
+        let server: PgConnectOptions = db.prepare().await?.parse()?;
+        let proxy = TcpListener::bind("127.0.0.1:0").await?;
+        let through = server
+            .clone()
+            .host("127.0.0.1")
+            .port(proxy.local_addr()?.port());
+        let connection = tokio::spawn(async move {
+            let (mut client, _) = proxy.accept().await?;
+            let mut server = TcpStream::connect((server.get_host(), server.get_port())).await?;
+            copy_bidirectional(&mut client, &mut server).await
+        });
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(through)
+            .await?;
+        let time = Duration::from_secs(5);
+        let pools = DbPools::from_pools(pool.clone(), pool, time, time);
+        let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
+        let tx = pools.begin_write_tx(&in_console(alice)).await?;
+        connection.abort();
+        assert!(connection.await.is_err_and(|err| err.is_cancelled()));
+        let lost = tx
+            .commit()
+            .await
+            .err()
+            .context("saved without a connection")?;
+        assert_eq!(lost.code(), ErrorCode::QueryTimeout);
+        let text = lost.public_message();
+        assert!(text.contains("it may have been saved"), "{text}");
+        Ok(())
+    })
+    .await
+}
+
+/// A pooler that lost the connection, or a server that stops, does not say if it was saved. A refusal does.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn only_a_refused_commit_saved_nothing() -> Result<()> {
+    isolated(async |db| {
+        let pools = connect(db).await?;
+        let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
+        sqlx::raw_sql(
+            "CREATE FUNCTION public.fail() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN RAISE EXCEPTION 'failed at the end' USING ERRCODE = NEW.title; END $$;
+             CREATE CONSTRAINT TRIGGER fail AFTER INSERT ON context.records
+               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fail()",
+        )
+        .execute(&db.admin)
+        .await?;
+        for (state, code, may_be_saved) in [
+            ("08P01", ErrorCode::QueryTimeout, true),
+            ("57P01", ErrorCode::QueryTimeout, true),
+            ("23514", ErrorCode::InvalidInput, false),
+        ] {
+            let mut tx = pools.begin_write_tx(&in_console(alice)).await?;
+            sqlx::query("SELECT context.add_record('document', context.acting_user(), $1)")
+                .bind(state)
+                .execute(&mut *tx)
+                .await?;
+            let failed = tx.commit().await.err().context("the commit went through")?;
+            assert_eq!(failed.code(), code);
+            let text = failed.public_message();
+            assert_eq!(
+                text.contains("it may have been saved"),
+                may_be_saved,
+                "{text}"
+            );
+        }
         Ok(())
     })
     .await

@@ -1,5 +1,5 @@
 //! The text of files, which is kept for search.
-use myctx_caller::ServiceError;
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_hidden_text::mark_hidden;
 use myctx_types::{FILE_EXTRACTOR_VERSION, RecordUuid, VersionUuid};
 
@@ -54,8 +54,13 @@ pub async fn save_text(
     .bind(body)
     .execute(&mut **tx)
     .await
-    .map_err(from_sqlx)?;
-    Ok(result.rows_affected() > 0)
+    .map_err(from_sqlx);
+    match result {
+        Ok(result) => Ok(result.rows_affected() > 0),
+        // Somebody replaced the file while this waited for its lock. PostgreSQL undoes the transaction.
+        Err(err) if err.code() == ErrorCode::VersionConflict => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 /// The saved text of a version, also with an approval. That read is logged, so the transaction must be able to write.

@@ -316,6 +316,19 @@ pub fn irreversible(m: &sqlx::migrate::Migration) -> bool {
             .contains("ERRCODE='0A000'")
 }
 
+/// Wait until a statement in this database waits for another transaction, or sleeps.
+pub async fn until_blocked(admin: &PgPool) -> sqlx::Result<()> {
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM pg_stat_activity
+         WHERE datname = current_database()
+           AND (cardinality(pg_blocking_pids(pid)) > 0 OR wait_event = 'PgSleep'))",
+    )
+    .fetch_one(admin)
+    .await?
+    {}
+    Ok(())
+}
+
 pub async fn begin_role_tx<'a>(
     pool: &'a PgPool,
     role: &str,

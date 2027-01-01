@@ -31,7 +31,7 @@ zeroize = { workspace = true }
 [dev-dependencies]
 myctx-test-database = { workspace = true }
 rstest = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
 tracing-subscriber = { workspace = true }
 
 [lints]

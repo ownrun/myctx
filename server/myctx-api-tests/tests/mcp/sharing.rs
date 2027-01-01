@@ -302,6 +302,44 @@ fn only_result(tool: &str, refused: &Value) -> Value {
     call
 }
 
+/// The rule is the same for a document and a file, so one call about both gives one reason.
+pub async fn only_an_owner_can_share(env: &TestServer) -> Result<()> {
+    let note = add(env, RecordKind::Document, "Garden").await?;
+    let plan = add(env, RecordKind::File, "Plan").await?;
+    let write = json!({ "member": env.bob_role, "role": "write" });
+    env.alice_web().await?.share([note, plan], write).await?;
+    for with in [
+        json!({ "member": env.kid_role }),
+        json!({ "circle": "family" }),
+    ] {
+        let mut call =
+            json!({ "action": "share", "ids": [note, plan], "role": "read", "reason": "test" });
+        call.as_object_mut()
+            .context("call")?
+            .extend(with.as_object().context("with")?.clone());
+        let refused = env
+            .tool_err(
+                &env.bob_jwt()?,
+                "manage_record_access",
+                call,
+                "OWNER_ACCESS_REQUIRED",
+            )
+            .await?;
+        let text = json_str(&refused["error"], "message")?;
+        assert_eq!(
+            text.matches("Only an owner can share it: ").count(),
+            1,
+            "{text}"
+        );
+        assert!(!text.contains("document"), "{text}");
+        assert!(
+            [note, plan].iter().all(|id| text.contains(&id.to_string())),
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
 /// The person sees what the server would do, and allows exactly that or nothing.
 pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
     let (alice, bob, jwt) = (
