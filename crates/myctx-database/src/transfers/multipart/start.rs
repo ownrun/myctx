@@ -243,7 +243,8 @@ pub enum UnopenedSession {
     Open,
     /// It was open, and somebody went on with it. They also take care of it in the store.
     Continued,
-    /// Cancel it in the store. If the upload `waits`, call [`note_session_aborted`] then. Otherwise it has ended already.
+    /// Cancel it in the store. If the upload `waits`, call [`note_session_aborted`](super::note_session_aborted) then.
+    /// Otherwise it has ended already.
     Cancel { waits: bool },
 }
 
@@ -289,17 +290,4 @@ pub async fn give_up_session(
             UnopenedSession::Continued
         },
     )
-}
-
-/// Note that the store has cancelled an upload. `false` if its status is not `abort_requested` any more.
-pub async fn note_session_aborted(pools: &DbPools, id: UploadUuid) -> Result<bool, ServiceError> {
-    let aborted = sqlx::query(
-        "UPDATE mcp.blob_uploads SET status='aborted',encrypted_dek=NULL,updated_at=now()
-         WHERE id=$1 AND status='abort_requested'",
-    )
-    .bind(id.as_uuid())
-    .execute(pools.system())
-    .await
-    .map_err(from_sqlx)?;
-    Ok(aborted.rows_affected() > 0)
 }
