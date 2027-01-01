@@ -151,6 +151,7 @@ impl ConnectedAccountSyncEngine {
                     &self.keys,
                     &caller,
                     (id, revision),
+                    &space,
                     &staged.to_save(),
                     link.as_ref(),
                 )

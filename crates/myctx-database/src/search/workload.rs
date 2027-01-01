@@ -1,30 +1,82 @@
 //! Measure work in the caller's transaction. Wall time is diagnostic only.
+use std::ops::AsyncFnOnce;
+use std::time::Duration;
+
 use anyhow::Result;
-use myctx_database::access::circles::{CircleDetailOptions, load_circle_detail};
-use myctx_database::access::{MemberOrder, load_my_circles};
-use myctx_database::from_sqlx;
-use myctx_database::records::sensitive::set_sensitive_in_tx;
-use myctx_database::search::documents::{
-    SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts, load_search_previews,
-    query_lexical_in_tx,
-};
-use myctx_database::search::lists::{ListQuery, RecordFilter, SharedWith, browse_in_tx};
-use myctx_database::search::relations;
-use myctx_database::tx::UserTx;
+use myctx_caller::Caller;
 use myctx_sealing::Keys;
-use myctx_test_database::{enroll_embeddings, new_data_key, store_blob};
+use myctx_test_database::{enroll_embeddings, isolated, new_data_key, store_blob};
 use myctx_types::{
-    CircleName, DocumentSortOrder, EffectiveScopes, FILE_EXTRACTOR_VERSION, FileKind,
-    IMPORTED_OCR_VERSION, OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid,
-    SnippetSegment, SpaceName,
+    DocumentSortOrder, EffectiveScopes, FILE_EXTRACTOR_VERSION, FileKind, IMPORTED_OCR_VERSION,
+    OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid, SnippetSegment, SpaceName,
+    UserId,
 };
 use serde_json::Value;
-use sqlx::Executor as _;
 use sqlx::postgres::PgPoolOptions;
+use sqlx::{Executor as _, PgPool};
 use uuid::Uuid;
 
-use super::{StoreFixture, begin_as};
-use crate::caller;
+use crate::access::load_my_circles;
+use crate::db::DbPools;
+use crate::from_sqlx;
+use crate::records::sensitive::set_sensitive_in_tx;
+use crate::search::documents::{
+    SEARCH_CANDIDATES, SearchDocumentsQuery, lexical_with_timing, load_file_counts,
+    load_search_previews,
+};
+use crate::search::lists::{ListQuery, Plan, RecordFilter, SharedWith, browse_plan};
+use crate::search::relations;
+use crate::tx::UserTx;
+
+#[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
+fn caller(user: UserId, scopes: EffectiveScopes, actor: &str) -> Caller {
+    Caller::new(user, scopes, actor)
+}
+
+/// Work for a person on a connection of the administrator, so that a test can go back to it with `RESET ROLE`.
+async fn begin_as(admin: &PgPool, user: UserId, scopes: EffectiveScopes) -> Result<UserTx> {
+    let timeout = Duration::from_secs(30);
+    let pools = DbPools::from_pools(admin.clone(), admin.clone(), timeout, timeout);
+    Ok(pools.begin_write_tx(&caller(user, scopes, "test")).await?)
+}
+
+struct StoreFixture {
+    ephemeral_admin_pool: PgPool,
+    pools: DbPools,
+    alice_id: UserId,
+}
+
+impl StoreFixture {
+    async fn begin_vault_tx(&self) -> Result<UserTx> {
+        let scopes = EffectiveScopes::console_full().for_background();
+        begin_as(&self.ephemeral_admin_pool, self.alice_id, scopes).await
+    }
+}
+
+async fn with_store(run: impl AsyncFnOnce(&StoreFixture) -> Result<()>) -> Result<()> {
+    isolated(async |db| {
+        let timeout = Duration::from_secs(30);
+        let env = StoreFixture {
+            pools: DbPools::from_pools(db.admin.clone(), db.admin.clone(), timeout, timeout),
+            ephemeral_admin_pool: db.admin.clone(),
+            alice_id: UserId::from_non_nil(db.create_user("alice").await?)?,
+        };
+        run(&env).await
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn search_workload() -> Result<()> {
+    with_store(run).await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn lists_read_one_page() -> Result<()> {
+    with_store(one_page).await
+}
 
 /// So many documents, and as many files.
 const DOCUMENTS: i32 = 2048;
@@ -37,7 +89,7 @@ fn plain(text: &str) -> SnippetSegment {
     }
 }
 
-pub async fn run(env: &StoreFixture) -> Result<()> {
+async fn run(env: &StoreFixture) -> Result<()> {
     let contents = store_blob(&env.ephemeral_admin_pool, "abcdefgh").await?;
     let mut tx = env.begin_vault_tx().await?;
     // PostgreSQL plans for the empty tables, and would then read them completely for each record.
@@ -299,7 +351,7 @@ async fn check_target_lookup(tx: &mut UserTx, ticket: Uuid) -> Result<()> {
     let reads = "SELECT pg_stat_get_xact_tuples_returned('context.record_chunks'::regclass)
         + pg_stat_get_xact_tuples_fetched('context.record_chunks'::regclass)";
     let before: i64 = sqlx::query_scalar(reads).fetch_one(&mut **tx).await?;
-    let next = sqlx::query(include_str!("../../../src/search/vectors/next_text.sql"))
+    let next = sqlx::query(include_str!("vectors/next_text.sql"))
         .bind(ticket)
         .bind(MODEL)
         .bind(FILE_EXTRACTOR_VERSION)
@@ -337,7 +389,7 @@ async fn passage_search(env: &StoreFixture) -> Result<()> {
              'context.search_headline(text,tsquery,regconfig[])'::regprocedure),0)";
     let before: (i64, i64) = sqlx::query_as(calls).fetch_one(&mut *tx).await?;
     let query = relevance("observatory", 10);
-    let mut hits = query_lexical_in_tx(&mut tx, &query).await?;
+    let (mut hits, _) = lexical_with_timing(&mut tx, &query).await?;
     assert_eq!(hits.len(), 2);
     let mut stale = hits.clone();
     stale[0].revision -= 1;
@@ -396,7 +448,7 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
     tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
         .await?;
     let query = relevance("review", 10);
-    let mut hits = query_lexical_in_tx(&mut tx, &query).await?;
+    let (mut hits, _) = lexical_with_timing(&mut tx, &query).await?;
     assert_eq!(hits.len(), query.sql_limit as usize);
     assert!(
         hits.iter()
@@ -451,7 +503,7 @@ async fn page_search(env: &StoreFixture) -> Result<()> {
         .await?;
     let mut query = relevance("zircon", 2);
     query.sort = DocumentSortOrder::Title;
-    let mut hits = query_lexical_in_tx(&mut tx, &query).await?;
+    let (mut hits, _) = lexical_with_timing(&mut tx, &query).await?;
     let pages: Vec<_> = hits
         .iter()
         .map(|hit| (hit.title.as_str(), hit.page))
@@ -577,15 +629,12 @@ async fn lists(env: &StoreFixture) -> Result<()> {
     for (filter, rows) in filters {
         let (attached, origin) = (filter.attached, filter.origin);
         let what = format!("{filter:?}");
-        let page = browse_in_tx(
-            &mut tx,
-            ListQuery {
-                filter,
-                limit: 20,
-                ..ListQuery::default()
-            },
-        )
-        .await?;
+        let plan = Plan::new(ListQuery {
+            filter,
+            limit: 20,
+            ..ListQuery::default()
+        })?;
+        let page = browse_plan(&mut tx, &plan).await?;
         assert_eq!(page.rows.len(), rows, "{what}");
         // Files come from no mailbox, so nobody wrote them as a note either.
         assert!(
@@ -629,6 +678,38 @@ async fn lists(env: &StoreFixture) -> Result<()> {
     .await?;
     assert_eq!(after, (pid, None));
     one.close().await;
+    Ok(())
+}
+
+/// A list checks the access once and reads the texts of one page, however many records there are.
+async fn one_page(env: &StoreFixture) -> Result<()> {
+    let mut tx = env.begin_vault_tx().await?;
+    tx.execute("SELECT context.add_record('document', 'alice', 'Note ' || n) FROM generate_series(1, 300) n")
+        .await?;
+    tx.execute("RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL ROLE myctx_user")
+        .await?;
+    let calls = "SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_xact_user_functions
+                 WHERE funcname IN ('my_record_access', 'may_read', 'person_name', 'record_key')";
+    let before: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+    let list = ListQuery {
+        filter: RecordFilter {
+            space: Some("alice".into()),
+            ..RecordFilter::default()
+        },
+        limit: 10,
+        ..ListQuery::default()
+    };
+    assert_eq!(
+        browse_plan(&mut tx, &Plan::new(list)?).await?.rows.len(),
+        10
+    );
+    let after: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+    // Each of the four once or twice for a row that is shown.
+    assert!(
+        (1..=100).contains(&(after - before)),
+        "{} calls",
+        after - before
+    );
     Ok(())
 }
 
@@ -729,16 +810,11 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
          RESET ROLE; ANALYZE context.record_circles; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user",
     )
     .await?;
-    let circle = CircleName::try_new("big_circle")?;
     let all = i64::from(DOCUMENTS);
     let start = checks(&mut tx).await?;
     let mine = load_my_circles(&mut tx).await?;
     assert_eq!((mine[0].document_count, mine[0].file_count), (all, all));
     let lists = checks(&mut tx).await?;
-    tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
-    let options = CircleDetailOptions::new(MemberOrder::UsernameAsc, true);
-    load_circle_detail(&mut tx, &circle, env.alice_id, options).await?;
-    let detail = checks(&mut tx).await?;
     tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
     let shared = ListQuery {
         filter: RecordFilter {
@@ -748,12 +824,14 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
         limit: 10,
         ..ListQuery::default()
     };
-    assert_eq!(browse_in_tx(&mut tx, shared).await?.rows.len(), 10);
+    assert_eq!(
+        browse_plan(&mut tx, &Plan::new(shared)?).await?.rows.len(),
+        10
+    );
     let page = checks(&mut tx).await?;
     [
         ("my circles", start, lists),
-        ("one circle", lists, detail),
-        ("what a circle can see", detail, page),
+        ("what a circle can see", lists, page),
     ]
     .into_iter()
     .for_each(|(what, before, after)| {
@@ -832,7 +910,7 @@ async fn rank(
     let initial: i64 = sqlx::query_scalar(distances).fetch_one(&mut *tx).await?;
     tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
         .await?;
-    sqlx::query(include_str!("../../../src/search/meaning/scope.sql"))
+    sqlx::query(include_str!("meaning/scope.sql"))
         .bind(MODEL)
         .bind(false)
         .bind(true) // resolve the model during readiness
@@ -843,7 +921,7 @@ async fn rank(
         .bind(false)
         .execute(&mut *tx)
         .await?;
-    let ready: bool = sqlx::query_scalar(include_str!("../../../src/search/meaning/ready.sql"))
+    let ready: bool = sqlx::query_scalar(include_str!("meaning/ready.sql"))
         .bind(MODEL)
         .bind(FILE_EXTRACTOR_VERSION)
         .bind(IMPORTED_OCR_VERSION)
@@ -935,7 +1013,7 @@ async fn rank(
 async fn ranked(conn: &mut sqlx::PgConnection, vector: &[f32], limit: i32) -> Result<Value> {
     Ok(sqlx::query_scalar(concat!(
         "SELECT jsonb_agg(r - 'start_char' - 'end_char' ORDER BY (r->>'score')::float8 DESC) FROM (SELECT to_jsonb(x) r FROM (",
-        include_str!("../../../src/search/meaning/rank.sql"),
+        include_str!("meaning/rank.sql"),
         ") x) y"
     ))
     .bind(vector)

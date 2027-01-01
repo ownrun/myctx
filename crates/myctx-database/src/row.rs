@@ -67,9 +67,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::{AclRole, CircleName, RecordLevel, SpaceName, Tag};
+    use myctx_test_database::isolated;
+    use myctx_types::{AclRole, CircleName, RecordLevel, SpaceName, Tag, UserId};
 
     use super::*;
+    use crate::RowEntityUuid as _;
 
     #[test]
     fn collect_validated_parses_newtypes_and_enums() -> anyhow::Result<()> {
@@ -104,5 +106,37 @@ mod tests {
             collect_validated::<AclRole>("roles", raw).err(),
             "roles"
         ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18"]
+    async fn a_value_that_a_type_refuses_names_its_column() -> anyhow::Result<()> {
+        isolated(async |db| {
+            let row = sqlx::query(
+                "SELECT '' AS space, '00000000-0000-0000-0000-000000000000'::uuid AS id",
+            )
+            .fetch_one(&db.admin)
+            .await?;
+            let shown = |err: Option<ServiceError>| match err {
+                Some(ServiceError::Internal(err)) => format!("{err:#}"),
+                other => format!("{other:?}"),
+            };
+            [
+                ("space", shown(row.validated::<SpaceName>("space").err())),
+                (
+                    "space",
+                    shown(row.opt_validated::<SpaceName>("space").err()),
+                ),
+                ("id", shown(row.entity_uuid::<UserId>("id").err())),
+                ("id", shown(row.opt_entity_uuid::<UserId>("id").err())),
+            ]
+            .into_iter()
+            .for_each(|(column, shown)| {
+                let expected = format!("cannot read column {column}: ");
+                assert!(shown.starts_with(&expected), "{shown}");
+            });
+            Ok(())
+        })
+        .await
     }
 }

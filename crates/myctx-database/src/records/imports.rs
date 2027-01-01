@@ -113,7 +113,7 @@ pub struct SavedMail {
 
 /// The mail that this document was imported from, if the caller may read the document and it is one mail and not a
 /// conversation. `None` too if nobody knows the sender and the date any more.
-pub(crate) async fn saved_mail(
+pub(super) async fn saved_mail(
     tx: &mut UserTx,
     document: RecordUuid,
     keys: &Keys,
@@ -271,7 +271,7 @@ pub(crate) async fn update_import(
     tx: &mut UserTx,
     new: &ImportUpdate<'_>,
     keys: &Keys,
-) -> Result<Option<UpdatedImport>, ServiceError> {
+) -> Result<Option<(String, UpdatedImport)>, ServiceError> {
     // If this changes before the save, the revision does not fit any more.
     let sensitive: Option<bool> = sqlx::query_scalar(
         "SELECT sensitive FROM context.records WHERE id = $1 AND archived_at IS NULL",
@@ -285,7 +285,7 @@ pub(crate) async fn update_import(
     };
     let body = stored_text(keys, new.id, sensitive, new.body.clone())?;
     sqlx::query(
-        "SELECT r.space, context.save_record(r.id, $6, $5, r.ends_on, $2, $3, $4, p_sealed => $7)
+        "SELECT r.title, r.space, context.save_record(r.id, $6, $5, r.ends_on, $2, $3, $4, p_sealed => $7)
          FROM context.records r WHERE r.id = $1 AND r.archived_at IS NULL",
     )
     .bind(new.id.as_uuid())
@@ -299,10 +299,11 @@ pub(crate) async fn update_import(
     .await
     .map_err(from_sqlx)?
     .map(|row| {
-        Ok(UpdatedImport {
+        let updated = UpdatedImport {
             space: row.validated("space")?,
             sensitive,
-        })
+        };
+        Ok((row.get("title"), updated))
     })
     .transpose()
 }

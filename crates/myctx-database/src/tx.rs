@@ -1,4 +1,4 @@
-//! The type of a transaction says whose rights it has. There is no plain one in the services.
+//! The type of a transaction says whose rights it has. There is no plain one in this crate.
 #![expect(
     clippy::disallowed_types,
     reason = "it defines the types that say whose rights apply"
@@ -12,19 +12,8 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use crate::error::{from_commit, from_sqlx};
 
 /// A transaction with the rights of one person or assistant. The access rules apply. Only
-/// [`DbPools`](crate::db::DbPools) starts one, after it checked that the account is enabled.
-///
-/// The types do not mix:
-///
-/// ```compile_fail,E0308
-/// use myctx_database::tx::{SystemTx, UserTx};
-///
-/// async fn save(_tx: &mut UserTx) {}
-///
-/// async fn clean_up(tx: &mut SystemTx) {
-///     save(tx).await; // Expected error: this needs the rights of a person.
-/// }
-/// ```
+/// [`DbPools`](crate::db::DbPools) starts one, after it checked that the account is enabled. Nothing turns it into a
+/// [`SystemTx`] or back.
 #[derive(Debug)]
 #[must_use = "it is undone unless it is committed"]
 pub struct UserTx(Transaction<'static, Postgres>);

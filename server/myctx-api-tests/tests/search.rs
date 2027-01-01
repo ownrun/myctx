@@ -428,13 +428,9 @@ async fn recover_indexing(env: &TestServer, provider: EmbeddingProvider) -> Resu
     assert_eq!(tickets.len(), 2, "one for each ordinary record");
     worker.close().await?;
 
-    let replacement = DbPools::connect(&pool_options(&env.config)?).await?;
-    assert!(
-        claim()
-            .fetch_optional(replacement.system())
-            .await?
-            .is_none()
-    );
+    let mut next = PgConnection::connect(&env.proxy_url).await?;
+    assert!(claim().fetch_optional(&mut next).await?.is_none());
+    next.close().await?;
     // Expire the claims without waiting for the production timeout.
     let expired =
         sqlx::query("UPDATE context.embedding_work SET ready_at='-infinity' WHERE lease=ANY($1)")
@@ -443,6 +439,7 @@ async fn recover_indexing(env: &TestServer, provider: EmbeddingProvider) -> Resu
             .await?;
     assert_eq!(expired.rows_affected(), 2);
 
+    let replacement = DbPools::connect(&pool_options(&env.config)?).await?;
     let (_shutdown, stop) = watch::channel(false);
     run_until(
         env,

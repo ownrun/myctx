@@ -82,7 +82,7 @@ pub struct DocumentCircleRow {
 
 /// Check the access to all records once for the rest of the transaction, instead of for each row. The answers are
 /// the same. For lists and counts, not for one record.
-pub async fn check_access_once(tx: &mut UserTx) -> Result<(), ServiceError> {
+pub(crate) async fn check_access_once(tx: &mut UserTx) -> Result<(), ServiceError> {
     sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
         .execute(&mut **tx)
         .await
@@ -91,7 +91,7 @@ pub async fn check_access_once(tx: &mut UserTx) -> Result<(), ServiceError> {
 }
 
 /// The opposite, for a few single records after a list.
-pub async fn check_access_each(tx: &mut UserTx) -> Result<(), ServiceError> {
+pub(crate) async fn check_access_each(tx: &mut UserTx) -> Result<(), ServiceError> {
     sqlx::query("SELECT set_config('myctx.keyword_search','off',true)")
         .execute(&mut **tx)
         .await
@@ -164,7 +164,7 @@ pub(crate) async fn only_selected_in_tx(tx: &mut UserTx) -> Result<bool, Service
 }
 
 /// Load active circle memberships from `context.my_circles()`.
-pub async fn load_my_circles(tx: &mut UserTx) -> Result<Vec<MyCircleRow>, ServiceError> {
+pub(crate) async fn load_my_circles(tx: &mut UserTx) -> Result<Vec<MyCircleRow>, ServiceError> {
     check_access_once(tx).await?;
     let rows = sqlx::query(
         "SELECT circle, role, auto_co_own, description, member_count, document_count, file_count

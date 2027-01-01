@@ -6,18 +6,19 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::{Json, Router, http::StatusCode, routing::post};
+use myctx_database::db::DbPools;
 use myctx_embeddings::{EmbeddingDimensions, EmbeddingProvider, Endpoint, ModelName};
 use myctx_search::embeddings::run_indexer;
 use myctx_search::options::SearchOptions;
-use myctx_test_database::enroll_embeddings;
-use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, UserId};
+use myctx_test_database::{begin_role_tx, enroll_embeddings};
+use myctx_types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, UserId};
 use serde_json::{Value, json};
-use sqlx::{Executor as _, PgPool};
+use sqlx::{Connection as _, Executor as _, PgConnection, PgPool};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
-use crate::{StoreFixture, begin_as, protect};
+use crate::{StoreFixture, protect};
 
 pub async fn publication(env: &StoreFixture) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
@@ -79,11 +80,12 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         )
         .bind(model.as_str())
         .bind([FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION])
-        .fetch_one(env.pools.system())
+        .fetch_one(&mut PgConnection::connect(&env.proxy_url).await?)
         .await?;
         assert_ne!(old, next);
 
-        let mut link_tx = env.begin_vault_tx().await?;
+        let mut link_tx =
+            begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", env.alice_id).await?;
         // The same worker must finish its first pass before it can publish
         // a second document. This prevents a premature negative assertion.
         let marker = env.add_document("Marker", "").await?;
@@ -147,8 +149,8 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     };
     env.add_document("Diary", "hidden").await?;
     env.add_file("diary.pdf", &["hidden page"]).await?;
-    set_sensitive(db, env.alice_id, "Diary").await?;
-    set_sensitive(db, env.alice_id, "diary.pdf").await?;
+    set_sensitive(db, &env.pools, env.alice_id, "Diary").await?;
+    set_sensitive(db, &env.pools, env.alice_id, "diary.pdf").await?;
     // Ten chunks need two requests. The text becomes sensitive during the first one.
     env.add_document("Late", &format!("{:14000} the end", "text"))
         .await?;
@@ -160,13 +162,14 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     let app = Router::new().route(
         "/embeddings",
         post({
-            let (sent, db, alice) = (sent.clone(), db.clone(), env.alice_id);
+            let (sent, db, pools) = (sent.clone(), db.clone(), env.pools.clone());
+            let alice = env.alice_id;
             move |Json(body): Json<Value>| async move {
                 let texts: Vec<String> = serde_json::from_value(body["input"].clone())
                     .map_err(|error| error.to_string())?;
                 let text = texts.join("\n");
                 if let Some(title) = text.lines().next().filter(|t| t.starts_with("Late")) {
-                    set_sensitive(&db, alice, title)
+                    set_sensitive(&db, &pools, alice, title)
                         .await
                         .map_err(|error| error.to_string())?;
                 }
@@ -438,7 +441,7 @@ pub async fn edited_text(env: &StoreFixture) -> Result<()> {
 }
 
 async fn edit(db: &PgPool, user: UserId, doc: Uuid) -> Result<()> {
-    let mut tx = begin_as(db, user, EffectiveScopes::console_full().for_background()).await?;
+    let mut tx = begin_role_tx(db, "myctx_user", user).await?;
     sqlx::query("SELECT context.save_record($1, 1, NULL, NULL, p_body => 'new')")
         .bind(doc)
         .execute(&mut *tx)
@@ -477,18 +480,17 @@ pub async fn failing_model(env: &StoreFixture) -> Result<()> {
     Ok(())
 }
 
-async fn set_sensitive(db: &PgPool, user: UserId, title: &str) -> Result<()> {
-    let mut tx = begin_as(db, user, EffectiveScopes::console_full().for_background()).await?;
+async fn set_sensitive(db: &PgPool, pools: &DbPools, user: UserId, title: &str) -> Result<()> {
     let found: Option<(Uuid, i32)> = sqlx::query_as(
         "SELECT id, revision FROM context.records WHERE title = $1 AND NOT sensitive",
     )
     .bind(title)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(db)
     .await?;
     if let Some((id, revision)) = found {
-        protect(&mut tx, id, revision).await?;
+        protect(pools, user, id, revision).await?;
     }
-    Ok(tx.commit().await?)
+    Ok(())
 }
 
 // Hold the replacement's publication transaction open. A competing poll
@@ -499,7 +501,7 @@ async fn check_publication_lock(
     ticket: Uuid,
     model: &str,
 ) -> Result<()> {
-    let mut tx = env.begin_vault_tx().await?;
+    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", env.alice_id).await?;
     tx.execute(
         "SET LOCAL ROLE myctx_user; SET LOCAL myctx.actor='embedding-worker';
                 SET LOCAL myctx.scopes='context:read,context:write'",

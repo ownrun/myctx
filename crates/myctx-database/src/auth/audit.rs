@@ -66,7 +66,7 @@ pub struct NewAuthAuditEvent<'a> {
 
 impl NewAuthAuditEvent<'_> {
     /// Ends the transaction of the change that this entry describes. Without the entry, the change does not happen.
-    pub(crate) async fn commit_with(&self, mut tx: SystemTx) -> Result<(), ServiceError> {
+    pub(super) async fn commit_with(&self, mut tx: SystemTx) -> Result<(), ServiceError> {
         self.insert(&mut *tx).await.map_err(from_sqlx)?;
         tx.commit().await?;
         self.trace();

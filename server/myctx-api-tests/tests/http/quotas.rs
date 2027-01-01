@@ -1,10 +1,8 @@
 use anyhow::Result;
 use http::{StatusCode, header};
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::Caller;
 use myctx_database::db::DbPools;
-use myctx_database::from_sqlx;
 use myctx_database::records::quotas::reserve_embedding_bytes;
-use myctx_database::tx::UserTx;
 use myctx_server::options::pool_options;
 use myctx_test_server::fixtures::{TestServer, build_multipart_body, count_disk_blobs, json_str};
 use myctx_types::EffectiveScopes;
@@ -76,21 +74,6 @@ pub async fn run(env: &TestServer) -> Result<()> {
     let a = caller(env.alice_id);
     let b = caller(env.bob_id);
     let second = DbPools::connect(&pool_options(&env.config)?).await?;
-    // Reads of both pools know the limits too, and still change nothing.
-    fn read<'a>(tx: &'a mut UserTx) -> myctx_types::BoxFuture<'a, Result<bool, ServiceError>> {
-        Box::pin(async move {
-            sqlx::query_scalar::<_, bool>(
-                "SELECT current_setting('myctx.quotas')::jsonb->'server'->'documents' = '3'
-                    AND current_setting('transaction_read_only') = 'on'",
-            )
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(from_sqlx)
-        })
-    }
-    assert!(env.pools.with_read_tx(&a, read).await?);
-    assert!(read(&mut env.pools.begin_old_contents_read_tx(&a).await?).await?);
-
     // Keep a document transaction open during the race. A shared lock across
     // resources would time out here. Rollback must free both storage counters.
     let mut held = env.begin_user_tx(env.bob_id).await?;

@@ -190,6 +190,7 @@
 - **`myctx local-qualify` finds disks where others can read a new file,** also if the disk ignores the mode without an error. An encrypted store does not open there, because others could read its keys. Mount such a disk with other options, or use another one.
 - **Several file stores on a disk also open if the server may not list a folder above them.** It needs only the right to pass through. Before, the server did not start with two or more such stores.
 - **If one file store cannot be cleaned, `myctx gc` and `myctx gc-blobs` go on with the others.** Before, a store that S3 refused, for example because its login had expired, kept all stores after it in the alphabet from being cleaned. The command still ends with an error, and the log says which store it was and why. If a store cannot be opened, for example because its folder is missing, or if the database names a store that is not in the settings, nothing is deleted in any store, as before.
+- **The server does not start if `MYCTX_CONFIG_TOML` and `MYCTX_CONFIG` are both set.** Before, it used `MYCTX_CONFIG_TOML` without a word, so somebody could change a file that nothing read. Remove the one that you do not use. Our image no longer sets `MYCTX_CONFIG`. It still reads `/etc/myctx/config.toml` if you set neither.
 
 ### Upgrade from v0.2.0
 

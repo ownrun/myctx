@@ -110,15 +110,7 @@ async fn preflight_in_tx(
         return Ok(ImportPreflight::Existing(existing));
     }
     check_edit(&existing, label)?;
-    // A sender can steer a new conversation onto an old thread key, so only merge when every reader of the record can
-    // read the destination.
-    if has_readers_outside(tx, existing.id, space).await? {
-        return Err(ServiceError::Conflict(format!(
-            "This thread is already saved as \"{}\" in `{}`, and people who cannot read `{space}` can read that record, so the new replies were not added. Confirm with the user, then import again with a destination all of them can read, or import each new message alone.",
-            existing.title, existing.space
-        ))
-        .into());
-    }
+    refuse_readers_outside(tx, existing.id, (&existing.title, &existing.space), space).await?;
     let saved = saved_messages(tx, existing.id).await?;
     if saved.is_empty() {
         return Err(ServiceError::Conflict(format!(
@@ -143,6 +135,22 @@ async fn preflight_in_tx(
         revision: existing.revision,
         can_add_files,
     })
+}
+
+/// A sender can steer a new conversation onto an old thread key, so only merge when every reader of the record can read
+/// the destination.
+async fn refuse_readers_outside(
+    tx: &mut UserTx,
+    id: RecordUuid,
+    (title, saved_in): (&str, &SpaceName),
+    space: &SpaceName,
+) -> Result<(), ServiceError> {
+    if has_readers_outside(tx, id, space).await? {
+        return Err(ServiceError::Conflict(format!(
+            "This thread is already saved as \"{title}\" in `{saved_in}`, and people who cannot read `{space}` can read that record, so the new replies were not added. Confirm with the user, then import again with a destination all of them can read, or import each new message alone."
+        )));
+    }
+    Ok(())
 }
 
 fn check_edit(existing: &SavedImport, label: &str) -> Result<(), ServiceError> {
@@ -252,12 +260,14 @@ async fn add_document_in_tx(
         .map(AddedImport::Created)
 }
 
-/// Add the new messages of a conversation after [`preflight_import`]. It trusts that the contents of the files are stored.
+/// Add the new messages of a conversation after [`preflight_import`], for which `space` was the destination. It trusts
+/// that the contents of the files are stored.
 pub async fn update_conversation(
     pools: &DbPools,
     keys: &Keys,
     caller: &Caller,
     (id, revision): (RecordUuid, i32),
+    space: &SpaceName,
     import: &ImportToSave<'_>,
     link: Option<&ImportLink>,
 ) -> Result<ImportedDocument, ServiceError> {
@@ -271,7 +281,7 @@ pub async fn update_conversation(
         tags: import.tags,
         starts_on: import.starts_on,
     };
-    let saved = update_import(&mut tx, &update, keys)
+    let (old_title, saved) = update_import(&mut tx, &update, keys)
         .await?
         .ok_or_else(|| {
             ServiceError::Conflict(
@@ -279,6 +289,8 @@ pub async fn update_conversation(
                     .to_string(),
             )
         })?;
+    // Somebody can share it while its files are fetched. The update holds the lock that sharing needs, so nobody can now.
+    refuse_readers_outside(&mut tx, id, (&old_title, &saved.space), space).await?;
     let updated = save_files_and_link(&mut tx, keys, id, saved, import, link).await?;
     tx.commit().await?;
     Ok(updated)

@@ -104,7 +104,6 @@ COPY --from=builder --chown=65532:65532 /var/lib/myctx /var/lib/myctx
 COPY --from=builder --chown=65532:65532 /var/lib/myctx-keys /var/lib/myctx-keys
 COPY server/myctx-connector-bitwarden/NOTICE /usr/share/doc/myctx/NOTICE
 
-ENV MYCTX_CONFIG=/etc/myctx/config.toml
 ENV RUST_LOG=info,myctx=info,sqlx=warn
 
 EXPOSE 8090

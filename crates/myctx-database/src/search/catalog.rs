@@ -237,7 +237,7 @@ pub async fn overview(
 }
 
 /// The prefixes in use, of one space or of all.
-pub(crate) async fn load_prefixes(
+pub(super) async fn load_prefixes(
     tx: &mut UserTx,
     space: Option<&str>,
 ) -> Result<Vec<PrefixSummary>, ServiceError> {
@@ -305,7 +305,7 @@ pub struct ExpiringDocumentRow {
 }
 
 /// Load the tags of each space, and whether there are more than `limit`.
-pub async fn load_catalog(
+pub(super) async fn load_catalog(
     tx: &mut UserTx,
     space: Option<&str>,
     limit: u32,
@@ -343,7 +343,7 @@ pub async fn load_catalog(
 
 /// Load the ten records in use that changed last, in a space or linked to that circle. Files on a document that the
 /// caller can find are left out, because one mail can bring many.
-pub(crate) async fn load_recent_records(
+pub(super) async fn load_recent_records(
     tx: &mut UserTx,
     space: Option<&str>,
 ) -> Result<Vec<RecentRecordRow>, ServiceError> {
@@ -382,7 +382,7 @@ pub(crate) async fn load_recent_records(
 }
 
 /// Load the next ten documents and files that expire within [`DEFAULT_EXPIRING_DAYS`], and whether there are more.
-pub(crate) async fn load_expiring_soon(
+pub(super) async fn load_expiring_soon(
     tx: &mut UserTx,
     space: Option<&str>,
 ) -> Result<(Vec<ExpiringDocumentRow>, bool), ServiceError> {

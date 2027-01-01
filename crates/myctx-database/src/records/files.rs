@@ -200,7 +200,7 @@ pub async fn open_file_contents(
     Ok(Some((file, contents)))
 }
 
-pub async fn load_file_in_tx(
+pub(super) async fn load_file_in_tx(
     tx: &mut UserTx,
     id: RecordOrVersionUuid,
     version: Option<i32>,
@@ -245,7 +245,7 @@ async fn may_read(tx: &mut UserTx, id: RecordUuid) -> Result<bool, ServiceError>
 
 /// Load the files attached to a document, those attached last first and archived ones at the end, and whether there are
 /// more.
-pub async fn load_document_files(
+pub(super) async fn load_document_files(
     tx: &mut UserTx,
     document_id: RecordUuid,
 ) -> Result<(Vec<FileRow>, bool), ServiceError> {
@@ -303,7 +303,7 @@ pub async fn own_attached(
 }
 
 /// The files on any of the documents that the caller owns.
-pub(crate) async fn own_attached_in_tx(
+pub(super) async fn own_attached_in_tx(
     tx: &mut UserTx,
     documents: &[RecordUuid],
 ) -> Result<Vec<AttachedRecord>, ServiceError> {

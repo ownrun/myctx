@@ -53,7 +53,7 @@ pub struct NewContents {
 
 /// Note where the bytes are that a store has just written. Do this before anything that locks or saves a record, or two
 /// transactions can wait for each other. With several blobs, go in the order of their checksums.
-pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), ServiceError> {
+pub(crate) async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), ServiceError> {
     let size = i64::try_from(blob.size_bytes)
         .map_err(|_out_of_range| ServiceError::TooLarge("File is too large.".into()))?;
     sqlx::query("SELECT context.add_blob($1, $2, $3)")

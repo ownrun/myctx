@@ -306,12 +306,7 @@ pub async fn browse(
     browse_plan(&mut pools.begin_read_tx(caller).await?, plan).await
 }
 
-/// The same in the transaction of the caller.
-pub async fn browse_in_tx(tx: &mut UserTx, q: ListQuery) -> Result<RecordPage, ServiceError> {
-    browse_plan(tx, &Plan::new(q)?).await
-}
-
-async fn browse_plan(tx: &mut UserTx, plan: &Plan) -> Result<RecordPage, ServiceError> {
+pub(super) async fn browse_plan(tx: &mut UserTx, plan: &Plan) -> Result<RecordPage, ServiceError> {
     let mut page = load_page(tx, plan).await?;
     if plan.filter.file_type.is_some() {
         page.needs_approval_left_out = has_unreadable_files(tx, &plan.filter).await?;
