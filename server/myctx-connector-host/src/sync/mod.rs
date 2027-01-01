@@ -193,7 +193,7 @@ impl ConnectedAccountSyncEngine {
     ) {
         for key in keys {
             if let Err(err) =
-                undismiss_triage_key(&self.database, caller, connected_account_id, key).await
+                undismiss_triage_key(&self.pools, caller, connected_account_id, key).await
             {
                 tracing::warn!(
                     connected_account_id = %connected_account_id,

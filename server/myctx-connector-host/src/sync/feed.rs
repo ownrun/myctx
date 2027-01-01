@@ -247,7 +247,7 @@ pub async fn resolve_email_statuses(
     let KnownKeys {
         mut dismissed,
         mut deleted,
-    } = list_known_keys(&engine.database, &auth.caller, unique_keys).await?;
+    } = list_known_keys(&engine.pools, &auth.caller, unique_keys).await?;
     if auth.caller.scopes().is_console_full() {
         // Only an assistant must not see them at all.
         dismissed.extend(std::mem::take(&mut deleted));

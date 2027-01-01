@@ -223,7 +223,7 @@ impl ConnectedAccountSyncEngine {
         }
         let keys: Vec<ExternalKey> = keys.into_iter().flatten().collect();
         set_triage_with_audit(
-            &self.database,
+            &self.pools,
             auth,
             connected_account_id,
             &keys,

@@ -10,8 +10,9 @@ use crate::connected_accounts::audit::{
     ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
     insert_connected_account_audit_in_tx,
 };
+use crate::db::DbPools;
+use crate::from_sqlx;
 use crate::tx::UserTx;
-use crate::{Database, from_sqlx};
 
 const DISMISS_TRIAGE_SQL: &str =
     "INSERT INTO ingest.email_triage (connected_account_id, external_key, owner_user_id)
@@ -25,7 +26,7 @@ const UNDISMISS_TRIAGE_SQL: &str = "DELETE FROM ingest.email_triage
 /// connected account belongs to the person. An item whose record is in the trash is no error, because nobody asked the other
 /// system whether the item is there, and an error would tell an assistant about the trash.
 pub async fn set_triage_with_audit(
-    Database { pools, .. }: &Database,
+    pools: &DbPools,
     auth: &AuthUser,
     connected_account_id: ConnectedAccountUuid,
     external_keys: &[ExternalKey],
@@ -83,7 +84,7 @@ pub async fn deleted_imports_in_tx(
 
 /// Show an item again, if somebody hid it.
 pub async fn undismiss_triage_key(
-    Database { pools, .. }: &Database,
+    pools: &DbPools,
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
     external_key: &ExternalKey,
@@ -108,9 +109,9 @@ pub struct KnownKeys {
     pub deleted: HashSet<String>,
 }
 
-/// Look up all keys in a single query.
+/// Look up all keys in a single query. An assistant must not hear which ones are `deleted`.
 pub async fn list_known_keys(
-    Database { pools, .. }: &Database,
+    pools: &DbPools,
     caller: &Caller,
     keys: &[String],
 ) -> Result<KnownKeys, ServiceError> {
