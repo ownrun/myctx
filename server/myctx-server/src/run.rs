@@ -211,11 +211,15 @@ async fn until_stopped(stop: impl Future<Output = ()>, jobs: &mut JoinSet<()>) -
 
 /// Let the jobs finish what they are doing.
 async fn finish_jobs(mut jobs: JoinSet<()>) {
+    if jobs.is_empty() {
+        return;
+    }
     while let Some(result) = jobs.join_next().await {
         if let Err(error) = result {
             tracing::error!(%error, "background job failed");
         }
     }
+    tracing::info!("background jobs stopped");
 }
 
 /// Run the background jobs until `stop`. While the database is not ready, try again for `wait_for_db`.
@@ -270,6 +274,7 @@ pub async fn serve(
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .with_context(|| format!("failed to bind TCP listener on {bind_addr}"))?;
+    let bind_addr = listener.local_addr()?;
 
     // After everything that can fail. A sync that is cut off keeps its claim for minutes.
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -300,11 +305,12 @@ pub async fn serve(
     let (served, outcome) = tokio::join!(server.into_future(), async {
         let outcome = until_stopped(stop, &mut jobs).await;
         drain.notify_one();
+        // An open download can take longer than the service manager waits. The jobs must not wait for it.
+        shutdown_tx.send_replace(true);
+        finish_jobs(jobs).await;
         outcome
     });
 
-    shutdown_tx.send_replace(true);
-    finish_jobs(jobs).await;
     if let Some(sync) = &runtime.sync {
         sync.give_back_claims().await;
     }
@@ -335,11 +341,11 @@ async fn run_prune_loop(
                 if *shutdown_rx.borrow() {
                     break;
                 }
-                if let Err(err) = transfers.links().prune().await {
-                    tracing::warn!(error = %err, "failed to prune expired links");
+                if let Err(err) = transfers.links().prune().await.map_err(anyhow::Error::from) {
+                    tracing::warn!(error = %format!("{err:#}"), "failed to prune expired links");
                 }
-                if let Err(err) = connected_accounts::prune_expired(&pools).await {
-                    tracing::warn!(error = %err, "failed to prune expired setup links and requests to a phone");
+                if let Err(err) = connected_accounts::prune_expired(&pools).await.map_err(anyhow::Error::from) {
+                    tracing::warn!(error = %format!("{err:#}"), "failed to prune expired setup links and requests to a phone");
                 }
                 match oauth.run_prune_expired_auth_rows().await {
                     Ok(counts) if counts.total() > 0 => {

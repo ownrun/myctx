@@ -163,12 +163,13 @@ pub async fn upsert_connected_account(
     };
     check_login(&creds)?;
 
-    let config = Arc::new(load_config()?);
+    let mut config = load_config()?;
     let ConnectedDatabase {
         pools,
         keys,
         enabled_users,
     } = connect_database(&pool_options(&config)?, config.secrets.main_key.as_ref()).await?;
+    config.secrets.drop_private_keys();
     // Before the login goes to the other server.
     keys.require_for_logins().map_err(key_error)?;
 

@@ -1,9 +1,13 @@
 use std::fs::{self, File};
+use std::io::{Read as _, Write as _};
+use std::net::TcpStream;
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
+use myctx_sealing::SealedKey;
 use myctx_test_basics::TestTempDir;
 use myctx_test_database::{begin_role_tx, isolated, new_data_key};
 use myctx_types::blob::BlobPutResult;
@@ -211,6 +215,111 @@ async fn the_server_looks_at_its_jobs_only_after_it_has_the_port() -> Result<()>
         assert!(error.contains("failed to bind"), "{error}");
         let log = String::from_utf8(refused.stdout)?;
         assert!(!log.contains("background jobs"), "{log}");
+        Ok(())
+    })
+    .await
+}
+
+/// A service manager stops a server that takes too long, and a job that is cut off can hold a mailbox for minutes.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn the_jobs_stop_while_a_request_is_still_open() -> Result<()> {
+    isolated(async |db| {
+        let url = db.prepare().await?;
+        let dir = TestTempDir::new("cli-worker")?;
+        while_running(
+            dir.path(),
+            &url,
+            &["serve", "--with-worker"],
+            "myctx listening",
+            async |log| {
+                let text = fs::read_to_string(log)?;
+                let (_, rest) = text.split_once(r#""bind_addr":""#).context("no address")?;
+                let (address, _) = rest.split_once('"').context("no address")?;
+                let mut request = TcpStream::connect(address)?;
+                request.set_read_timeout(Some(Duration::from_secs(10)))?;
+                request.write_all(
+                    b"POST /oauth/backchannel-logout/default HTTP/1.1\r\nHost: ctx.example.com\r\n\
+                      Content-Length: 9\r\nExpect: 100-continue\r\n\r\n",
+                )?;
+                // The server asks for the body, so it waits for this request.
+                let mut asked = [0; 12];
+                request.read_exact(&mut asked)?;
+                assert_eq!(&asked, b"HTTP/1.1 100");
+                let log = log.to_owned();
+                std::thread::spawn(move || {
+                    std::iter::repeat_with(|| fs::read_to_string(&log))
+                        .take_while(|log| {
+                            log.as_ref()
+                                .is_ok_and(|log| !log.contains("background jobs stopped"))
+                        })
+                        .for_each(|_| std::thread::sleep(Duration::from_millis(100)));
+                    drop(request);
+                });
+                Ok(())
+            },
+        )
+        .await
+    })
+    .await
+}
+
+/// Make a data key for the database. Returns the main key that opens it.
+async fn add_data_key(admin: &PgPool) -> Result<String> {
+    let (main, _) = new_identity()?;
+    let (_, restore) = new_identity()?;
+    let identities = AgeIdentities::parse(main.as_ref(), ClassicalKeys::Refused)?;
+    let (key, _) = SealedKey::generate(&identities, Some(&restore))?;
+    sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
+        .bind(key.sealed)
+        .bind(key.proof)
+        .execute(admin)
+        .await?;
+    Ok(main.as_ref().expose().to_owned())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_mailbox_can_be_connected_and_changed_by_command() -> Result<()> {
+    isolated(async |db| {
+        let url = db.prepare().await?;
+        let alice = db.create_user("alice").await?;
+        let main_key = add_data_key(&db.admin).await?;
+        let dir = TestTempDir::new("cli-mailbox")?;
+        fs::write(dir.join("password"), "secret\n")?;
+        let upsert = async |user: &str, host: &str| -> Result<(bool, String)> {
+            let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+                .env_clear()
+                .env("MYCTX_CONFIG_TOML", server_config(dir.path(), &url))
+                .env("MYCTX_MAIN_KEY", &main_key)
+                .current_dir(dir.path())
+                .args(["upsert-connected-account", "--no-test", "--password-stdin"])
+                .args(["--name", "Mail", "--username", "alice@example.com"])
+                .args(["--user", user, "--host", host])
+                .stdin(File::open(dir.join("password"))?)
+                .output()
+                .await?;
+            let text = if output.status.success() { output.stdout } else { output.stderr };
+            Ok((output.status.success(), String::from_utf8(text)?))
+        };
+
+        let (ok, created) = upsert("alice", "imap.example.com").await?;
+        assert!(ok && created.contains(r#""created":true"#), "{created}");
+        // A command has no option for these.
+        sqlx::query(r#"UPDATE ingest.connected_accounts SET config = config || '{"only_matching_rules": true}'"#)
+            .execute(&db.admin)
+            .await?;
+        let (ok, changed) = upsert(&alice.to_string(), "mail.example.com").await?;
+        assert!(ok && changed.contains(r#""created":false"#), "{changed}");
+        let saved: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT config->>'host', (config->>'only_matching_rules')::boolean FROM ingest.connected_accounts",
+        )
+        .fetch_all(&db.admin)
+        .await?;
+        assert_eq!(saved, [("mail.example.com".to_owned(), true)]);
+
+        let (ok, error) = upsert("bob", "imap.example.com").await?;
+        assert!(!ok && error.contains("enabled user"), "{error}");
         Ok(())
     })
     .await
