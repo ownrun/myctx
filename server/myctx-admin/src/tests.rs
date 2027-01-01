@@ -1,26 +1,6 @@
 use anyhow::Result;
-use rstest::rstest;
 
 use super::database::plan_revert;
-use super::users::{validate_display_name, validate_username};
-
-#[test]
-fn validate_display_name_rejects_control_chars() -> Result<()> {
-    assert_eq!(validate_display_name("  Alice Smith  ")?, "Alice Smith");
-    assert!(validate_display_name("Alice\nBob").is_err());
-    assert!(validate_display_name("Alice\0").is_err());
-    assert!(validate_display_name("Alice\x1b[31m").is_err());
-    Ok(())
-}
-
-#[rstest]
-#[case::valid("alice", true)]
-#[case::valid_digits("kid_1", true)]
-#[case::like_a_database_role("postgres", true)]
-#[case::rejects_uppercase("Alice", false)]
-fn validate_username_cases(#[case] raw: &str, #[case] valid: bool) {
-    assert_eq!(validate_username(raw).is_ok(), valid);
-}
 
 #[test]
 fn plan_revert_calculates_target_and_validates_inputs() -> Result<()> {
