@@ -18,7 +18,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 #[cfg(not(target_arch = "wasm32"))]
 use rand::Rng as _;
 use secrecy::{ExposeSecret as _, SecretBox};
-use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serializer};
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize, Zeroizing, zeroize_stack};
@@ -193,49 +192,7 @@ impl<const N: usize> TryFrom<Vec<u8>> for SecretKey<N> {
 
 impl<'de> Deserialize<'de> for SecretText {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // With `deserialize_string`, `serde` makes its own error for a value in a nested table.
-        deserializer.deserialize_any(TextVisitor)
-    }
-}
-
-/// `serde` repeats a number or `true` in its error, and that can be a password without quotes.
-struct TextVisitor;
-
-impl TextVisitor {
-    fn refuse<T, E: de::Error>() -> Result<T, E> {
-        Err(E::custom("a secret must be a text in quotes"))
-    }
-}
-
-impl Visitor<'_> for TextVisitor {
-    type Value = SecretText;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a text in quotes")
-    }
-
-    fn visit_str<E: de::Error>(self, text: &str) -> Result<SecretText, E> {
-        Ok(text.into())
-    }
-
-    fn visit_string<E: de::Error>(self, text: String) -> Result<SecretText, E> {
-        Ok(text.into())
-    }
-
-    fn visit_bool<E: de::Error>(self, _: bool) -> Result<SecretText, E> {
-        Self::refuse()
-    }
-
-    fn visit_i64<E: de::Error>(self, _: i64) -> Result<SecretText, E> {
-        Self::refuse()
-    }
-
-    fn visit_u64<E: de::Error>(self, _: u64) -> Result<SecretText, E> {
-        Self::refuse()
-    }
-
-    fn visit_f64<E: de::Error>(self, _: f64) -> Result<SecretText, E> {
-        Self::refuse()
+        String::deserialize(deserializer).map(Self::from)
     }
 }
 
@@ -261,7 +218,6 @@ pub fn expose_option_in_json<S: Serializer>(
 
 #[cfg(test)]
 mod tests {
-    use anyhow::Context as _;
     use nutype::nutype;
     use rstest::rstest;
     use serde::Serialize;
@@ -291,14 +247,6 @@ mod tests {
         assert_eq!(login.password.as_ref().expose(), "horse battery");
         assert_eq!(serde_json::to_string(&login)?, json);
         assert_eq!(login.clone(), login);
-
-        let digits = json.replace(r#""staple""#, "7341");
-        let refused = serde_json::from_str::<Login>(&digits).err();
-        let shown = refused.context("a number was accepted")?.to_string();
-        assert!(
-            shown.contains("in quotes") && !shown.contains("7341"),
-            "{shown}"
-        );
 
         let json = json.replace(r#""staple""#, "null");
         let login: Login = serde_json::from_str(&json)?;

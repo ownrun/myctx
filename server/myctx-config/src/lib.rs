@@ -275,7 +275,15 @@ fn parse_toml<T: DeserializeOwned>(text: &str) -> Result<T> {
                 format!("line {line}, column {column}")
             });
         err.set_input(None);
-        let err = anyhow::Error::new(err);
+        let shown = err.to_string();
+        // These repeat the value that they found.
+        let repeats = ["invalid type: ", "invalid value: ", "unknown variant "];
+        let err = match shown.rsplit_once(", expected ") {
+            Some((_, expected)) if repeats.iter().any(|start| shown.starts_with(start)) => {
+                anyhow::anyhow!("expected {expected}")
+            }
+            _ => anyhow::Error::new(err),
+        };
         match place {
             Some(place) => err.context(place),
             None => err,

@@ -195,10 +195,12 @@ mod tests {
         "provider='bge-m3'\nhost='novita'\ntoken=\"DEMO-token\\nDEMO-other\"",
         "such as a line break"
     )]
-    #[case::token_is_a_number(
-        "provider='bge-m3'\nhost='novita'\ntoken=7341",
-        "a secret must be a text in quotes"
+    #[case::token_is_a_number("provider='bge-m3'\nhost='novita'\ntoken=7341", "expected a string")]
+    #[case::token_as_dimensions(
+        "provider='compatible'\nurl='http://127.0.0.1/v1'\nmodel='local'\ndimensions='DEMO-token'",
+        "expected usize"
     )]
+    #[case::token_as_provider("provider='DEMO-token'", "expected one of `bge-m3`")]
     #[case::account(
         "provider='cloudflare'\naccount_id='DEMO boat'\ntoken='DEMO-token'",
         "invalid account_id: must have 32 characters, each 0 to 9 or a to f"
