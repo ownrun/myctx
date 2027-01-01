@@ -11,7 +11,7 @@ use crate::error::ConnectorError;
 /// for all parts together.
 pub const FIND_NEW_TIMEOUT: Duration = Duration::from_secs(180);
 
-pub trait FindsNew: Send + Sync {
+pub trait FindsNew: Sync {
     /// Look for items after the saved place, for at most [`FIND_NEW_TIMEOUT`]. `None` means that this part never
     /// synced.
     fn find_new<'a>(

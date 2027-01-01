@@ -10,7 +10,7 @@ use crate::connection::Connection;
 use crate::error::ConnectorError;
 
 /// A password manager. It opens nothing before the person approved it on their phone, and each approval works once.
-pub trait Passwords: Send + Sync {
+pub trait Passwords: Sync {
     /// Ask the phone of the person for one secret, or without it for the list of items.
     fn start<'a>(
         &'a self,

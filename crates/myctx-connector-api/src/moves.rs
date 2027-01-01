@@ -7,7 +7,7 @@ use crate::error::ConnectorError;
 use crate::items::{ItemRef, Preview};
 
 /// Only this and [`SavesDrafts`](crate::SavesDrafts) change something in the other system.
-pub trait Moves: Send + Sync {
+pub trait Moves: Sync {
     /// Looks for mails that somebody wants to move, and changes nothing. Returns one result for each, in the same order.
     /// Fails if nothing can be moved there.
     fn find_to_move<'a>(

@@ -13,6 +13,9 @@ use crate::settings::Settings;
 use crate::thread::Threads;
 
 /// One system that a person can connect to, such as a mailbox.
+///
+/// It is `Send` and `Sync` because requests and the sync share it on several threads. The traits that it gives out are only
+/// borrowed from it, so `Sync` is enough for them.
 pub trait Connector: Send + Sync {
     fn kind(&self) -> ConnectorKind;
 
