@@ -41,7 +41,6 @@ A person keeps a copy of the main key offline.
 | Database key | `MYCTX_DATABASE_KEY_FILE` or `MYCTX_DATABASE_KEY` | In the list | In the list |
 | Store keys | `MYCTX_STORE_<NAME>_IDENTITIES_FILE`, as today | In the list | In the list |
 | Main key | None | `--main-key-file` | `unlock_listen` in `[secrets]`. For a separate worker `--unlock-listen` |
-| [Transport key](#transport) | None | None | myctx makes it. `transport_key_file` in `[secrets]` can name another place |
 
 For the server and the worker, an encrypted part without a way for the main key is an error, and so are both ways together. Commands such as `myctx doctor` always take `--main-key-file`, also in the third way.
 
@@ -99,7 +98,7 @@ flowchart LR
 | Main key | The config | Whoever starts myctx, at each start | Use the copy |
 | Database key | Sensitive records and logins of accounts | myctx, while it runs. Only with such data | **They are lost** |
 | Store key, the private key of a store | The files of that store. Their own keys stay sealed in the store | myctx, while it runs. Only with such a store | **They are lost** |
-| [Transport key](#transport) | The main key on its way to myctx, and nothing else | myctx, while it waits. Only in the third way | myctx makes a new one |
+| [Transport key](../operations/key-from-another-machine.md#transport) | The main key on its way to myctx, and nothing else | myctx, while it waits. Only in the third way | myctx makes a new one |
 
 <a name="config"></a>
 
@@ -204,8 +203,7 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 **`unlock_listen` is the address where myctx takes the main key,** over HTTP. Beside an encrypted part it must be there, or the option `--main-key-file`.
 
 - **It is never the public address.** The reverse proxy does not know it, so nobody on the internet can reach it, and the proxy never sees the key.
-- **A separate worker has an address of its own:** `myctx worker --unlock-listen 127.0.0.1:8092`.
-- **In containers** it is `0.0.0.0:8091`, and Docker publishes it only on `127.0.0.1` of the host.
+- **[The guide](../operations/key-from-another-machine.md) has the steps,** also for containers and a separate worker.
 - **`--main-key-file` is the other way,** for example for systemd credentials, also from a TPM. Then myctx does not wait. Commands such as `myctx doctor` have only this option, also with `/dev/stdin`. myctx only reads the file and never deletes it.
 
 **myctx never keeps the main key.** [The table of the three ways](#ways) says what that means after a crash.
@@ -237,115 +235,19 @@ flowchart TD
 
 A key is right if it opens the encrypted part, and the list in it fits the settings. [Below](#key-id) is how the key ID works.
 
-### 2.4 Who brings the key
+### 2.4 When the key comes from outside
 
-```mermaid
-sequenceDiagram
-    accTitle: How the main key comes to myctx
-    accDescr: Once, a person saves the public half of the transport key on the other machine. systemd or Docker starts myctx. It waits and listens at unlock_listen. A person or another machine asks for the status over SSH, encrypts the main key for the transport key and sends it with a POST request. myctx opens the config, forgets the key and answers. The same process then starts and runs. It keeps the address, where it now only says that it runs. After a restart a new process waits again.
-    participant B as systemd, Docker
-    participant M as myctx
-    participant O as Person or<br/>other machine
-    Note over M,O: Once: save the public half<br/>of the transport key
-    B->>M: Start
-    Note over M: Waiting for the key
-    O->>M: GET /status
-    M-->>O: Waiting
-    O->>M: POST /unlock, main key,<br/>encrypted for the transport key
-    M->>M: Open it and the config,<br/>forget the main key
-    M-->>O: Accepted, or why not
-    Note over M: Running.<br/>Still the same process
-    O->>M: GET /status
-    M-->>O: Running
-    B->>M: Restart
-    Note over M: Waiting for the key again
-```
+In the third way, a person or another machine sends the main key at each start. **How to run that, step by step, is in [its own guide](../operations/key-from-another-machine.md).** Here is only what we decide, and why:
 
-<a name="transport"></a>
-
-**The main key is encrypted on its way, so that only myctx can open it.** For that, myctx has a small key pair, the transport key. It works like the host key of SSH:
-
-```sh
-# Once, on the server: show the public half
-sudo -u myctx myctx transport-key                     # with Docker: docker compose exec myctx myctx transport-key
-
-# Save it on the other machine as server.pub. Then, at each start:
-age -a -R server.pub main.key | ssh server curl -sS --data-binary @- http://127.0.0.1:8091/unlock
-```
-
-- **myctx makes the transport key at its first start,** in `/var/lib/myctx/transport.key`. Only the user of myctx can read it. It is a post-quantum age key, like the main key. A server and a worker with the same folder use the same one.
-- **Another program at the port gets only a text that it cannot open.** So nobody has to check first who has the port, and it does not matter if myctx stops just then. This is the same by hand, in Docker and on macOS.
-- **myctx takes the main key only in this form.** It refuses one that is not encrypted, or is encrypted for another server.
-- **The transport key does not belong into a backup.** `backup-manifest` leaves it out. After a restore, myctx makes a new one.
-- **If the transport key is lost, myctx makes a new one** and refuses what is encrypted for the old one. Then a person first finds out why, and saves the new public half.
-- **myctx has a user of its own.** Another program of the same user can read the transport key.
-
-**Also:**
-
-- **The SSH login of another machine can do only this:** ask for the status and send the key. So it cannot read `config.toml` or reach the database.
-- **myctx keeps the address as long as it runs.** After the key, it only answers `GET /status` and refuses `/unlock`.
-- **"Accepted" means that the config is open.** If myctx really runs, `/readyz` at the normal address says it, as today.
-- **A request has a time limit and a small size,** and requests from web pages are refused. The log never has the key.
-- **The other machine gives no key to a server that was away for too long,** until a person agrees. Somebody may have taken it.
-
-<a name="program"></a>
-
-**The other machine can also check the program, if a person wants that.** systemd knows which process is myctx, and Linux shows which program this process was started from. A small script on the server prints its hash:
-
-```sh
-# /usr/local/sbin/myctx-program on the server. It runs as root, because nobody else may look
-pid=$(systemctl show -p MainPID --value myctx)
-sha256sum < "/proc/$pid/exe"
-```
-
-The other machine compares it before it sends the key:
-
-```sh
-# Once for each version, from the release and not from the server
-sha256sum < myctx > myctx.sha256
-
-# At each start. If the hash is another one, nothing is sent
-ssh server sudo /usr/local/sbin/myctx-program | cmp - myctx.sha256 &&
-  age -a -R server.pub main.key | ssh server curl -sS --data-binary @- http://127.0.0.1:8091/unlock
-```
-
-- **It finds a wrong or changed program,** also if the file on the disk is the right one again.
-- **It costs something:** the other machine needs the new hash before each update, or myctx stays locked. Its login also needs the right to run this script as root.
-- **With Docker,** the other machine compares the ID of the image in place of the hash.
-- **It does not replace the transport key,** because myctx can stop between the check and the sending.
-
-**What is checked, and what stays open:**
-
-| Question | What answers it | What it does not stop |
-| --- | --- | --- |
-| Is it my server? | The SSH host key, and the address that the other machine connects to | Somebody who has the disk and also takes over the address |
-| Was it in other hands? | The time that it was away | Somebody who is fast |
-| Can only myctx open what I send? | The transport key | Root, another program of the same user, or somebody with the disk |
-| Is it the program that I installed? | The hash, if a person wants it | Root, who can also change the answer, and a debugger of the same user |
-
-<a name="tpm"></a>
-
-**Nothing on the server itself can stop root.** Root can change each answer, and can read the keys from the memory of myctx later. Only a chip that root does not control can show what was started:
-
-- **A TPM can hold the transport key,** and give it out only if the machine started the same system as before. If somebody changed it, nobody can open what the other machine sends. This also helps against a stolen disk.
-- **The TPM must see the whole system, also the program files.** Many systems measure only the kernel. Then a changed myctx is not noticed.
-- **It does not help against somebody who becomes root later,** while the right system runs.
-
-The TPM is not part of this decision. It can come later without a new way to send the key, because `transport_key_file` can name a file that systemd got from the TPM.
-
-### 2.5 The states
-
-| State | When | `/healthz` | `/readyz` | Everything else |
-| --- | --- | --- | --- | --- |
-| Waiting for the key | Encrypted config, after each start | 200 | 503, `waiting_for_key` | 503 |
-| Running with an encrypted config | After the right key | As today | As today | Works |
-| Running with a plain config | Always | As today | As today | Works |
-
-A waiting myctx counts as running for systemd and Docker, so they do not restart it. The worker has only its own address. `GET /status` there says if it waits or runs, and no answer means that it is stopped. With `myctx serve --with-worker`, there is one process and one key.
+- **myctx waits for the key and does not stop.** So a missing key does not look like a broken start, and systemd and Docker need to know nothing about it. Until the key comes, everything but the health check answers 503.
+- **The key comes over HTTP, at a local address of its own.** This is the same with systemd, in Docker and on macOS, and another machine reaches it over SSH. The reverse proxy never sees the key.
+- **The main key is encrypted on its way, so that only this myctx can open it.** For that, myctx makes a small key pair, the transport key. Otherwise another program could take the port while myctx is off, and get the key.
+- **The other machine can also check which program runs,** by its hash. This is an extra, because it needs root on the server and a new hash for each update.
+- **Nothing on the server itself can stop root.** A TPM can show what was started. It is not part of this decision, and can come later without a new way to send the key.
 
 <a name="key-id"></a>
 
-### 2.6 How the database key is used
+### 2.5 How the database key is used
 
 **The database remembers which key is its own, but not the key.** It has an ID that myctx calculates from the key. Nobody can calculate the key from the ID.
 
@@ -375,7 +277,7 @@ sequenceDiagram
 - **If the config has a database key, but the database has no ID yet,** the server stops and says to run `myctx db migrate`.
 - **So an old config cannot write texts with a wrong key** beside the old ones.
 
-### 2.7 How a store key is used
+### 2.6 How a store key is used
 
 ```mermaid
 flowchart LR
@@ -400,7 +302,7 @@ A store that shares its key with another one today keeps it, and the key is then
 
 <a name="replace"></a>
 
-### 2.8 Replacing a key
+### 2.7 Replacing a key
 
 | Key | How |
 | --- | --- |
@@ -457,7 +359,7 @@ With a plain config, the disk also opens everything that is on it.
 - **Check who has the port, and send the key as it is.** Linux shows the user of each port. But another program can take the port between the check and the sending, macOS and Docker need another check, and a person with `curl` checks nothing.
 - **HTTP over a Unix socket.** Then no other program can take the place of myctx. But it needs a folder with the right owner, and in containers one more command, because our image has no `curl`. With the transport key, it does not matter who has the port.
 - **A port below 1024.** On Linux, only root or a service with an extra right can take it. The transport key does not need that right.
-- **Only the hash of the program.** It does not say who gets the key, and needs root and a new value for each update. So it is [an extra check](#program).
+- **Only the hash of the program.** It does not say who gets the key, and needs root and a new value for each update. So it is only an extra check.
 - **myctx gets the key itself from a key service, as in large clouds.** Then it needs no address. But a person has to run such a service, and myctx needs a login for it on its disk. This can come later as another way.
 - **The public address takes the key.** Then the reverse proxy sees the key, and whoever takes over the domain can collect it.
 - **myctx stops without the key.** Then nobody can tell a missing key from a broken start, and systemd or Docker start it again and again.
@@ -482,7 +384,6 @@ A new main key does not open older backups. So keep the old one as long as you k
 
 - **Sensitive records are off until a person proves that they can recover them.** They run one command with their copy of the main key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
 - **If the main key leaks together with a copy of the config,** all in the list has to change, and each encrypted store needs a new files key.
-- **Another program on the same machine can take the port while myctx is off.** It gets nothing that it can open, but myctx cannot start until it is gone. If it keeps the text, it can send it again after a restart, and myctx starts without the other machine. If its owner later gets the disk too, they can open the main key. So after such a case, a person deletes `transport.key` and saves the new public half. Then the old text is worthless.
 - **Without the other machine, myctx stays down after a restart** until a person brings the main key. Also after a crash.
 - **The daily clean-up and updates need a key or the login of the owner too.** 0019 refused to let the worker clean up, so this needs a decision of its own.
 - **The key keeper and the page for the restore key,** which 0019 proposes, wait for a new proposal.
@@ -494,7 +395,7 @@ A new main key does not open older backups. So keep the old one as long as you k
 3. The database key, which is the data key of today. [Below](#move) is how it moves.
 4. The store keys, which is step 5 of 0024. Each store seals its files key again, without the old main key and the restore key. A `legacy-read-only` store cannot do that. It keeps its old key until `myctx migrate-blobs` has moved its files.
 5. The clean-up and updates, after their own decision.
-6. The guide, with the other machine, the check of the program, containers, restoring, swap and the TPM. The page about backups says that the main key is not in them.
+6. The [guide for the key from another machine](../operations/key-from-another-machine.md), which already has the steps, and the pages about containers, restoring, swap and the TPM. The page about backups says that the main key is not in them.
 
 <a name="move"></a>
 
