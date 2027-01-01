@@ -30,7 +30,8 @@ use crate::access::views::{document_circle_view, document_member_view};
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{
-    ApiErr, ApiResult, api_error, api_error_with_code, api_json, parse_document_id, parse_query,
+    ApiErr, ApiResult, api_error, api_error_with_code, api_json, bad_request, parse_document_id,
+    parse_query,
 };
 use crate::session::Session;
 use crate::transfers::text_of_contents;
@@ -148,7 +149,7 @@ async fn get_api_content_document(
                 Some(_) => "Version not found.",
                 None => "Document not found.",
             };
-            return Err(ApiErr::from(api_error(StatusCode::NOT_FOUND, message)));
+            return Err(ApiErr::from(ServiceError::NotFound(message.into())));
         }
         Err(err) => return Err(ApiErr::from(err)),
     };
@@ -304,10 +305,7 @@ fn parse_patch_json<T>(
                 ),
             ))
         } else {
-            ApiErr::from(api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid JSON request body: {}", err.body_text()),
-            ))
+            bad_request(format!("Invalid JSON request body: {}", err.body_text()))
         }
     })
 }

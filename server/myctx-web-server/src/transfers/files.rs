@@ -17,9 +17,10 @@ use myctx_types::{RecordOrVersionUuid, RecordText, Sha256Hex};
 
 use crate::ConsoleState;
 use crate::cookies::read_session_token;
+use crate::error::{HttpError as _, hide_reason};
 use crate::headers::build_content_disposition;
 use crate::http::{
-    ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, api_error, bad_request, parse_query,
+    ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, bad_request, parse_query,
     redirect_found, redirect_with_err,
 };
 use crate::session::{SESSION_UNAVAILABLE, Session};
@@ -199,7 +200,7 @@ pub(super) async fn open_file(
         }
     };
     let found = load_file(&state.database, &session.caller(), file_id, version).await;
-    match found {
+    match hide_reason(found) {
         Ok(Some(_)) => {
             let query = FileDownloadQuery {
                 version,
@@ -207,8 +208,11 @@ pub(super) async fn open_file(
             };
             redirect_found(&endpoints::DOWNLOAD_FILE.url(&file_id, &query))
         }
-        Ok(None) | Err(ServiceError::Tool { .. }) => unavailable(),
-        Err(err) => ApiErr::from(err).into_response(),
+        Ok(None) => unavailable(),
+        Err(err) => {
+            err.log_hidden_cause();
+            html_error_page(err.status_code(), "File unavailable", &err.public_message())
+        }
     }
 }
 
@@ -257,15 +261,8 @@ async fn open_contents(
 ) -> Result<(FileRow, FileContents), ApiErr> {
     let caller = session.caller().with_reason("Opened file in web console");
     let found = open_file_contents(&state.database, &caller, id, version, shown).await;
-    match found {
-        Ok(Some(found)) => Ok(found),
-        // Uniform 404 across nonexistent files, tokens without file access, and other users' spaces.
-        Ok(None) | Err(ServiceError::Tool { .. }) => Err(ApiErr::from(api_error(
-            StatusCode::NOT_FOUND,
-            "File not found.",
-        ))),
-        Err(err) => Err(ApiErr::from(err)),
-    }
+    let found = hide_reason(found)?;
+    Ok(found.ok_or_else(|| ServiceError::NotFound("File not found.".into()))?)
 }
 
 // ============================================================================
@@ -317,7 +314,7 @@ async fn get_api_content_file(
         .transfers
         .find_contents(&caller, contents.version_id)
         .await?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
+        .ok_or_else(|| ServiceError::NotFound("File not found.".into()))?;
     let blob = ManagedBlob::of(&stored);
     let request = blob
         .request(
@@ -346,7 +343,7 @@ async fn get_api_content_file(
             );
         })
         .await?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
+        .ok_or_else(|| ServiceError::NotFound("File not found.".into()))?;
     if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE {
         resp.headers_mut()
             .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));

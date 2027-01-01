@@ -704,6 +704,83 @@ pub async fn download_links_stop(env: &TestServer) -> Result<()> {
     closed(&token, "it is in the trash").await
 }
 
+/// Somebody without access hears the same as about something that does not exist. If the server is busy, it says so.
+pub async fn why_something_does_not_open(env: &TestServer) -> Result<()> {
+    let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
+    let (alice_jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);
+    let note = created(upload(&alice, "", "note.txt", "one").await?).await?;
+    let id = json_str(&note, "file_id")?;
+    let link = async |jwt: &str| {
+        let args = json!({"id": id, "file_as": "download"});
+        let found = env.tool_ok(jwt, "get_record", args).await?;
+        let token = json_str(&found, "raw_download_header")?;
+        anyhow::Ok(token.replace("Authorization: ", ""))
+    };
+    let answer = async |response: Response| {
+        let status = response.status();
+        anyhow::Ok((status, response.text().await?))
+    };
+    let pages = async |web: &WebClient<'_>, id: &str| {
+        let (versions, relations, contents, page) = (
+            format!("/api/content/records/{id}/versions"),
+            format!("/api/content/records/{id}/relations"),
+            format!("/api/content/files/{id}"),
+            format!("/f/{id}"),
+        );
+        let (versions, relations, contents, page) = tokio::try_join!(
+            web.get(&versions),
+            web.get(&relations),
+            web.get(&contents),
+            web.get(&page)
+        )?;
+        anyhow::Ok([
+            answer(versions).await?,
+            answer(relations).await?,
+            answer(contents).await?,
+            answer(page).await?,
+        ])
+    };
+    let raw = async |token: &str| {
+        let request = env.http.get(env.url("/f/raw"));
+        answer(request.header(header::AUTHORIZATION, token).send().await?).await
+    };
+
+    alice
+        .share([id], json!({"member": env.bob_role, "role": "read"}))
+        .await?;
+    let token = link(&bob_jwt).await?;
+    assert_eq!(raw(&token).await?, (StatusCode::OK, "one".to_owned()));
+    let opened = pages(&bob, id).await?.map(|(status, _)| status);
+    let ok = StatusCode::OK;
+    assert_eq!(opened, [ok, ok, ok, StatusCode::FOUND]);
+    alice.unshare([id], json!({"member": env.bob_role})).await?;
+    let refused = pages(&bob, id).await?;
+    assert!(
+        refused
+            .iter()
+            .all(|(status, _)| *status == StatusCode::NOT_FOUND),
+        "{refused:?}"
+    );
+    let unknown = RecordUuid::now_v7().to_string();
+    assert_eq!(refused, pages(&bob, &unknown).await?);
+    let (status, body) = raw(&token).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(body.contains("File not found."), "{body}");
+
+    let token = link(&alice_jwt).await?;
+    let mut lock = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query("LOCK TABLE context.records IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await?;
+    let (busy, program) = tokio::try_join!(pages(&alice, id), raw(&token))?;
+    lock.rollback().await?;
+    busy.iter().chain([&program]).for_each(|(status, body)| {
+        assert_eq!(*status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("changing this right now"), "{body}");
+    });
+    Ok(())
+}
+
 /// People attach and replace with write access. An assistant also needs the right level and scopes.
 pub async fn who_may_upload(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;

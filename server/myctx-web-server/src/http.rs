@@ -8,7 +8,7 @@ use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, on};
 use axum::{Json, Router};
-use myctx_caller::{ErrorCode, ServiceError};
+use myctx_caller::ServiceError;
 use myctx_console_api::auth::ConsoleFlashError;
 use myctx_console_api::endpoint::{Endpoint, Method};
 use myctx_console_api::{ApiErrorBody, ApiErrorEnvelope};
@@ -126,21 +126,15 @@ impl IntoResponse for ApiErr {
 pub type ApiResult = Result<Response, ApiErr>;
 
 pub fn parse_json<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiErr> {
-    payload.map(|Json(v)| v).map_err(|err| {
-        ApiErr(api_error(
-            StatusCode::BAD_REQUEST,
-            format!("Invalid JSON request body: {}", err.body_text()),
-        ))
-    })
+    payload
+        .map(|Json(v)| v)
+        .map_err(|err| bad_request(format!("Invalid JSON request body: {}", err.body_text())))
 }
 
 pub fn parse_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiErr> {
-    query.map(|Query(q)| q).map_err(|_invalid| {
-        ApiErr(api_error(
-            StatusCode::BAD_REQUEST,
-            "Invalid query parameters.",
-        ))
-    })
+    query
+        .map(|Query(q)| q)
+        .map_err(|_invalid| bad_request("Invalid query parameters."))
 }
 
 #[cfg(test)]
@@ -155,7 +149,7 @@ pub fn parse_document_id(raw: &str) -> Result<RecordUuid, ApiErr> {
 }
 
 pub fn bad_request(msg: impl std::fmt::Display) -> ApiErr {
-    ApiErr(api_error(StatusCode::BAD_REQUEST, msg.to_string()))
+    ApiErr::from(ServiceError::Invalid(msg.to_string()))
 }
 
 pub fn parse_uuid<T: std::str::FromStr>(raw: &str, label: &str) -> Result<T, ApiErr> {
@@ -238,11 +232,7 @@ pub fn api_reauth_error(
 
 pub fn app_error_response(err: ServiceError) -> Response {
     let status = err.status_code();
-    let code = match &err {
-        ServiceError::Tool { code, .. } => Some(code.slug().to_string()),
-        ServiceError::Validation(_) => Some(ErrorCode::InvalidInput.slug().to_string()),
-        _ => None,
-    };
+    let code = Some(err.code().slug().to_string());
     let message = err.public_message().into_owned();
     let details = err.details().cloned();
     if matches!(err, ServiceError::ConnectedAccountFailed(_)) {
@@ -308,6 +298,7 @@ mod tests {
     use axum::body::Body;
     use axum::extract::Request;
     use axum::routing::get;
+    use myctx_caller::ErrorCode;
     use tokio::sync::Notify;
     use tower::ServiceExt as _;
 
@@ -357,10 +348,13 @@ mod tests {
         ];
 
         for (err, expected_status, expected_msg) in cases {
+            let code = err.code().slug();
             let resp = app_error_response(err);
             assert_eq!(resp.status(), expected_status);
             let bytes = to_bytes(resp.into_body(), 4096).await?;
             let json: serde_json::Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(json["code"], code);
+            assert_eq!(json["error"]["code"], code);
             assert_eq!(json["error"]["message"], expected_msg);
             let msg = json["error"]["message"]
                 .as_str()

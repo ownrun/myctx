@@ -33,7 +33,9 @@ use crate::headers::verify_same_origin;
 use crate::http::ApiResult;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
-use crate::http::{api_error, api_json, api_reauth_error, redirect_found, redirect_with_err};
+use crate::http::{
+    ApiErr, api_error, api_json, api_reauth_error, redirect_found, redirect_with_err,
+};
 use crate::options::HttpOptions;
 use crate::session::{Session, session_unavailable, verify_csrf};
 
@@ -52,7 +54,7 @@ pub fn public_routes() -> ConsoleRouter {
         .route("/api/logout", post(post_api_logout))
         .route(
             "/api/auth/sessions/revoke-all",
-            any(|| async { api_error(StatusCode::NOT_FOUND, "Not found.") }),
+            any(|| async { ApiErr::from(ServiceError::NotFound("Not found.".into())) }),
         )
 }
 

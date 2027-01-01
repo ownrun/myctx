@@ -112,11 +112,11 @@ impl BrokenRule {
                 "Cannot unlink your last remaining identity; link another identity first.",
             ),
             Self::UsernameTaken => (
-                ErrorCode::ExternalKeyConflict,
+                ErrorCode::Conflict,
                 "A user with this username already exists.",
             ),
             Self::UsernameConflictsWithCircle => (
-                ErrorCode::ExternalKeyConflict,
+                ErrorCode::Conflict,
                 "Username conflicts with an existing circle name.",
             ),
             Self::UserIdImmutable => (

@@ -7,6 +7,16 @@
   **An older backup goes through v0.2.0 too, with its two old keys.** So do not delete `MYCTX_SECRETS_KEY` and `MYCTX_SOURCES_KEY` while you keep a backup from before v0.2.0. This version does not read them any more, and `--secrets-key-file` and `--sources-key-file` are gone.
 - **The installer without a checkout now takes the files and the image of the last release.** Before, it took the files of `main`, which can have settings that the image does not know. It writes the image into `.env` as `MYCTX_IMAGE`, so the stack upgrades only when you change that. Stacks that you have already stay as they are.
 - **Two changes that wait for each other no longer give an internal error.** PostgreSQL then stops one of them. The answer is now to try again, with the code `lock_timeout`. Nothing of the stopped change is saved, as before.
+- **Some errors have another code now, which says what is wrong.** If your app looks for the old code in one of these cases, look for the new one:
+  - Something else is in the way, such as a name that is taken, a mail that moved in its mailbox, or an import that needs a confirmation: `conflict`, before `external_key_conflict`. If an `external_key` is taken, it stays `external_key_conflict`.
+  - The server cannot do it now, for example because the database or a file store is down or busy: `unavailable`, before `query_timeout`. If a search takes too long, it stays `query_timeout`.
+  - The mail server or another connected system did not do it: `connected_account_failed`, before `query_timeout`.
+  - Too many links at once: `too_many_requests`, before `lock_timeout`. The message says when to try again.
+
+  Assistants get the same codes in capital letters.
+- An error of the API of the console now has a `code` in more cases, such as if something is not found, not valid or in the way, or the server is busy.
+- **If the server is busy while you open a file, its versions or its links, it says so, and you can try again.** Before, it said that the document or file does not exist. Somebody without access still hears that it does not exist. The download link for programs works the same way.
+- The page of an upload link no longer names a tool for assistants if the person has to allow the upload first. Over MCP, assistants still hear which tool to use.
 - **If an account is disabled while a request or an upload runs, the code is now `user_disabled`.** Before, it was `space_access_denied`. If your app looks for that code, look for the new one.
 - **`db_statement_timeout` and `db_file_statement_timeout` can be at most `24h`.** With a longer time the server does not start now, and says so. Before, PostgreSQL refused more than 24 days, so the server started, but then requests failed: with `db_statement_timeout` every request of a person, with `db_file_statement_timeout` uploads and the reading of files. If you want no limit, set `0s`.
 - **If a script of yours reads the JSON of `myctx keys rewrap`, change four names in it.** `object_key` is now `location`, `old_etag` is `old_version`, `new_etag` is `new_version`, and `envelope_bytes` is `key_file_bytes`. For a store in S3, `location` is the whole address, such as `s3://bucket/prefix/keys/gen-1.age`, and before it was without the bucket. Our own backup script does not read it.

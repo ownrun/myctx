@@ -4,7 +4,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use myctx_caller::ServiceError;
 use myctx_connector_host::sync::ITEM_CHANGED;
 use myctx_console_api::access::{
     AgentApprovalsQuery, AnswerQuestionRequest, AnswerQuestionResponse, AskedPasswordView,
@@ -24,8 +24,8 @@ use super::views::{
 use crate::ConsoleState;
 use crate::connected_accounts::web_session_auth_user;
 use crate::http::{
-    ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, api_error, no_cache_json,
-    parse_document_id, parse_json, parse_query, parse_uuid,
+    ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, no_cache_json, parse_document_id,
+    parse_json, parse_query, parse_uuid,
 };
 use crate::session::Session;
 
@@ -43,7 +43,7 @@ pub fn router() -> ConsoleRouter {
 }
 
 fn no_question() -> ApiErr {
-    ApiErr::from(api_error(StatusCode::NOT_FOUND, "Request not found."))
+    ApiErr::from(ServiceError::NotFound("Request not found.".into()))
 }
 
 async fn get_open_questions(
@@ -127,7 +127,7 @@ async fn post_answer(
         && let Some(asked) = asked_secret(&state.database, &caller, id).await?
         && asked_password(&state, &session, &asked).await?.is_none()
     {
-        return Err(api_error(StatusCode::CONFLICT, ITEM_CHANGED).into());
+        return Err(ServiceError::Conflict(ITEM_CHANGED.into()).into());
     }
     if !changes::answer_request(&state.database, &caller, id, seen).await? {
         return Err(no_question());
@@ -200,7 +200,7 @@ async fn get_record_agents(
     let id = parse_document_id(&raw_id)?;
     let agents: Vec<_> = approvals::record_agents(&state.database, &session.caller(), id)
         .await?
-        .ok_or_else(|| ApiErr::from(api_error(StatusCode::NOT_FOUND, "Document not found.")))?
+        .ok_or_else(|| ServiceError::NotFound("Document not found.".into()))?
         .into_iter()
         .map(record_agent_view)
         .collect();

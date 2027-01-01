@@ -681,7 +681,7 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
         SLOW.1.notify_one();
         anyhow::Ok(())
     };
-    let failed = env.tool_err(&jwt, get, again.clone(), "EXTERNAL_KEY_CONFLICT");
+    let failed = env.tool_err(&jwt, get, again.clone(), "CONFLICT");
     tokio::try_join!(failed, change)?;
     env.tool_err(&jwt, get, again, "NOT_FOUND").await?;
     no_phone(&ask_phone).await?;

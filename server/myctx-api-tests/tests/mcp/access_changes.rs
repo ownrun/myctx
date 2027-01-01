@@ -1236,7 +1236,7 @@ pub async fn moving_needs_write_there(env: &TestServer) -> Result<()> {
         env.tool_ok(&alice_jwt, "manage_circle", call.clone())
             .await?;
         let refused = env
-            .tool_err(&alice_jwt, "manage_circle", call, "EXTERNAL_KEY_CONFLICT")
+            .tool_err(&alice_jwt, "manage_circle", call, "CONFLICT")
             .await?;
         assert_eq!(refused["error"]["message"], text);
         Ok(())

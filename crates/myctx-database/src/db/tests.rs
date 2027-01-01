@@ -220,7 +220,7 @@ async fn a_lost_commit_does_not_ask_to_repeat_it() -> Result<()> {
             .await
             .err()
             .context("saved without a connection")?;
-        assert_eq!(lost.code(), ErrorCode::QueryTimeout);
+        assert_eq!(lost.code(), ErrorCode::Unavailable);
         let text = lost.public_message();
         assert!(text.contains("it may have been saved"), "{text}");
         Ok(())
@@ -244,8 +244,8 @@ async fn only_a_refused_commit_saved_nothing() -> Result<()> {
         .execute(&db.admin)
         .await?;
         for (state, code, may_be_saved) in [
-            ("08P01", ErrorCode::QueryTimeout, true),
-            ("57P01", ErrorCode::QueryTimeout, true),
+            ("08P01", ErrorCode::Unavailable, true),
+            ("57P01", ErrorCode::Unavailable, true),
             ("23514", ErrorCode::InvalidInput, false),
         ] {
             let mut tx = pools.begin_write_tx(&in_console(alice)).await?;

@@ -36,7 +36,6 @@ impl HttpError for ServiceError {
                 ErrorCode::QuotaExceeded | ErrorCode::TooManyRequests => {
                     StatusCode::TOO_MANY_REQUESTS
                 }
-                ErrorCode::EligibilityRecheckRequired => StatusCode::UNAUTHORIZED,
                 ErrorCode::SpaceAccessDenied
                 | ErrorCode::VaultAccessDenied
                 | ErrorCode::WriteAccessDenied
@@ -46,7 +45,6 @@ impl HttpError for ServiceError {
                 | ErrorCode::ApprovalRequired
                 | ErrorCode::AccountNotAllowed
                 | ErrorCode::RequestDenied
-                | ErrorCode::FreshAuthRequired
                 | ErrorCode::InviteIssuerMismatch
                 | ErrorCode::InviteEmailMismatch
                 | ErrorCode::UserDisabled => StatusCode::FORBIDDEN,
@@ -54,18 +52,20 @@ impl HttpError for ServiceError {
                 | ErrorCode::PersonRequired
                 | ErrorCode::RecordArchived
                 | ErrorCode::ExternalKeyConflict
+                | ErrorCode::Conflict
                 | ErrorCode::LastOwnerProtected
-                | ErrorCode::InviteLimitExceeded
                 | ErrorCode::IdentityAlreadyLinked
                 | ErrorCode::VerifiedEmailExists => StatusCode::CONFLICT,
                 ErrorCode::InvalidInput
                 | ErrorCode::InviteInvalidOrExpired
                 | ErrorCode::LastIdentityProtected => StatusCode::BAD_REQUEST,
-                ErrorCode::QueryTimeout | ErrorCode::LockTimeout => StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::QueryTimeout | ErrorCode::LockTimeout | ErrorCode::Unavailable => {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+                ErrorCode::ConnectedAccountFailed => StatusCode::BAD_GATEWAY,
                 ErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
             },
             Self::Validation(_) | Self::Invalid(_) => StatusCode::BAD_REQUEST,
-            Self::NotSignedIn(_) => StatusCode::UNAUTHORIZED,
             Self::NotAllowed(_) => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Ended(_) => StatusCode::GONE,
@@ -139,6 +139,51 @@ impl HttpError for UploadError {
             }
             Self::App(err) => err.into_response(),
         }
+    }
+}
+
+/// Hides why somebody cannot open a record, because that tells them that it exists. They hear "not found" instead. A
+/// server that is busy, or an account that is disabled, tells nothing about the record.
+pub fn hide_reason<T>(found: Result<Option<T>, ServiceError>) -> Result<Option<T>, ServiceError> {
+    match found {
+        Err(err) if tells_about_record(err.code()) => Ok(None),
+        found => found,
+    }
+}
+
+fn tells_about_record(code: ErrorCode) -> bool {
+    match code {
+        ErrorCode::NotFound
+        | ErrorCode::SpaceAccessDenied
+        | ErrorCode::VaultAccessDenied
+        | ErrorCode::WriteAccessDenied
+        | ErrorCode::OwnerAccessRequired
+        | ErrorCode::CannotModifyCoOwner
+        | ErrorCode::LastOwnerProtected
+        | ErrorCode::InsufficientScope
+        | ErrorCode::InviteInvalidOrExpired
+        | ErrorCode::InviteIssuerMismatch
+        | ErrorCode::InviteEmailMismatch
+        | ErrorCode::IdentityAlreadyLinked
+        | ErrorCode::VerifiedEmailExists
+        | ErrorCode::LastIdentityProtected
+        | ErrorCode::VersionConflict
+        | ErrorCode::RecordArchived
+        | ErrorCode::ExternalKeyConflict
+        | ErrorCode::Conflict
+        | ErrorCode::ApprovalRequired
+        | ErrorCode::PersonRequired
+        | ErrorCode::AccountNotAllowed
+        | ErrorCode::RequestDenied => true,
+        ErrorCode::UserDisabled
+        | ErrorCode::QuotaExceeded
+        | ErrorCode::TooManyRequests
+        | ErrorCode::InvalidInput
+        | ErrorCode::QueryTimeout
+        | ErrorCode::LockTimeout
+        | ErrorCode::Unavailable
+        | ErrorCode::ConnectedAccountFailed
+        | ErrorCode::InternalError => false,
     }
 }
 
@@ -313,6 +358,17 @@ mod tests {
     #[tokio::test]
     async fn acl_error_codes_serialize_and_map_http_status_codes() -> anyhow::Result<()> {
         let cases = [
+            (ErrorCode::Conflict, "CONFLICT", StatusCode::CONFLICT),
+            (
+                ErrorCode::Unavailable,
+                "UNAVAILABLE",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ErrorCode::ConnectedAccountFailed,
+                "CONNECTED_ACCOUNT_FAILED",
+                StatusCode::BAD_GATEWAY,
+            ),
             (
                 ErrorCode::WriteAccessDenied,
                 "WRITE_ACCESS_DENIED",
@@ -339,16 +395,6 @@ mod tests {
                 StatusCode::FORBIDDEN,
             ),
             (
-                ErrorCode::FreshAuthRequired,
-                "FRESH_AUTH_REQUIRED",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                ErrorCode::EligibilityRecheckRequired,
-                "ELIGIBILITY_RECHECK_REQUIRED",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
                 ErrorCode::UserDisabled,
                 "USER_DISABLED",
                 StatusCode::FORBIDDEN,
@@ -367,11 +413,6 @@ mod tests {
                 ErrorCode::InviteEmailMismatch,
                 "INVITE_EMAIL_MISMATCH",
                 StatusCode::FORBIDDEN,
-            ),
-            (
-                ErrorCode::InviteLimitExceeded,
-                "INVITE_LIMIT_EXCEEDED",
-                StatusCode::CONFLICT,
             ),
             (
                 ErrorCode::IdentityAlreadyLinked,
@@ -400,6 +441,31 @@ mod tests {
             assert_eq!(json["error"]["code"].as_str(), Some(wire_name));
         }
         Ok(())
+    }
+
+    #[test]
+    fn only_what_tells_nothing_about_a_record_is_said() {
+        let said: Vec<_> = ErrorCode::VARIANTS
+            .iter()
+            .filter(|code| hide_reason::<()>(Err(ServiceError::tool(**code, "test"))).is_err())
+            .map(|code| code.slug())
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "user_disabled",
+                "quota_exceeded",
+                "too_many_requests",
+                "invalid_input",
+                "query_timeout",
+                "lock_timeout",
+                "unavailable",
+                "connected_account_failed",
+                "internal_error"
+            ]
+        );
+        let refused = ServiceError::NotAllowed("test".into());
+        assert!(matches!(hide_reason::<()>(Err(refused)), Ok(None)));
     }
 
     #[test]

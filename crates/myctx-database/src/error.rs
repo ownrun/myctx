@@ -86,10 +86,13 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
                     ServiceError::Database(err.into())
                 }
                 // check_violation
-                "23514" => ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "Input violated a database validation constraint (check space, circle, title, mime_type, or file size).",
-                ),
+                "23514" => {
+                    tracing::warn!(%constraint, "the database refused a value");
+                    ServiceError::tool(
+                        ErrorCode::InvalidInput,
+                        "Input violated a database validation constraint (check space, circle, title, mime_type, or file size).",
+                    )
+                }
                 // invalid_text_representation / invalid_datetime_format / invalid_parameter_value
                 "22P02" | "22007" | "22023" => ServiceError::tool(
                     ErrorCode::InvalidInput,
@@ -176,17 +179,17 @@ mod tests {
         "Resource not found.",
         ""
     )]
-    #[case::closed(sqlx::Error::PoolClosed, ErrorCode::QueryTimeout, DOWN, "closed pool")]
+    #[case::closed(sqlx::Error::PoolClosed, ErrorCode::Unavailable, DOWN, "closed pool")]
     #[case::io(
         sqlx::Error::Io(std::io::Error::other("reset")),
-        ErrorCode::QueryTimeout,
+        ErrorCode::Unavailable,
         DOWN,
         "reset"
     )]
-    #[case::tls(sqlx::Error::Tls("expired".into()), ErrorCode::QueryTimeout, DOWN, "expired")]
+    #[case::tls(sqlx::Error::Tls("expired".into()), ErrorCode::Unavailable, DOWN, "expired")]
     #[case::busy(
         sqlx::Error::PoolTimedOut,
-        ErrorCode::QueryTimeout,
+        ErrorCode::Unavailable,
         "Database busy; please retry shortly.",
         "pool timed out"
     )]

@@ -52,6 +52,11 @@ async fn download_links_stop() -> Result<()> {
 }
 
 #[tokio::test]
+async fn why_something_does_not_open() -> Result<()> {
+    with_server(records::why_something_does_not_open).await
+}
+
+#[tokio::test]
 async fn who_may_upload() -> Result<()> {
     with_server(records::who_may_upload).await
 }

@@ -139,7 +139,7 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
         } else {
             routes.route_layer(middleware::from_fn(
                 |_: axum::extract::Request, _: middleware::Next| async {
-                    connected_accounts_disabled_response()
+                    connected_accounts_disabled()
                 },
             ))
         }
@@ -241,11 +241,8 @@ fn ui_audit(auth: &AuthUser) -> ConnectedAccountAuditMeta<'_> {
     }
 }
 
-fn connected_accounts_disabled_response() -> Response {
-    api_error(
-        StatusCode::NOT_FOUND,
-        "Connected accounts are not enabled on this server.",
-    )
+fn connected_accounts_disabled() -> ApiErr {
+    ServiceError::NotFound("Connected accounts are not enabled on this server.".into()).into()
 }
 
 fn require_sync(state: &ConsoleState) -> Result<&Arc<ConnectedAccountSyncEngine>, ApiErr> {
@@ -253,11 +250,11 @@ fn require_sync(state: &ConsoleState) -> Result<&Arc<ConnectedAccountSyncEngine>
         .connected_accounts
         .as_ref()
         .map(|s| &s.sync)
-        .ok_or_else(|| connected_accounts_disabled_response().into())
+        .ok_or_else(connected_accounts_disabled)
 }
 
 fn connected_account_not_found() -> ApiErr {
-    api_error(StatusCode::NOT_FOUND, "Connected account not found.").into()
+    ServiceError::NotFound("Connected account not found.".into()).into()
 }
 
 pub fn invalidate_feed_cache(state: &ConsoleState, user_id: UserId) {
@@ -274,7 +271,7 @@ async fn get_api_draft(
     state
         .connected_accounts
         .as_ref()
-        .ok_or_else(connected_accounts_disabled_response)?;
+        .ok_or_else(connected_accounts_disabled)?;
     match ConnectedAccountDraft::consume(&state.database, &session.caller(), &tok).await? {
         Some(draft) => Ok(api_json(
             StatusCode::OK,
@@ -282,9 +279,8 @@ async fn get_api_draft(
                 draft: connected_account_draft_view(draft),
             },
         )),
-        None => Err(api_error(
-            StatusCode::NOT_FOUND,
-            "Setup link expired, already used, or belongs to a different account.",
+        None => Err(ServiceError::NotFound(
+            "Setup link expired, already used, or belongs to a different account.".into(),
         )
         .into()),
     }
@@ -645,7 +641,7 @@ async fn post_api_ask_phone(
         .await?
         .filter(|request| request.allowed);
     let Some(AssistantAction::ShowPassword(asked)) = allowed.map(|request| request.action) else {
-        return Err(api_error(StatusCode::NOT_FOUND, "Request not found.").into());
+        return Err(ServiceError::NotFound("Request not found.".into()).into());
     };
     let auth = web_session_auth_user(&session);
     let request = sync.request_password(&auth, id, asked).await?;

@@ -204,7 +204,9 @@ impl<'a> FileLinks<'a> {
         let expires_at = issue_link(self.pools, link, self.options.max_capabilities)
             .await?
             .ok_or_else(|| {
-                ServiceError::LimitReached("File link limit reached. Please retry shortly.".into())
+                ServiceError::LimitReached(
+                    "Too many file links at once. Try again in a minute.".into(),
+                )
             })?;
         Ok((token, expires_at))
     }

@@ -1130,7 +1130,12 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
     assert_eq!(next["groups"], json!([second]));
     let test = json!({ "action": "test", "account_id": id });
     let refused = env
-        .tool_err(&jwt, "manage_connected_account", test, "QUERY_TIMEOUT")
+        .tool_err(
+            &jwt,
+            "manage_connected_account",
+            test,
+            "CONNECTED_ACCOUNT_FAILED",
+        )
         .await?
         .to_string();
     let short = "Authentication failed. Check mailbox credentials in Settings.";

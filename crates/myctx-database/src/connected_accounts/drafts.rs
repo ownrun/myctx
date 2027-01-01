@@ -62,7 +62,7 @@ impl ConnectedAccountDraft {
         .await
         .map_err(from_sqlx)?
         .ok_or_else(|| {
-            ServiceError::LimitReached("Too many setup links. Try again later.".into())
+            ServiceError::LimitReached("Too many setup links are open on this server. Each ends after 15 minutes, so try again then.".into())
         })?;
         Ok((token, expiry.to_jiff()))
     }

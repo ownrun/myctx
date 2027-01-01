@@ -265,7 +265,8 @@ The [limits of requests](permissions.md#requests) are listed with the permission
   a change at once does. `effects` only come with a change at once, because here the page told the person.
 - `APPROVAL_REQUIRED` means "ask with `create_approval_link`". `PERSON_REQUIRED` means "only the person can do this, here is
   the link". One code for both made assistants ask twice. After a denial it is `REQUEST_DENIED`, and with too many open
-  requests `TOO_MANY_REQUESTS`. `PERSON_REQUIRED` has no link for what the server cannot do later, such as adding owners to a
+  requests `TOO_MANY_REQUESTS`. That code also means that there was too much at once, such as new links for files, and the message
+  says what helps. `PERSON_REQUIRED` has no link for what the server cannot do later, such as adding owners to a
   sensitive record that is not saved yet.
 
 ## 4. What is left
