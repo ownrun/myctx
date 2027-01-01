@@ -273,9 +273,10 @@ sudo -u myctx myctx transport-key                     # with Docker: docker comp
 age -a -R server.pub main.key | ssh server curl -sS --data-binary @- http://127.0.0.1:8091/unlock
 ```
 
-- **myctx makes the transport key at its first start,** in `/var/lib/myctx/transport.key`. Only the user of myctx can read it. A server and a worker with the same folder use the same one.
+- **myctx makes the transport key at its first start,** in `/var/lib/myctx/transport.key`. Only the user of myctx can read it. It is a post-quantum age key, like the main key. A server and a worker with the same folder use the same one.
 - **Another program at the port gets only a text that it cannot open.** So nobody has to check first who has the port, and it does not matter if myctx stops just then. This is the same by hand, in Docker and on macOS.
 - **myctx takes the main key only in this form.** It refuses one that is not encrypted, or is encrypted for another server.
+- **The transport key does not belong into a backup.** `backup-manifest` leaves it out. After a restore, myctx makes a new one.
 - **If the transport key is lost, myctx makes a new one** and refuses what is encrypted for the old one. Then a person first finds out why, and saves the new public half.
 - **myctx has a user of its own.** Another program of the same user can read the transport key.
 
@@ -481,7 +482,7 @@ A new main key does not open older backups. So keep the old one as long as you k
 
 - **Sensitive records are off until a person proves that they can recover them.** They run one command with their copy of the main key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
 - **If the main key leaks together with a copy of the config,** all in the list has to change, and each encrypted store needs a new files key.
-- **Another program on the same machine can take the port while myctx is off.** It gets nothing that it can open, but myctx cannot start until it is gone. If it keeps the text and its owner later gets the disk too, they can open the main key.
+- **Another program on the same machine can take the port while myctx is off.** It gets nothing that it can open, but myctx cannot start until it is gone. If it keeps the text, it can send it again after a restart, and myctx starts without the other machine. If its owner later gets the disk too, they can open the main key. So after such a case, a person deletes `transport.key` and saves the new public half. Then the old text is worthless.
 - **Without the other machine, myctx stays down after a restart** until a person brings the main key. Also after a crash.
 - **The daily clean-up and updates need a key or the login of the owner too.** 0019 refused to let the worker clean up, so this needs a decision of its own.
 - **The key keeper and the page for the restore key,** which 0019 proposes, wait for a new proposal.
@@ -489,7 +490,7 @@ A new main key does not open older backups. So keep the old one as long as you k
 ## 6. Building it
 
 1. The encrypted part, with `--main-key-file`. myctx has to accept the rights that systemd gives its key files.
-2. Waiting at `unlock_listen`, the transport key and the command that shows its public half. Tests cover a key that is not encrypted, one for another server, and a server and a worker that make the transport key at the same time.
+2. Waiting at `unlock_listen`, the transport key and the command that shows its public half. Tests cover a key that is not encrypted, one for another server, a server and a worker that make the transport key at the same time, and a backup without it.
 3. The database key, which is the data key of today. [Below](#move) is how it moves.
 4. The store keys, which is step 5 of 0024. Each store seals its files key again, without the old main key and the restore key. A `legacy-read-only` store cannot do that. It keeps its old key until `myctx migrate-blobs` has moved its files.
 5. The clean-up and updates, after their own decision.
