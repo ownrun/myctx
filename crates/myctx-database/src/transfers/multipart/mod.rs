@@ -1,5 +1,6 @@
 //! Uploads in parts, as the database keeps them between the requests of one upload.
 
+pub mod part;
 pub mod start;
 
 use anyhow::Context as _;

@@ -4,15 +4,12 @@ use myctx_blobs::multipart_uploads::{
     PartSizes, ResumedUpload, RunningHash, StorePartError, StoredPart, UploadPart,
 };
 use myctx_caller::ServiceError;
-use myctx_database::from_sqlx;
-use myctx_database::transfers::multipart::{UploadSession, lock_session};
+use myctx_database::transfers::multipart::UploadSession;
+use myctx_database::transfers::multipart::part::{ClaimedPart, NewPart, PartClaim, claim_part};
 use myctx_types::{MultipartUploadStatus, UploadFilename, UploadUuid};
-use sqlx::Row as _;
-use uuid::Uuid;
 
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
-use crate::multipart::lease::PartLease;
 use crate::multipart::types::{MultipartCaller, MultipartPartResponse, storage_part_error};
 use crate::security::enforce_upload_mime_policy;
 
@@ -72,15 +69,13 @@ impl FileTransfers {
         };
 
         // Step 1c: Brief FOR UPDATE transaction to validate cursor/bounds and claim fenced lease.
-        let (claimed, lease) = self
-            .claim_part_upload_lease(caller, upload_id, part_number)
-            .await?;
+        let (claimed, claim) = self.claim_next_part(caller, upload_id, part_number).await?;
 
-        // Each step says what happens to the lease when it fails.
+        // Each step says what happens to the claim when it fails.
         let part = match claimed.upload.part(part_number) {
             Ok(part) => part,
             Err(err) => {
-                lease.release().await;
+                claim.release().await;
                 return Err(err.into());
             }
         };
@@ -100,11 +95,14 @@ impl FileTransfers {
             {
                 Ok(head) => head,
                 Err(HeadError::Refused(err)) => {
-                    self.refuse_upload(upload_id, lease).await;
+                    // If it cannot be saved, the client can send the part again at once.
+                    if let Err(err) = claim.refuse_upload().await {
+                        tracing::warn!(%upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
+                    }
                     return Err(err.into());
                 }
                 Err(HeadError::Failed(err)) => {
-                    lease.release().await;
+                    claim.release().await;
                     return Err(err);
                 }
             }
@@ -119,31 +117,46 @@ impl FileTransfers {
 
         // Step 3: Acquire transfer semaphore, then let the store encrypt and save the part.
         let uploaded = match self
-            .stream_part_to_store(&claimed, &part, head, body_stream, &lease)
+            .stream_part_to_store(&claimed, &part, head, body_stream, &claim)
             .await
         {
             Ok(uploaded) => uploaded,
             Err(err) => {
-                lease.release().await;
+                claim.release().await;
                 return Err(err);
             }
         };
 
         // Step 4: Fenced atomic progress commit (strict lease expiry + supersession guard).
-        self.commit_uploaded_part(&claimed, &sizes, uploaded, lease)
+        self.commit_uploaded_part(&claimed, &sizes, uploaded, claim)
             .await
     }
 
-    async fn claim_part_upload_lease(
+    async fn claim_next_part(
         &self,
         caller: &MultipartCaller,
         upload_id: UploadUuid,
         part_number: u32,
-    ) -> Result<(ClaimedPartUpload, PartLease), UploadError> {
-        let mut tx = self.pools.begin_system_tx().await?;
-        let Some(session) = lock_session(&mut tx, upload_id).await? else {
-            return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
-        };
+    ) -> Result<(ClaimedPartUpload, PartClaim), UploadError> {
+        let ClaimedPart {
+            session,
+            claim,
+            checked: upload,
+        } = claim_part(&self.pools, upload_id, part_number, |session| {
+            self.check_next_part(caller, session, part_number)
+        })
+        .await?
+        .ok_or_else(|| ServiceError::NotFound("Upload session not found.".to_string()))?;
+        Ok((ClaimedPartUpload { session, upload }, claim))
+    }
+
+    /// Whether the caller may send this part now, and the upload in the store to send it to.
+    fn check_next_part(
+        &self,
+        caller: &MultipartCaller,
+        session: &UploadSession,
+        part_number: u32,
+    ) -> Result<ResumedUpload, UploadError> {
         caller.check_owns(
             session.user_id,
             session.capability_token_hash,
@@ -211,36 +224,7 @@ impl FileTransfers {
         }
 
         // Validate store_id, gen_id, and gen_commitment against the keys of the store.
-        let upload = self.resume_session_upload(&session, true)?;
-
-        let attempt_id = Uuid::now_v7();
-        let lease_epoch: i64 = sqlx::query_scalar(
-            "UPDATE mcp.blob_uploads
-             SET in_flight_part = $2,
-                 in_flight_attempt_id = $3,
-                 in_flight_lease_epoch = in_flight_lease_epoch + 1,
-                 in_flight_until = now() + interval '5 minutes',
-                 updated_at = now()
-             WHERE id = $1
-             RETURNING in_flight_lease_epoch",
-        )
-        .bind(upload_id.as_uuid())
-        .bind(part_number as i32)
-        .bind(attempt_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(from_sqlx)?;
-
-        // Dropping this handler must not separate the commit from the lease, or nobody would
-        // release it. A task runs to its end and then drops it itself.
-        let pools = self.pools.clone();
-        let lease = tokio::spawn(async move {
-            tx.commit().await?;
-            Ok::<_, ServiceError>(PartLease::new(pools, upload_id, attempt_id, lease_epoch))
-        })
-        .await
-        .map_err(|err| ServiceError::Internal(err.into()))??;
-        Ok((ClaimedPartUpload { session, upload }, lease))
+        self.resume_session_upload(session, true)
     }
 
     async fn read_and_enforce_part1_head<S>(
@@ -310,41 +294,13 @@ impl FileTransfers {
         })
     }
 
-    /// Ends the upload, because sending the part again would not help. This also ends its lease. If it cannot be saved,
-    /// the client can send the part again at once.
-    async fn refuse_upload(&self, upload_id: UploadUuid, lease: PartLease) {
-        if let Err(err) = sqlx::query(
-            "UPDATE mcp.blob_uploads
-             SET status = 'abort_requested',
-                 in_flight_part = NULL,
-                 in_flight_attempt_id = NULL,
-                 in_flight_until = NULL,
-                 updated_at = now()
-             WHERE id = $1
-               AND status = 'open'
-               AND in_flight_attempt_id = $2
-               AND in_flight_lease_epoch = $3",
-        )
-        .bind(upload_id.as_uuid())
-        .bind(lease.attempt_id)
-        .bind(lease.epoch)
-        .execute(self.pools.system())
-        .await
-        {
-            tracing::warn!(%upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
-            lease.release().await;
-            return;
-        }
-        lease.forget();
-    }
-
     async fn stream_part_to_store<S>(
         &self,
         claimed: &ClaimedPartUpload,
         part: &UploadPart<'_>,
         head: Part1HeadResult,
         body_stream: S,
-        lease: &PartLease,
+        claim: &PartClaim,
     ) -> Result<UploadedPart, UploadError>
     where
         S: Stream<Item = Result<Bytes, ServiceError>> + Send + Unpin,
@@ -365,7 +321,7 @@ impl FileTransfers {
                 if !due {
                     return Ok(());
                 }
-                match lease.extend().await {
+                match claim.extend().await {
                     Ok(true) => Ok(()),
                     Ok(false) => Err(UploadError::coded(
                         UploadErrorCode::LeaseExpired,
@@ -433,7 +389,7 @@ impl FileTransfers {
         claimed: &ClaimedPartUpload,
         spec: &PartSizes,
         uploaded: UploadedPart,
-        lease: PartLease,
+        claim: PartClaim,
     ) -> Result<MultipartPartResponse, UploadError> {
         let upload_id = claimed.session.id;
         let part_number = uploaded.stored.completed.part_number;
@@ -443,84 +399,27 @@ impl FileTransfers {
         };
 
         let next_part_after = part_number + 1;
-        let mut commit_tx = self.pools.begin_system_tx().await?;
-
-        let committed_row = sqlx::query(
-            "UPDATE mcp.blob_uploads
-             SET next_part_number = $2,
-                 resolved_mime_type = COALESCE($3, resolved_mime_type),
-                 filename = COALESCE($4, filename),
-                 sha256_checkpoint = $5,
-                 computed_sha256 = $6,
-                 in_flight_part = NULL,
-                 in_flight_attempt_id = NULL,
-                 in_flight_until = NULL,
-                 updated_at = now()
-             WHERE id = $1
-               AND status = 'open'
-               AND next_part_number = $7
-               AND in_flight_part = $7
-               AND in_flight_attempt_id = $8
-               AND in_flight_lease_epoch = $9
-               AND in_flight_until > now()
-             RETURNING id, resolved_mime_type",
-        )
-        .bind(upload_id.as_uuid())
-        .bind(next_part_after as i32)
-        .bind(uploaded.new_resolved_mime.as_deref())
-        .bind(uploaded.new_filename.as_ref().map(UploadFilename::as_str))
-        .bind(checkpoint_bytes.as_deref())
-        .bind(computed_sha256.as_deref())
-        .bind(part_number as i32)
-        .bind(lease.attempt_id)
-        .bind(lease.epoch)
-        .fetch_optional(&mut *commit_tx)
-        .await
-        .map_err(from_sqlx)?;
-
-        let Some(committed_row) = committed_row else {
-            lease.forget();
+        let part = NewPart {
+            etag: uploaded.stored.completed.etag.as_ref(),
+            plaintext_bytes: spec.expected_pt_len,
+            ciphertext_bytes: spec.expected_ct_len,
+            sha256_checkpoint: checkpoint_bytes.as_deref(),
+            computed_sha256: computed_sha256.as_ref(),
+            resolved_mime_type: uploaded.new_resolved_mime.as_deref(),
+            filename: uploaded.new_filename.as_ref(),
+        };
+        if !claim.save(part).await? {
             return Err(UploadError::coded(
                 UploadErrorCode::LeaseExpired,
                 "Part upload lease expired or was superseded before commit; check upload status and retry.",
             ));
-        };
-
-        let expected_pt_i64 = i64::try_from(spec.expected_pt_len).map_err(|_out_of_range| {
-            ServiceError::Internal(anyhow::anyhow!("plaintext_bytes BIGINT overflow"))
-        })?;
-        let expected_ct_i64 = i64::try_from(spec.expected_ct_len).map_err(|_out_of_range| {
-            ServiceError::Internal(anyhow::anyhow!("ciphertext_bytes BIGINT overflow"))
-        })?;
-
-        sqlx::query(
-            "INSERT INTO mcp.blob_upload_parts (
-               upload_id, part_number, etag, plaintext_bytes, ciphertext_bytes
-             ) VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (upload_id, part_number) DO UPDATE
-               SET etag = EXCLUDED.etag,
-                   plaintext_bytes = EXCLUDED.plaintext_bytes,
-                   ciphertext_bytes = EXCLUDED.ciphertext_bytes,
-                   created_at = now()",
-        )
-        .bind(upload_id.as_uuid())
-        .bind(part_number as i32)
-        .bind(uploaded.stored.completed.etag.as_ref())
-        .bind(expected_pt_i64)
-        .bind(expected_ct_i64)
-        .execute(&mut *commit_tx)
-        .await
-        .map_err(from_sqlx)?;
-
-        commit_tx.commit().await?;
-        lease.forget();
+        }
 
         let uploaded_bytes = if spec.is_final_part {
             spec.total_size_bytes
         } else {
             u64::from(part_number).saturating_mul(spec.part_size_bytes)
         };
-        let resolved_mime_type: Option<String> = committed_row.get("resolved_mime_type");
 
         Ok(MultipartPartResponse {
             upload_id,
@@ -532,7 +431,9 @@ impl FileTransfers {
             uploaded_bytes,
             total_size_bytes: spec.total_size_bytes,
             complete_ready: next_part_after > spec.total_parts,
-            resolved_mime_type,
+            resolved_mime_type: uploaded
+                .new_resolved_mime
+                .or_else(|| claimed.session.resolved_mime_type.clone()),
         })
     }
 }
