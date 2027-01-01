@@ -19,7 +19,7 @@ use myctx_database::auth::audit::{AuthAuditEvent, list_my_auth_audit_events};
 use myctx_database::auth::identities::{LinkedIdentity, list_my_identities};
 use myctx_database::auth::sessions::{WebSessionSummary, list_my_web_sessions};
 use myctx_database::auth::sign_ins::ReturnTo;
-use myctx_identity::{ConsoleSessionError, WebSessionUser, encode_identity_id};
+use myctx_identity::{ConsoleSessionError, StartError, WebSessionUser, encode_identity_id};
 use myctx_secret::SecretText;
 use myctx_types::{AgentId, ConnectedAccountUuid, RecordUuid, SessionUuid, SpaceName};
 use serde::Deserialize;
@@ -37,7 +37,9 @@ use crate::http::{
     ApiErr, api_error, api_json, api_reauth_error, redirect_found, redirect_with_err,
 };
 use crate::options::HttpOptions;
-use crate::session::{Session, session_unavailable, verify_csrf};
+use crate::session::{
+    Session, eligibility_recheck_required, login_url, session_unavailable, verify_csrf,
+};
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
@@ -188,9 +190,8 @@ fn require_fresh_auth(state: &ConsoleState, session: &WebSessionUser) -> Result<
     let provider_id = session
         .provider_id
         .as_ref()
-        .map(myctx_types::OidcProviderId::as_str)
-        .unwrap_or_else(|| state.options.default_provider().id.as_str());
-    let reauth_url = format!("/login?provider={provider_id}&fresh=1");
+        .unwrap_or_else(|| &state.options.default_provider().id);
+    let reauth_url = format!("{}&fresh=1", login_url(provider_id));
     Err(api_reauth_error(
         StatusCode::FORBIDDEN,
         "fresh_auth_required",
@@ -245,36 +246,29 @@ async fn get_console_login(
         .filter(|s| !s.is_empty());
     let fresh = parse_fresh_flag(query.fresh.as_deref());
 
-    let login_res = match requested_provider {
-        Some(raw_id) => {
-            if !state.oauth.has_provider(raw_id) {
-                return crate::auth::oauth::render_unknown_provider_response();
-            }
-            state
-                .oauth
-                .begin_web_login_for_provider(raw_id, return_to, fresh)
-                .await
-        }
-        None if state.oauth.has_multiple_providers() => {
-            let mut resp = crate::auth::oauth::render_web_provider_chooser_response(
-                &state.options,
-                &return_to,
-                fresh,
-            );
-            resp.headers_mut()
-                .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-            return resp;
-        }
-        None => state.oauth.begin_web_login(return_to, fresh).await,
-    };
+    if requested_provider.is_none() && state.oauth.has_multiple_providers() {
+        let mut resp = crate::auth::oauth::render_web_provider_chooser_response(
+            &state.options,
+            &return_to,
+            fresh,
+        );
+        resp.headers_mut()
+            .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        return resp;
+    }
 
-    match login_res {
+    let started = state
+        .oauth
+        .begin_web_login(requested_provider, return_to, fresh)
+        .await;
+    match started {
         Ok(start) => {
             let mut resp = redirect_found(&start.authorize_url);
             set_auth_tx_token(&state.options, resp.headers_mut(), &start.tx_token);
             resp
         }
-        Err(err) => {
+        Err(StartError::UnknownProvider) => crate::auth::oauth::render_unknown_provider_response(),
+        Err(StartError::Failed(err)) => {
             tracing::error!(error = %format!("{err:#}"), "failed to start OIDC web login for /");
             redirect_with_err(ConsoleFlashError::SignInStartFailed)
         }
@@ -386,13 +380,8 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
                     },
                 );
             }
-            Err(ConsoleSessionError::EligibilityRecheckRequired { reauth_url, .. }) => {
-                return api_reauth_error(
-                    StatusCode::UNAUTHORIZED,
-                    "eligibility_recheck_required",
-                    "Please re-verify your identity provider group membership to continue.",
-                    &reauth_url,
-                );
+            Err(ConsoleSessionError::EligibilityRecheckRequired { provider_id, .. }) => {
+                return eligibility_recheck_required(&provider_id);
             }
             Err(ConsoleSessionError::Unavailable) => return session_unavailable(),
         },

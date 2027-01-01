@@ -9,7 +9,7 @@ use myctx_console_api::auth::LinkIdentityResponse;
 use myctx_console_api::endpoints;
 use myctx_database::ServiceError;
 use myctx_database::auth::sign_ins::ReturnTo;
-use myctx_identity::UnlinkError;
+use myctx_identity::{StartError, UnlinkError};
 
 use crate::ConsoleState;
 use crate::auth::{
@@ -78,10 +78,6 @@ async fn post_api_auth_link_identity(
     let payload = parse_json(payload)?;
 
     let provider_id = payload.provider_id.as_str();
-    if !state.oauth.has_provider(provider_id) {
-        return Err(bad_request("Unknown identity provider."));
-    }
-
     let start = state
         .oauth
         .begin_identity_link(
@@ -90,12 +86,16 @@ async fn post_api_auth_link_identity(
             ReturnTo::sanitize("/?tab=auth"),
         )
         .await
-        .map_err(|err| {
-            tracing::error!(error = %format!("{err:#}"), provider_id, "failed starting OIDC identity link flow");
-            api_error(
-                StatusCode::BAD_GATEWAY,
-                "Unable to start provider link flow. Please retry.",
-            )
+        .map_err(|err| match err {
+            StartError::UnknownProvider => bad_request("Unknown identity provider."),
+            StartError::Failed(err) => {
+                tracing::error!(error = %format!("{err:#}"), provider_id, "failed starting OIDC identity link flow");
+                api_error(
+                    StatusCode::BAD_GATEWAY,
+                    "Unable to start provider link flow. Please retry.",
+                )
+                .into()
+            }
         })?;
     let mut resp = api_json(
         StatusCode::OK,

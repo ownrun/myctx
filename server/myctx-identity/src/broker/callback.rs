@@ -431,7 +431,7 @@ async fn resolve_callback_user(
             if let Err(err) =
                 touch_identity_login(&state.pools, &identity.issuer, &identity.subject).await
             {
-                tracing::warn!(error = %err, "failed updating mcp.user_identities.last_login_at");
+                tracing::warn!(error = %format!("{:#}", anyhow::Error::from(err)), "failed updating mcp.user_identities.last_login_at");
             }
             Ok((identity.user.user_id, "login"))
         }

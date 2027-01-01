@@ -111,7 +111,7 @@ impl Started {
     async fn login(srv: &MultiIdpServer) -> Result<Self> {
         Self::from_start(
             &srv.oauth
-                .begin_web_login(ReturnTo::sanitize("/"), false)
+                .begin_web_login(None, ReturnTo::sanitize("/"), false)
                 .await?,
         )
     }
@@ -211,7 +211,7 @@ async fn callback_works_once(env: &TestServer) -> Result<()> {
     // Fresh re-auth fails closed when auth_time is missing!
     let start = srv
         .oauth
-        .begin_web_login(ReturnTo::sanitize("/settings"), true)
+        .begin_web_login(None, ReturnTo::sanitize("/settings"), true)
         .await?;
     assert!(start.authorize_url.contains("max_age=300"));
     let fresh = Started::from_start(&start)?

@@ -904,15 +904,18 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         .context("fresh csrf")?
         .to_string();
 
-    let link_resp = srv
-        .http
-        .post(format!("{}/api/auth/identities/link", srv.server_url))
-        .header(header::ORIGIN, &srv.server_url)
-        .header(header::COOKIE, &fresh_cookie)
-        .header("x-csrf-token", &fresh_csrf)
-        .json(&json!({ "provider_id": "second" }))
-        .send()
-        .await?;
+    let link_to = |provider: &str| {
+        srv.http
+            .post(format!("{}/api/auth/identities/link", srv.server_url))
+            .header(header::ORIGIN, &srv.server_url)
+            .header(header::COOKIE, &fresh_cookie)
+            .header("x-csrf-token", &fresh_csrf)
+            .json(&json!({ "provider_id": provider }))
+            .send()
+    };
+    let unknown = link_to("nonexistent").await?;
+    assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+    let link_resp = link_to("second").await?;
     assert_eq!(link_resp.status(), StatusCode::OK);
     let link_tx_cookie = extract_set_cookie_pair(&link_resp, "lc_tx")?;
     let link_json: Value = link_resp.json().await?;

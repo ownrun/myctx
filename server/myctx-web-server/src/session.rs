@@ -7,6 +7,7 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use myctx_database::ErrorCode;
 use myctx_identity::{ConsoleSessionError, CsrfToken, WebSessionUser};
+use myctx_types::OidcProviderId;
 
 use crate::ConsoleState;
 use crate::cookies::read_session_token;
@@ -63,16 +64,25 @@ async fn verify_console_session(
         Err(ConsoleSessionError::Unauthorized) => {
             Err(api_error(StatusCode::UNAUTHORIZED, "Sign in required."))
         }
-        Err(ConsoleSessionError::EligibilityRecheckRequired { reauth_url, .. }) => {
-            Err(api_reauth_error(
-                StatusCode::UNAUTHORIZED,
-                "eligibility_recheck_required",
-                "Please re-verify your identity provider group membership to continue.",
-                &reauth_url,
-            ))
+        Err(ConsoleSessionError::EligibilityRecheckRequired { provider_id, .. }) => {
+            Err(eligibility_recheck_required(&provider_id))
         }
         Err(ConsoleSessionError::Unavailable) => Err(session_unavailable()),
     }
+}
+
+/// The page that starts a sign-in at this provider.
+pub fn login_url(provider_id: &OidcProviderId) -> String {
+    format!("/login?provider={}", provider_id.as_str())
+}
+
+pub fn eligibility_recheck_required(provider_id: &OidcProviderId) -> Response {
+    api_reauth_error(
+        StatusCode::UNAUTHORIZED,
+        "eligibility_recheck_required",
+        "Please re-verify your identity provider group membership to continue.",
+        &login_url(provider_id),
+    )
 }
 
 pub const SESSION_UNAVAILABLE: &str = "Could not check your sign-in. Please try again in a moment.";

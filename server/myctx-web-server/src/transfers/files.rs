@@ -24,7 +24,7 @@ use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, bad_request, parse_query,
     redirect_found, redirect_with_err,
 };
-use crate::session::{SESSION_UNAVAILABLE, Session};
+use crate::session::{SESSION_UNAVAILABLE, Session, login_url};
 use crate::transfers::download::ManagedBlob;
 use crate::transfers::links::html_error_page;
 
@@ -196,8 +196,8 @@ pub(super) async fn open_file(
         Err(ConsoleSessionError::Unauthorized) => {
             return redirect_found(&format!("/login?return_to={page}"));
         }
-        Err(ConsoleSessionError::EligibilityRecheckRequired { reauth_url, .. }) => {
-            return redirect_found(&format!("{reauth_url}&return_to={page}"));
+        Err(ConsoleSessionError::EligibilityRecheckRequired { provider_id, .. }) => {
+            return redirect_found(&format!("{}&return_to={page}", login_url(&provider_id)));
         }
     };
     let found = load_file(&state.database, &session.caller(), file_id, version).await;
