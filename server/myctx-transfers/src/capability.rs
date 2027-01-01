@@ -188,7 +188,7 @@ impl<'a> FileLinks<'a> {
         }
     }
 
-    /// Remove old links, and old drafts of connected services.
+    /// Remove old links.
     pub async fn prune(&self) -> sqlx::Result<()> {
         sqlx::query("SELECT mcp.prune_links()")
             .execute(self.pools.system())

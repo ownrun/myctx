@@ -7,3 +7,17 @@
 
 pub mod assistants;
 pub mod drafts;
+
+use myctx_caller::ServiceError;
+
+use crate::db::DbPools;
+use crate::from_sqlx;
+
+/// Remove the setup links that nobody opened, and the requests for a password that nobody answered in time.
+pub async fn prune_expired(pools: &DbPools) -> Result<(), ServiceError> {
+    sqlx::query("SELECT ingest.prune_expired()")
+        .execute(pools.system())
+        .await
+        .map_err(from_sqlx)?;
+    Ok(())
+}
