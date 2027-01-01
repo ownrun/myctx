@@ -7,6 +7,9 @@
 //! only after the function of [`Provider`] for it has checked the signature, the issuer and for whom it was made. Who
 //! that person is here and what they may do is for the caller to find out.
 //!
+//! The caller must refuse a logout token with a `jti` that it has seen before, and remember each one for longer than
+//! [`Provider::verify_logout_token`] accepts the token.
+//!
 //! It uses the network, to ask that one provider. It follows no redirect, and reads no large answer. It logs only when a
 //! provider cannot be discovered, because whoever asks next gets only a short answer until the next try. No error has a
 //! token or a secret.

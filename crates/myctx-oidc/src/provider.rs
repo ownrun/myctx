@@ -39,7 +39,7 @@ pub struct Discovery {
     pub authorization_response_iss_parameter_supported: Option<bool>,
 }
 
-/// Summary returned by [`probe`] for `myctx doctor`.
+/// What [`probe`] found.
 #[derive(Debug, Clone)]
 pub struct ProbeSummary {
     pub issuer: String,
@@ -158,7 +158,7 @@ impl Provider {
                 && fetched_at.elapsed() < JWKS_CACHE_TTL
                 && let Some(res) = find_matching_jwk_for_algorithm(jwks, kid, header_alg)
             {
-                return Ok(res?);
+                return res.map_err(VerifyError::Invalid);
             }
         }
 
@@ -169,14 +169,18 @@ impl Provider {
                 && fetched_at.elapsed() < JWKS_CACHE_TTL
             {
                 if let Some(res) = find_matching_jwk_for_algorithm(jwks, kid, header_alg) {
-                    return Ok(res?);
+                    return res.map_err(VerifyError::Invalid);
                 }
                 if let Some(last_attempt) = cache.last_refresh_attempt
                     && last_attempt.elapsed() < JWKS_REFRESH_COOLDOWN
                 {
-                    return Err(
-                        anyhow::anyhow!("unknown OIDC JWK kid (refresh on cooldown)").into(),
-                    );
+                    let err = anyhow::anyhow!("unknown OIDC JWK kid (refresh on cooldown)");
+                    // Without an answer to the last question, the key may be a new one.
+                    return Err(if fetched_at < last_attempt {
+                        VerifyError::Unavailable(err)
+                    } else {
+                        VerifyError::Invalid(err)
+                    });
                 }
             }
         }
@@ -192,7 +196,8 @@ impl Provider {
             &self.options,
             reqwest::Method::GET,
             jwks_uri,
-        )?
+        )
+        .map_err(VerifyError::Unavailable)?
         .send()
         .await
         .context("failed to fetch OIDC JWKS")
@@ -208,7 +213,10 @@ impl Provider {
             cache.fetched_at = Some(Instant::now());
         }
 
-        Ok(lookup.context("kid not found in refreshed OIDC JWKS")??)
+        lookup
+            .context("kid not found in refreshed OIDC JWKS")
+            .flatten()
+            .map_err(VerifyError::Invalid)
     }
 }
 

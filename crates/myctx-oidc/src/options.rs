@@ -23,7 +23,7 @@ pub struct IntrospectionSecret(SecretText);
 /// What the server needs to know to talk to a provider.
 #[derive(Debug, Clone)]
 pub struct ClientOptions {
-    /// Only for logs.
+    /// The name from the settings. This crate only logs it.
     pub id: OidcProviderId,
     pub issuer: OidcIssuer,
     pub client_id: String,
