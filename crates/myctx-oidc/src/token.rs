@@ -496,17 +496,20 @@ mod tests {
             let token = signed("key", &claims)?;
             anyhow::Ok(decode::<serde_json::Value>(&token, &key, &validation).is_ok())
         };
-        for kind in [&ID_TOKEN, &ACCESS_TOKEN, &LOGOUT_TOKEN] {
-            assert!(accepts_without(kind, "nothing")?, "{}", kind.name);
-            assert!(!accepts_without(kind, "iss")?, "{}", kind.name);
-            assert!(!accepts_without(kind, "aud")?, "{}", kind.name);
-        }
-        for claim in ["exp", "sub"] {
+        [&ID_TOKEN, &ACCESS_TOKEN, &LOGOUT_TOKEN]
+            .into_iter()
+            .try_for_each(|kind| {
+                assert!(accepts_without(kind, "nothing")?, "{}", kind.name);
+                assert!(!accepts_without(kind, "iss")?, "{}", kind.name);
+                assert!(!accepts_without(kind, "aud")?, "{}", kind.name);
+                anyhow::Ok(())
+            })?;
+        ["exp", "sub"].into_iter().try_for_each(|claim| {
             assert!(!accepts_without(&ID_TOKEN, claim)?, "{claim}");
             assert!(!accepts_without(&ACCESS_TOKEN, claim)?, "{claim}");
             assert!(accepts_without(&LOGOUT_TOKEN, claim)?, "{claim}");
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     #[test]
