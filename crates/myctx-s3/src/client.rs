@@ -1047,35 +1047,33 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// S3 may have saved the object already.
+    #[rstest]
+    #[case::error_of_s3(StatusCode::INTERNAL_SERVER_ERROR, "InternalError")]
+    #[case::answer_of_a_proxy(StatusCode::SERVICE_UNAVAILABLE, "")]
     #[tokio::test]
-    async fn conditional_put_object_does_not_retry_on_ambiguous_500() -> Result<()> {
+    async fn a_conditional_write_is_not_sent_again_after_an_unclear_answer(
+        #[case] status: StatusCode,
+        #[case] code: &str,
+    ) -> Result<()> {
         let mock = MockS3Server::start("cond-no-retry").await?;
         let (connection, creds) =
             test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
         let client = S3Client::new(&connection, &creds)?;
 
         mock.reset_request_count();
-        mock.inject_next_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "InternalError",
-            "ambiguous",
-        );
-        let Err(err) = client
+        mock.inject_next_error(status, code, "ambiguous");
+        let written = client
             .put_object(
                 "prod/keys/gen-1.age",
                 Bytes::from_static(b"key file"),
                 PutCondition::IfAbsent,
             )
-            .await
-        else {
-            anyhow::bail!("conditional PutObject must not retry on ambiguous 500");
-        };
-        assert!(matches!(err, S3Error::HttpStatus { status: 500, .. }));
-        assert_eq!(
-            mock.request_count(),
-            1,
-            "conditional PutObject must issue strictly 1 attempt on ambiguous 500 (zero retries)"
+            .await;
+        assert!(
+            matches!(written, Err(S3Error::HttpStatus { status: got, .. }) if got == status.as_u16())
         );
+        assert_eq!(mock.request_count(), 1);
         Ok(())
     }
 
