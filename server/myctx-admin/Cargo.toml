@@ -44,7 +44,6 @@ myctx-test-basics = { workspace = true }
 myctx-test-database = { workspace = true }
 myctx-test-server = { workspace = true }
 myctx-test-stores = { workspace = true }
-rstest = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 
 [lints]

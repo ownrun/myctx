@@ -223,7 +223,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
 
     // The row lock waits for a `disable` that is still running, which ends all invites.
     let target = resolve_user(&mut *tx, &args.user, true).await?;
-    target.refuse_disabled("create invite for")?;
+    target.refuse_inactive("create invite for")?;
 
     let counts = sqlx::query(
         "SELECT
@@ -370,7 +370,7 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
     tx.lock_users().await?;
 
     let target = resolve_user(&mut *tx, &args.user, true).await?;
-    target.refuse_disabled("link identity to")?;
+    target.refuse_inactive("link identity to")?;
 
     if args.email_verified {
         let conflicting: Option<Uuid> = sqlx::query_scalar(

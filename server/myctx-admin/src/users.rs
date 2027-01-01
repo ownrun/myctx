@@ -310,7 +310,8 @@ impl ResolvedUser {
         Ok(())
     }
 
-    pub(crate) fn refuse_disabled(&self, action: &str) -> Result<()> {
+    /// Refuse a person who is disabled or was merged.
+    pub(crate) fn refuse_inactive(&self, action: &str) -> Result<()> {
         if !self.enabled {
             anyhow::bail!("cannot {action} disabled user {:?}", self.username);
         }
@@ -1603,7 +1604,7 @@ pub async fn ownership_transfer_circle(
     }
 
     let target = resolve_user(&mut *tx, &args.to, true).await?;
-    target.refuse_disabled("transfer ownership to")?;
+    target.refuse_inactive("transfer ownership to")?;
 
     let previous_role: Option<String> = sqlx::query_scalar(
         "SELECT role FROM context.circle_members WHERE circle = $1 AND user_id = $2",
@@ -1667,7 +1668,7 @@ pub async fn ownership_transfer_document(
     }
 
     let target = resolve_user(&mut *tx, &args.to, true).await?;
-    target.refuse_disabled("transfer ownership to")?;
+    target.refuse_inactive("transfer ownership to")?;
 
     let previous_role: Option<String> = sqlx::query_scalar(
         "SELECT role FROM context.record_members WHERE record_id = $1 AND user_id = $2",
