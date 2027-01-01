@@ -7,24 +7,30 @@
 //! `moves` also moves messages to the archive and back, and `drafts` saves drafts. Everything else only reads.
 
 mod client;
+mod connection;
 mod connector;
 mod conversation;
 mod drafts;
 mod email;
 mod explain;
+#[cfg(test)]
+mod fake_server;
+mod fetch;
+mod folder_pass;
 mod group;
 mod library_error;
 mod login;
 mod moves;
+mod search;
 mod settings;
 
-pub use client::{
-    FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapSearchHit, ImapSearchRequest,
-    ImapSearchResult, ImapTransport, LiveImapTransport,
-};
+pub use client::{ImapTransport, LiveImapTransport};
 pub use connector::MailConnector;
 pub use conversation::{FoundConversation, FoundMail};
 pub use drafts::DraftPlace;
+pub use fetch::FetchedSingleMessage;
+pub use folder_pass::{FetchedMessage, FolderFetchResult};
 pub use login::validate as check_login;
 pub use moves::{FindToMove, MailMove, MailMoved, MovableMail, WantedMail};
+pub use search::{ImapSearchHit, ImapSearchRequest, ImapSearchResult};
 pub use settings::{ImapCursor, settings_of, validate_and_normalize};

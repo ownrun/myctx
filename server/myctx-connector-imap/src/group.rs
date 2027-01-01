@@ -8,12 +8,12 @@ use myctx_types::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::client::ImapSearchHit;
 use crate::email::{
     MailHead, ThreadIdMember, compute_external_key_from_message_id,
     compute_thread_id_for_sorted_members, normalize_message_id_token, normalize_thread_subject,
     short_sender_name, shown_id, subject_has_reply_or_forward_prefix,
 };
+use crate::search::ImapSearchHit;
 
 /// The own ID, the one that the mail answers, and 32 earlier ones.
 const MAX_CONVERSATION_IDS: usize = 34;

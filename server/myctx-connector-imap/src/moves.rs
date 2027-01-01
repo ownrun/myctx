@@ -11,11 +11,10 @@ use myctx_types::{ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, Mov
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 
-use crate::client::{
-    MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS, encode_imap_search_string, format_uid_seq_set,
-    logout_best_effort, uid_fetch_bounded,
-};
+use crate::connection::logout_best_effort;
 use crate::conversation::{Failed, FolderUse, FoundMail, can_name_use, list_folders, run};
+use crate::fetch::{MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS, format_uid_seq_set, uid_fetch_bounded};
+use crate::search::encode_imap_search_string;
 
 /// More mails than this with a part of one ID are no ordinary mails.
 const MAX_SAME_ID: usize = 20;

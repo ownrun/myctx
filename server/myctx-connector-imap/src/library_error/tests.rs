@@ -16,8 +16,8 @@ use tokio::net::TcpListener;
 use tokio::time::Instant;
 
 use super::*;
-use crate::client::fetch_folder_on_session;
 use crate::drafts::{find_drafts, save_draft};
+use crate::folder_pass::fetch_folder_on_session;
 use crate::moves::move_mails;
 use crate::{ImapTransport as _, LiveImapTransport, MailMove};
 

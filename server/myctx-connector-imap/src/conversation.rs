@@ -17,12 +17,13 @@ use myctx_types::{
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 
-use crate::client::{
-    MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS, encode_imap_search_string, format_uid_seq_set,
-    logout_best_effort, uid_fetch_bounded, verify_uidvalidity,
+use crate::connection::logout_best_effort;
+use crate::fetch::{
+    MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS, format_uid_seq_set, uid_fetch_bounded, verify_uidvalidity,
 };
 use crate::group::conversation_ids;
 use crate::library_error::without_answer;
+use crate::search::encode_imap_search_string;
 
 const MAX_MAILS: usize = 100;
 /// As many as one import takes.
