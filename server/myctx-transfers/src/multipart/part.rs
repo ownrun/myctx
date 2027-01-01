@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use myctx_blobs::multipart_uploads::{
@@ -7,15 +5,11 @@ use myctx_blobs::multipart_uploads::{
 };
 use myctx_caller::ServiceError;
 use myctx_database::transfers::multipart::UploadSession;
-use myctx_database::transfers::multipart::part::{
-    NewPart, claim_part, refuse_claimed_upload, save_part,
-};
+use myctx_database::transfers::multipart::part::{ClaimedPart, NewPart, PartClaim, claim_part};
 use myctx_types::{MultipartUploadStatus, UploadFilename, UploadUuid};
-use tracing::Instrument as _;
 
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
-use crate::multipart::lease::PartLease;
 use crate::multipart::types::{MultipartCaller, MultipartPartResponse, storage_part_error};
 use crate::security::enforce_upload_mime_policy;
 
@@ -50,7 +44,7 @@ struct UploadedPart {
 impl FileTransfers {
     /// Stream a single part and enforce its expected size before publication.
     pub async fn upload_part_stream<S>(
-        self: &Arc<Self>,
+        &self,
         caller: &MultipartCaller,
         upload_id: UploadUuid,
         part_number: u32,
@@ -75,15 +69,13 @@ impl FileTransfers {
         };
 
         // Step 1c: Brief FOR UPDATE transaction to validate cursor/bounds and claim fenced lease.
-        let (claimed, lease) = self
-            .claim_part_upload_lease(caller, upload_id, part_number)
-            .await?;
+        let (claimed, claim) = self.claim_next_part(caller, upload_id, part_number).await?;
 
-        // Each step says what happens to the lease when it fails.
+        // Each step says what happens to the claim when it fails.
         let part = match claimed.upload.part(part_number) {
             Ok(part) => part,
             Err(err) => {
-                lease.release().await;
+                claim.release().await;
                 return Err(err.into());
             }
         };
@@ -103,11 +95,14 @@ impl FileTransfers {
             {
                 Ok(head) => head,
                 Err(HeadError::Refused(err)) => {
-                    self.refuse_upload(upload_id, lease).await;
+                    // If it cannot be saved, the client can send the part again at once.
+                    if let Err(err) = claim.refuse_upload().await {
+                        tracing::warn!(%upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
+                    }
                     return Err(err.into());
                 }
                 Err(HeadError::Failed(err)) => {
-                    lease.release().await;
+                    claim.release().await;
                     return Err(err);
                 }
             }
@@ -122,43 +117,37 @@ impl FileTransfers {
 
         // Step 3: Acquire transfer semaphore, then let the store encrypt and save the part.
         let uploaded = match self
-            .stream_part_to_store(&claimed, &part, head, body_stream, &lease)
+            .stream_part_to_store(&claimed, &part, head, body_stream, &claim)
             .await
         {
             Ok(uploaded) => uploaded,
             Err(err) => {
-                lease.release().await;
+                claim.release().await;
                 return Err(err);
             }
         };
 
         // Step 4: Fenced atomic progress commit (strict lease expiry + supersession guard).
-        self.commit_uploaded_part(&claimed, &sizes, uploaded, lease)
+        self.commit_uploaded_part(&claimed, &sizes, uploaded, claim)
             .await
     }
 
-    async fn claim_part_upload_lease(
-        self: &Arc<Self>,
+    async fn claim_next_part(
+        &self,
         caller: &MultipartCaller,
         upload_id: UploadUuid,
         part_number: u32,
-    ) -> Result<(ClaimedPartUpload, PartLease), UploadError> {
-        // Dropping this handler must not separate the claim from the lease, or nobody would
-        // release it. A task runs to its end and then drops it itself.
-        let (files, caller) = (Arc::clone(self), caller.clone());
-        let claiming = async move {
-            let claimed = claim_part(&files.pools, upload_id, part_number, |session| {
-                files.check_next_part(&caller, session, part_number)
-            })
-            .await?
-            .ok_or_else(|| ServiceError::NotFound("Upload session not found.".to_string()))?;
-            let lease = PartLease::new(files.pools.clone(), upload_id, claimed.claim);
-            let (session, upload) = (claimed.session, claimed.checked);
-            Ok((ClaimedPartUpload { session, upload }, lease))
-        };
-        tokio::spawn(claiming.in_current_span())
-            .await
-            .map_err(|err| ServiceError::Internal(err.into()))?
+    ) -> Result<(ClaimedPartUpload, PartClaim), UploadError> {
+        let ClaimedPart {
+            session,
+            claim,
+            checked: upload,
+        } = claim_part(&self.pools, upload_id, part_number, |session| {
+            self.check_next_part(caller, session, part_number)
+        })
+        .await?
+        .ok_or_else(|| ServiceError::NotFound("Upload session not found.".to_string()))?;
+        Ok((ClaimedPartUpload { session, upload }, claim))
     }
 
     /// Whether the caller may send this part now, and the upload in the store to send it to.
@@ -305,24 +294,13 @@ impl FileTransfers {
         })
     }
 
-    /// Ends the upload, because sending the part again would not help. This also ends its lease. If it cannot be saved,
-    /// the client can send the part again at once.
-    async fn refuse_upload(&self, upload_id: UploadUuid, lease: PartLease) {
-        if let Err(err) = refuse_claimed_upload(&self.pools, lease.claim).await {
-            tracing::warn!(%upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
-            lease.release().await;
-            return;
-        }
-        lease.forget();
-    }
-
     async fn stream_part_to_store<S>(
         &self,
         claimed: &ClaimedPartUpload,
         part: &UploadPart<'_>,
         head: Part1HeadResult,
         body_stream: S,
-        lease: &PartLease,
+        claim: &PartClaim,
     ) -> Result<UploadedPart, UploadError>
     where
         S: Stream<Item = Result<Bytes, ServiceError>> + Send + Unpin,
@@ -343,7 +321,7 @@ impl FileTransfers {
                 if !due {
                     return Ok(());
                 }
-                match lease.extend().await {
+                match claim.extend().await {
                     Ok(true) => Ok(()),
                     Ok(false) => Err(UploadError::coded(
                         UploadErrorCode::LeaseExpired,
@@ -411,7 +389,7 @@ impl FileTransfers {
         claimed: &ClaimedPartUpload,
         spec: &PartSizes,
         uploaded: UploadedPart,
-        lease: PartLease,
+        claim: PartClaim,
     ) -> Result<MultipartPartResponse, UploadError> {
         let upload_id = claimed.session.id;
         let part_number = uploaded.stored.completed.part_number;
@@ -428,16 +406,14 @@ impl FileTransfers {
             sha256_checkpoint: checkpoint_bytes.as_deref(),
             computed_sha256: computed_sha256.as_ref(),
             resolved_mime_type: uploaded.new_resolved_mime.as_deref(),
-            filename: uploaded.new_filename.as_ref().map(UploadFilename::as_str),
+            filename: uploaded.new_filename.as_ref(),
         };
-        if !save_part(&self.pools, lease.claim, part).await? {
-            lease.forget();
+        if !claim.save(part).await? {
             return Err(UploadError::coded(
                 UploadErrorCode::LeaseExpired,
                 "Part upload lease expired or was superseded before commit; check upload status and retry.",
             ));
         }
-        lease.forget();
 
         let uploaded_bytes = if spec.is_final_part {
             spec.total_size_bytes

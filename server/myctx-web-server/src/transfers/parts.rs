@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use axum::body::{Body, HttpBody as _};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
@@ -39,7 +37,7 @@ pub fn multipart_error_response(err: impl Into<UploadError>) -> Response {
 /// Enforces a hard raw-body cap of `max_proxied_plaintext_part_bytes() + 64 KiB` on the
 /// incoming stream (since Axum 0.8 `DefaultBodyLimit` does not wrap raw `Body` extractors).
 pub async fn upload_part(
-    transfers: &Arc<FileTransfers>,
+    transfers: &FileTransfers,
     caller: &MultipartCaller,
     upload_id: UploadUuid,
     part_number: u32,

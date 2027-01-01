@@ -22,7 +22,7 @@ use crate::{connect, in_console};
 const LINK: [u8; 32] = [7; 32];
 
 /// Reserve an upload of one part. `false` if `max_open` are open already.
-async fn reserve(
+pub async fn reserve(
     pools: &DbPools,
     user: UserId,
     id: UploadUuid,

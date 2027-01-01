@@ -744,7 +744,16 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
             .send()
             .await?;
         assert_eq!(r.status(), StatusCode::OK);
+        // Only the first part shows the type, and every answer names it.
+        let answer: Value = r.json().await?;
+        assert_eq!(answer["resolved_mime_type"], "application/pdf", "{answer}");
     }
+    let saved_type: String =
+        sqlx::query_scalar("SELECT resolved_mime_type FROM mcp.blob_uploads WHERE id = $1")
+            .bind(up_10m)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    assert_eq!(saved_type, "application/pdf");
     let comp_10m_resp = env
         .http
         .post(format!(
