@@ -34,7 +34,5 @@ pub use encrypted_store::{EncryptedStore, multipart_uploads};
 pub use local_folder::layout::LocalStoreError;
 pub use local_folder::overlap::{OverlapError, refuse_overlapping_stores};
 pub use local_plaintext_store::LocalPlaintextBlobStore;
-pub use myctx_file_encryption::{
-    EncryptedFileInfo, LCB2_CHUNK_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
-};
+pub use myctx_file_encryption::{EncryptedFileInfo, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
 pub use store_registry::{OpenRegistryError, StoreRegistry};

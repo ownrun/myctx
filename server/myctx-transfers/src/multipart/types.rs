@@ -10,7 +10,7 @@ use myctx_types::{
     Username, VersionUuid,
 };
 
-use crate::error::{UploadError, UploadErrorCode};
+use crate::error::UploadError;
 use crate::options::FileOptions;
 use crate::security::format_bytes;
 
@@ -154,7 +154,7 @@ pub(crate) fn plan_multipart_upload(
             format_bytes(options.max_blob_bytes)
         )));
     }
-    Ok(upload_store.plan(total_size_bytes, options.max_proxied_chunks_per_part)?)
+    Ok(upload_store.plan(total_size_bytes, options.max_part_bytes)?)
 }
 
 /// The parts of an upload as the store takes them.
@@ -171,20 +171,6 @@ pub fn completed_parts(saved: Vec<SavedPart>) -> Result<Vec<CompletedPart>, Serv
             })
         })
         .collect()
-}
-
-pub fn storage_part_error(upload_gone: bool) -> UploadError {
-    if upload_gone {
-        UploadError::coded(
-            UploadErrorCode::UploadAborted,
-            "Underlying S3 multipart upload no longer exists.",
-        )
-    } else {
-        ServiceError::Unavailable(
-            "Object storage error while uploading part; please retry this part.".to_string(),
-        )
-        .into()
-    }
 }
 
 /// Classify whether an error while publishing is a definite business rejection

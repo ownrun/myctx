@@ -24,7 +24,7 @@ use myctx_types::blob::BlobError;
 use myctx_types::{BlobId, SavedUpload, Sha256Hex, StoreName};
 
 use crate::encrypted_store::s3::{S3EncryptedBlobStore, UploadCleanupError};
-use crate::options::S3StoreOptions;
+use crate::options::{S3StoreOptions, file_bytes_per_part};
 
 /// How a file is divided into parts. Each part has whole chunks, only the last one can end earlier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,16 +41,17 @@ impl MultipartUploadPlan {
     /// Refused if the file, or a part of it, is larger than the provider or the server allows.
     pub fn compute(
         total_size_bytes: u64,
-        max_proxied_chunks_per_part: u32,
+        max_part_bytes: u64,
         store: &S3StoreOptions,
     ) -> Result<Self, BlobError> {
         if total_size_bytes == 0 {
             return Err(BlobError::BadRequest("Uploaded file is empty.".to_string()));
         }
         let chunks_per_part = store.chunks_per_part_for(total_size_bytes)?;
-        if chunks_per_part > max_proxied_chunks_per_part {
+        let part_size_bytes = file_bytes_per_part(chunks_per_part);
+        if part_size_bytes > max_part_bytes {
             return Err(BlobError::PayloadTooLarge(format!(
-                "File requires {chunks_per_part} chunks per part, exceeding max_proxied_chunks_per_part ({max_proxied_chunks_per_part})."
+                "File requires parts of {part_size_bytes} bytes, but this server takes only parts of up to {max_part_bytes} bytes."
             )));
         }
         let total_parts = lcb2_chunks(total_size_bytes).div_ceil(chunks_per_part.into()) as u32;
@@ -58,7 +59,7 @@ impl MultipartUploadPlan {
         Ok(Self {
             total_size_bytes,
             chunks_per_part,
-            part_size_bytes: u64::from(chunks_per_part) * LCB2_CHUNK_BYTES,
+            part_size_bytes,
             total_parts,
         })
     }
@@ -108,13 +109,9 @@ impl MultipartUploadStore {
     pub fn plan(
         &self,
         total_size_bytes: u64,
-        max_proxied_chunks_per_part: u32,
+        max_part_bytes: u64,
     ) -> Result<MultipartUploadPlan, BlobError> {
-        MultipartUploadPlan::compute(
-            total_size_bytes,
-            max_proxied_chunks_per_part,
-            self.0.options(),
-        )
+        MultipartUploadPlan::compute(total_size_bytes, max_part_bytes, self.0.options())
     }
 
     /// Choose the blob and make its key. Save the result before [`Self::start_upload`].
@@ -156,7 +153,8 @@ impl MultipartUploadStore {
             .await
     }
 
-    /// Check that `saved` belongs to this store and its prefix, and to a key that is still loaded.
+    /// Check that `saved` belongs to this store and its prefix, and to a key that is still loaded. Call it only after
+    /// [`Self::start_upload`].
     pub fn resume_upload(&self, saved: &SavedUpload) -> Result<ResumedUpload, ResumeUploadError> {
         let keys = self.0.keys();
         let store_id = keys.store_id();
@@ -175,9 +173,15 @@ impl MultipartUploadStore {
         {
             return Err(ResumeUploadError::OtherKey);
         }
+        let Some(s3_upload_id) = saved.s3_upload_id.clone() else {
+            return Err(ResumeUploadError::Internal(anyhow::anyhow!(
+                "the upload never started in S3"
+            )));
+        };
         Ok(ResumedUpload {
             store: self.clone(),
             saved: saved.clone(),
+            s3_upload_id,
             encryption_key: encryption_key.clone(),
         })
     }
@@ -201,6 +205,7 @@ impl MultipartUploadStore {
 pub struct ResumedUpload {
     store: MultipartUploadStore,
     saved: SavedUpload,
+    s3_upload_id: String,
     encryption_key: VerifiedKey,
 }
 
@@ -219,7 +224,6 @@ pub struct PartSizes {
 pub struct UploadPart<'a> {
     upload: &'a ResumedUpload,
     part_number: u32,
-    s3_upload_id: &'a str,
     sizes: PartSizes,
     start_chunk_idx: u32,
 }
@@ -255,12 +259,25 @@ pub enum StorePartError<E> {
     },
     #[error(transparent)]
     Internal(anyhow::Error),
-    /// S3 stopped reading in the middle of the part, with an error or without one.
+    /// S3 stopped reading in the middle of the part, and did not say why.
     #[error("object storage stopped reading the part")]
-    StorageStopped(#[source] Option<S3Error>),
-    /// S3 did not confirm a part that was sent whole.
+    StorageStopped,
+    /// S3 no longer knows the upload, so no part of it can be stored any more.
+    #[error("object storage no longer knows the upload")]
+    UploadGone(#[source] S3Error),
+    /// S3 refused the part, or did not confirm it.
     #[error(transparent)]
     Storage(S3Error),
+}
+
+impl<E> StorePartError<E> {
+    fn from_s3(err: S3Error) -> Self {
+        if err.is_no_such_upload() {
+            Self::UploadGone(err)
+        } else {
+            Self::Storage(err)
+        }
+    }
 }
 
 /// What became of an upload whose parts are all stored.
@@ -281,8 +298,6 @@ pub enum FinishUploadOutcome {
     /// S3 may still be joining the parts, and until then it may know neither the upload nor the object.
     /// Trying again too early could look like [`Self::Absent`].
     Uncertain(S3Error),
-    /// The upload has no `s3_upload_id`.
-    NotStarted,
 }
 
 impl ResumedUpload {
@@ -298,14 +313,11 @@ impl ResumedUpload {
             chunks_per_part,
             ..
         } = self.saved;
-        let Some(ref s3_upload_id) = self.saved.s3_upload_id else {
-            anyhow::bail!("open multipart upload missing s3_upload_id");
-        };
         if part_number == 0 || part_number > total_parts {
             anyhow::bail!("part number {part_number} is out of range (1..={total_parts})");
         }
 
-        if part_size_bytes != u64::from(chunks_per_part) * LCB2_CHUNK_BYTES {
+        if part_size_bytes != file_bytes_per_part(chunks_per_part) {
             anyhow::bail!("part size of the multipart upload does not match its chunks");
         }
         let final_pt_len = u64::from(total_parts - 1)
@@ -332,7 +344,6 @@ impl ResumedUpload {
         Ok(UploadPart {
             upload: self,
             part_number,
-            s3_upload_id,
             sizes: PartSizes {
                 total_size_bytes,
                 part_size_bytes,
@@ -348,14 +359,11 @@ impl ResumedUpload {
     /// Join the parts into one object. If S3 no longer knows the upload, an earlier attempt may
     /// have done it, and the footer of the object decides.
     pub async fn finish(&self, parts: &[CompletedPart]) -> FinishUploadOutcome {
-        let Some(ref s3_upload_id) = self.saved.s3_upload_id else {
-            return FinishUploadOutcome::NotStarted;
-        };
         match self
             .store
             .0
             .s3_client()
-            .complete_multipart_upload(&self.saved.s3_key, s3_upload_id, parts)
+            .complete_multipart_upload(&self.saved.s3_key, &self.s3_upload_id, parts)
             .await
         {
             Ok(etag) => FinishUploadOutcome::Stored { etag: Some(etag) },
@@ -450,6 +458,7 @@ impl UploadPart<'_> {
         let ResumedUpload {
             store,
             saved,
+            s3_upload_id,
             encryption_key,
         } = self.upload;
         let part_number = self.part_number;
@@ -488,7 +497,7 @@ impl UploadPart<'_> {
 
         let s3_upload_fut = store.0.s3_client().upload_part_stream(
             &saved.s3_key,
-            self.s3_upload_id,
+            s3_upload_id,
             part_number,
             expected_ct_len,
             outbound_stream,
@@ -573,7 +582,7 @@ impl UploadPart<'_> {
         // If S3 ends the part, nobody has to wait for the rest of the contents.
         let (prod_res, s3_res) = match select(pin!(producer_fut), pin!(s3_upload_fut)).await {
             Either::Left((prod_res, s3_upload_fut)) => (prod_res, s3_upload_fut.await),
-            Either::Right((Err(err), _)) => return Err(StorePartError::StorageStopped(Some(err))),
+            Either::Right((Err(err), _)) => return Err(StorePartError::from_s3(err)),
             Either::Right((stored, producer_fut)) => (producer_fut.await, stored),
         };
 
@@ -581,10 +590,12 @@ impl UploadPart<'_> {
             Ok(hash) => hash,
             Err(ProducerError::Failed(err)) => return Err(err),
             Err(ProducerError::ChannelClosed) => {
-                return Err(StorePartError::StorageStopped(s3_res.err()));
+                return Err(
+                    s3_res.map_or_else(StorePartError::from_s3, |_| StorePartError::StorageStopped)
+                );
             }
         };
-        let completed = s3_res.map_err(StorePartError::Storage)?;
+        let completed = s3_res.map_err(StorePartError::from_s3)?;
         Ok(StoredPart { completed, hash })
     }
 }

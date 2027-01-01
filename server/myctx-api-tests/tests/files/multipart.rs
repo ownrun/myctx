@@ -2776,7 +2776,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     assert_eq!(stale_after.get::<String, _>("status"), "aborted");
     assert!(stale_after.get::<bool, _>("dek_cleared"));
 
-    // R4 (P2-4): Hard raw-body limit (`max_proxied_plaintext_part_bytes() + 64 KiB`) returns 413.
+    // R4 (P2-4): Hard raw-body limit (`max_part_bytes + 64 KiB`) returns 413.
     let over_limit_len = (16 * MIB) + (128 * 1024);
     let over_limit_resp = env
         .http

@@ -10,10 +10,11 @@ use anyhow::{Context as _, Result};
 use myctx_blobs::maintenance::{RecoverBlobFromFileOptions, recover_blob_from_file};
 use myctx_blobs::options::{KeyLocation, LocalEncryptedOptions, RecipientPolicy};
 use myctx_blobs::{
-    BlobListEntry, BlobStore, BlobStoreGc, EncryptedStore, LCB2_CHUNK_BYTES,
-    LocalEncryptedBlobStore, LocalEncryptedGcStore, LocalStoreError, OpenStoreError, StoreRegistry,
-    TmpSweepStats, lcb2_ciphertext_len,
+    BlobListEntry, BlobStore, BlobStoreGc, EncryptedStore, LocalEncryptedBlobStore,
+    LocalEncryptedGcStore, LocalStoreError, OpenStoreError, StoreRegistry, TmpSweepStats,
+    lcb2_ciphertext_len,
 };
+use myctx_file_encryption::LCB2_CHUNK_BYTES;
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, init_test_keys};
 use myctx_types::blob::{BlobError, BlobRef};

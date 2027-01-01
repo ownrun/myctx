@@ -20,6 +20,7 @@ use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, add_generation, init_keys, recover_blob_from_store,
 };
 use myctx_blobs::multipart_uploads::MultipartUploadStore;
+use myctx_blobs::options::file_bytes_per_part;
 use myctx_blobs::{BlobStore as _, EncryptedStore, S3EncryptedBlobStore};
 use myctx_config::stores;
 use myctx_config::{Config, RuntimeSecrets};
@@ -539,7 +540,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         // (a) `open` with a live S3 multipart upload on `mock_b2`
         let open_size = 6 * 1024 * 1024;
         let uploads = MultipartUploadStore::new(Arc::new(s3_b2_g12.clone()));
-        let plan = uploads.plan(open_size, s3_b2_g12.options().chunks_per_part)?;
+        let plan = uploads.plan(open_size, file_bytes_per_part(s3_b2_g12.options().chunks_per_part))?;
         let open_upload = uploads.new_upload(&plan)?;
         let open_mpu_id = uploads.start_upload(&open_upload).await?;
         assert_eq!(mock_b2.active_multipart_uploads(), 1);

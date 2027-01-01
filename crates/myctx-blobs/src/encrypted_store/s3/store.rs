@@ -134,19 +134,11 @@ impl S3EncryptedBlobStore {
             None => ByteRange::Last(LCB2_FOOTER_BYTES),
         };
 
-        let (resp, total_ct_len) = match self.client.get_range(&key, range, None).await {
-            Ok(found) => found,
-            Err(S3Error::NotFound { .. }) => {
-                return Err(BlobError::NotFound("Blob not found.".to_string()));
-            }
-            Err(err) => {
-                // 416 / 412 / 200-on-Range / transport on footer -> 500 integrity error
-                return Err(BlobError::Internal(
-                    anyhow::Error::from(err)
-                        .context(format!("S3 EOF footer fetch failed for {key}")),
-                ));
-            }
-        };
+        let (resp, total_ct_len) = self
+            .client
+            .get_range(&key, range, None)
+            .await
+            .map_err(cannot_read("S3 EOF footer fetch", &key))?;
 
         let footer_etag = resp.etag.clone().ok_or_else(|| {
             BlobError::Internal(anyhow::anyhow!(
@@ -185,18 +177,11 @@ impl S3EncryptedBlobStore {
             last: plan.ct_end,
             total: plan.total_ct_len,
         };
-        let (resp, _) = match self.client.get_range(&key, range, Some(footer_etag)).await {
-            Ok(found) => found,
-            Err(S3Error::NotFound { .. }) => {
-                return Err(BlobError::NotFound("Blob not found.".to_string()));
-            }
-            Err(err) => {
-                return Err(BlobError::Internal(
-                    anyhow::Error::from(err)
-                        .context(format!("S3 payload Range GET failed for {key}")),
-                ));
-            }
-        };
+        let (resp, _) = self
+            .client
+            .get_range(&key, range, Some(footer_etag))
+            .await
+            .map_err(cannot_read("S3 payload Range GET", &key))?;
 
         Ok(
             build_lcb2_decrypt_stream(resp.into_async_read(), footer, plan)
@@ -360,18 +345,11 @@ impl BlobStore for S3EncryptedBlobStore {
                 let max_ct = lcb2_ciphertext_len(self.options.upload_cutoff_bytes)
                     .and_then(|n| usize::try_from(n).ok())
                     .unwrap_or(usize::MAX);
-                let resp = match self.client.get_object(&key).await {
-                    Ok(r) => r,
-                    Err(S3Error::NotFound { .. }) => {
-                        return Err(BlobError::NotFound("Blob not found.".to_string()));
-                    }
-                    Err(err) => {
-                        return Err(BlobError::Internal(
-                            anyhow::Error::from(err)
-                                .context(format!("S3 single-trip GET failed for {key}")),
-                        ));
-                    }
-                };
+                let resp = self
+                    .client
+                    .get_object(&key)
+                    .await
+                    .map_err(cannot_read("S3 single-trip GET", &key))?;
                 let ct = resp
                     .into_bytes_bounded(max_ct)
                     .await
@@ -436,5 +414,14 @@ impl BlobStore for S3EncryptedBlobStore {
                 .context("S3 DeleteObject failed")?;
             Ok(true)
         })
+    }
+}
+
+fn cannot_read(action: &str, key: &str) -> impl FnOnce(S3Error) -> BlobError {
+    move |err| match err {
+        S3Error::NotFound { .. } => BlobError::NotFound("Blob not found.".to_string()),
+        err => anyhow::Error::from(err)
+            .context(format!("{action} failed for {key}"))
+            .into(),
     }
 }

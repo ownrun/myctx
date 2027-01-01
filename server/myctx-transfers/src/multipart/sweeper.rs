@@ -120,7 +120,6 @@ impl FileTransfers {
         let (outcome, saved) = self.finish_in_s3(session, &upload, &parts).await;
         let changed = count_or_warn(session.id, saved);
         match outcome {
-            FinishUploadOutcome::NotStarted => {}
             FinishUploadOutcome::Stored { .. } => stats.completing_reconciled_committed += changed,
             FinishUploadOutcome::Absent => stats.completing_aborted += changed,
             FinishUploadOutcome::Damaged(_) => stats.completing_quarantined += changed,

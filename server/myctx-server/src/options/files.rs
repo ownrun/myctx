@@ -1,3 +1,4 @@
+use myctx_blobs::options::file_bytes_per_part;
 use myctx_config::Config;
 use myctx_transfers::options::FileOptions;
 
@@ -11,7 +12,7 @@ pub fn file_options(config: &Config) -> FileOptions {
         max_capabilities: files.max_capabilities,
         max_concurrent_transfers: files.max_concurrent_transfers.into_inner(),
         upload_cutoff_bytes: files.upload_cutoff_bytes.into_inner(),
-        max_proxied_chunks_per_part: files.max_proxied_chunks_per_part.into_inner(),
+        max_part_bytes: file_bytes_per_part(files.max_proxied_chunks_per_part.into_inner()),
         multipart_session_ttl: files.multipart_session_ttl.into_inner(),
         max_open_uploads_per_user: files.max_open_uploads_per_user.into_inner(),
         multipart_strict_mime_allowlist: files.multipart_strict_mime_allowlist,
@@ -56,12 +57,6 @@ multipart_strict_mime_allowlist = true
     #[test]
     fn options_have_every_value_of_the_settings() -> anyhow::Result<()> {
         let config = Config::from_toml_and_secrets(SETTINGS, RuntimeSecrets::default())?;
-        let options = file_options(&config);
-        // The largest part that the settings allow. It does not fit into 32 bits.
-        assert_eq!(
-            options.max_proxied_plaintext_part_bytes(),
-            5119 * 1024 * 1024
-        );
         let FileOptions {
             max_blob_bytes,
             max_direct_upload_bytes,
@@ -70,11 +65,11 @@ multipart_strict_mime_allowlist = true
             max_capabilities,
             max_concurrent_transfers,
             upload_cutoff_bytes,
-            max_proxied_chunks_per_part,
+            max_part_bytes,
             multipart_session_ttl,
             max_open_uploads_per_user,
             multipart_strict_mime_allowlist,
-        } = options;
+        } = file_options(&config);
         assert_eq!(max_blob_bytes, 9_000_001);
         assert_eq!(max_direct_upload_bytes, 1_000_002);
         assert_eq!(upload_cutoff_bytes, 5_000_004);
@@ -84,7 +79,8 @@ multipart_strict_mime_allowlist = true
         assert_eq!(max_capabilities, 21);
         assert_eq!(max_concurrent_transfers, 22);
         assert_eq!(max_open_uploads_per_user, 23);
-        assert_eq!(max_proxied_chunks_per_part, 5119);
+        // The largest part that the settings allow. It does not fit into 32 bits.
+        assert_eq!(max_part_bytes, 5119 * 1024 * 1024);
         assert!(multipart_strict_mime_allowlist);
         Ok(())
     }

@@ -109,8 +109,7 @@ impl FileTransfers {
                 );
                 JoinedParts::Damaged
             }
-            FinishUploadOutcome::NotStarted
-            | FinishUploadOutcome::Unchecked(_)
+            FinishUploadOutcome::Unchecked(_)
             | FinishUploadOutcome::NotFinished(_)
             | FinishUploadOutcome::Uncertain(_) => return (outcome, Ok(false)),
         };

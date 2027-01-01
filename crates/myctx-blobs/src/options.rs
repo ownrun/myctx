@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use myctx_age_keys::{AgeIdentities, AgeRecipient};
 pub use myctx_file_encryption::MAX_STORE_RECIPIENTS;
 use myctx_file_encryption::{
-    LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, StoreKeys, VerifiedKey, lcb2_chunks,
-    lcb2_ciphertext_len,
+    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, StoreKeys, VerifiedKey,
+    lcb2_chunks, lcb2_ciphertext_len,
 };
 pub use myctx_s3::{
     S3AccessKeyId, S3Connection, S3Credentials, S3Limits, S3SecretAccessKey, S3SessionToken,
@@ -108,6 +108,11 @@ pub(crate) const fn min_chunks_per_part(limits: &S3Limits) -> u64 {
 pub fn max_chunks_per_part(part_bytes: u64) -> u32 {
     let chunks = part_bytes.saturating_sub(LCB2_FOOTER_BYTES) / LCB2_FULL_RECORD_BYTES;
     u32::try_from(chunks).unwrap_or(u32::MAX)
+}
+
+/// The bytes of the file itself in so many whole chunks.
+pub fn file_bytes_per_part(chunks: u32) -> u64 {
+    u64::from(chunks) * LCB2_CHUNK_BYTES
 }
 
 /// With the usual limits of S3.
