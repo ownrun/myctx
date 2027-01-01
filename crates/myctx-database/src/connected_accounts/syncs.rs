@@ -15,8 +15,9 @@ use crate::{RowEntityUuid as _, RowTimestamp as _, from_sqlx};
 
 const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 
-/// A connected account as the sync has read it. A new claim and each change, except of what assistants may do, give it
-/// another revision. Then the sync can save no mail, place or result any more.
+/// A connected account as somebody has read it. A new claim of the sync and each change, except of what assistants may
+/// do, give it another revision. Then nothing can be saved for the one that was read: no mail, place or result of a sync,
+/// and no list or sign-in of a password manager.
 #[derive(Debug, Clone, Copy)]
 pub struct AccountRevision {
     pub id: ConnectedAccountUuid,
