@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 use myctx_console_api::records::{ContentFileView, PreviewKind};
-use myctx_types::{RecordKind, RecordUuid};
+use myctx_types::{RecordKind, RecordUuid, format_bytes};
 
 use super::model::{AttachmentKind, count_attachment_kinds, filter_attachments};
 use crate::api::transfers::build_file_download_url;
@@ -10,8 +10,8 @@ use crate::pages::transfers::ReplaceTarget;
 use crate::pages::transfers::engine::UploadController;
 use crate::routes::{ConsoleRoute, DocPanel, FlashMessage};
 use crate::ui::{
-    Icon, IconName, IconSize, InlineFilterInput, PreviewTarget, format_bytes,
-    format_file_type_label, format_relative_past_ts, format_ts_iso, middle_truncate_filename,
+    Icon, IconName, IconSize, InlineFilterInput, PreviewTarget, format_file_type_label,
+    format_relative_past_ts, format_ts_iso, middle_truncate_filename,
 };
 
 #[component]

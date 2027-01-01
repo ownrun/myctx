@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::records::{ContentDocumentDetailResponse, ContentDocumentVersionsResponse};
-use myctx_types::{RecordKind, RecordUuid};
+use myctx_types::{RecordKind, RecordUuid, format_bytes};
 
 use self::actions::{VersionChange, VersionChangeDialog, deletes_version, version_buttons};
 use self::model::{
@@ -24,8 +24,8 @@ use crate::routes::FlashMessage;
 use crate::ui::{
     AliveGuard, DiffView, DropdownAlign, DropdownMenu, DropdownOption, DropdownSize,
     DropdownVariant, FlashError, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell,
-    LoadingBox, MarkdownBodyView, PreviewTarget, date_text, format_bytes, format_person,
-    format_relative_past_ts, format_ts_iso,
+    LoadingBox, MarkdownBodyView, PreviewTarget, date_text, format_person, format_relative_past_ts,
+    format_ts_iso,
 };
 
 /// For a record or version without a text.

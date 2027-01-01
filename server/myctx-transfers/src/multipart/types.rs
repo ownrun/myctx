@@ -6,12 +6,11 @@ use myctx_database::records::files::place::UploadPlace;
 use myctx_database::transfers::multipart::SavedPart;
 use myctx_secret::SecretText;
 use myctx_types::{
-    MultipartUploadStatus, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid, UserId,
-    VersionUuid,
+    MultipartUploadStatus, RecordUuid, Sha256Hex, TokenHash, UploadUuid, UserId, VersionUuid,
+    format_bytes,
 };
 
 use crate::error::UploadError;
-use crate::file_type::format_bytes;
 use crate::options::FileOptions;
 
 /// Authenticated caller identity for resumable multipart upload operations.
@@ -88,12 +87,10 @@ pub struct MultipartInitResponse {
     /// The version that the upload will become.
     pub version_id: VersionUuid,
     pub document_id: Option<RecordUuid>,
-    pub store_name: StoreName,
     pub filename: String,
     pub total_size_bytes: u64,
     pub part_size_bytes: u64,
     pub total_parts: u32,
-    pub chunks_per_part: u32,
     pub next_part_number: u32,
     pub expires_at: Timestamp,
 }
@@ -105,8 +102,6 @@ pub struct MultipartPartResponse {
     pub part_number: u32,
     pub next_part_number: u32,
     pub total_parts: u32,
-    pub plaintext_bytes: u64,
-    pub ciphertext_bytes: u64,
     pub uploaded_bytes: u64,
     pub total_size_bytes: u64,
     pub complete_ready: bool,
@@ -120,7 +115,6 @@ pub struct MultipartStatusResponse {
     /// The version that the upload will become.
     pub version_id: VersionUuid,
     pub document_id: Option<RecordUuid>,
-    pub store_name: StoreName,
     pub filename: String,
     pub status: MultipartUploadStatus,
     pub total_size_bytes: u64,
@@ -132,8 +126,6 @@ pub struct MultipartStatusResponse {
     pub complete_ready: bool,
     pub resolved_mime_type: Option<String>,
     pub computed_sha256: Option<Sha256Hex>,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
     pub expires_at: Timestamp,
 }
 

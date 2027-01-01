@@ -46,7 +46,6 @@ pub struct UploadSession {
     pub in_flight_part: Option<i32>,
     pub expected_sha256: Option<Sha256Hex>,
     pub status: MultipartUploadStatus,
-    pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub expires_at: Timestamp,
     pub is_expired: bool,
@@ -108,7 +107,6 @@ macro_rules! session_select_sql {
                computed_sha256,
                expected_sha256,
                status,
-               created_at,
                updated_at,
                expires_at,
                (expires_at <= now()) AS is_expired,
@@ -163,7 +161,6 @@ impl UploadSession {
             in_flight_part: row.get("in_flight_part"),
             expected_sha256: row.opt_validated("expected_sha256")?,
             status: row.validated("status")?,
-            created_at: row.timestamp("created_at"),
             updated_at: row.timestamp("updated_at"),
             expires_at: row.timestamp("expires_at"),
             is_expired: row.get("is_expired"),
@@ -315,7 +312,6 @@ pub struct SessionOfLink {
     pub id: UploadUuid,
     /// From [`LinkClaim::declaration`](start::LinkClaim::declaration).
     pub declaration: Option<Vec<u8>>,
-    pub chunks_per_part: u32,
 }
 
 /// `None` also once that upload is `aborted`.
@@ -324,7 +320,7 @@ pub async fn find_session_of_link(
     link: TokenHash,
 ) -> Result<Option<SessionOfLink>, ServiceError> {
     sqlx::query(
-        "SELECT id,declaration_digest,chunks_per_part FROM mcp.blob_uploads
+        "SELECT id,declaration_digest FROM mcp.blob_uploads
          WHERE capability_token_hash=$1 AND status<>'aborted'
          ORDER BY created_at DESC LIMIT 1",
     )
@@ -336,8 +332,6 @@ pub async fn find_session_of_link(
         Ok(SessionOfLink {
             id: row.entity_uuid("id")?,
             declaration: row.get("declaration_digest"),
-            chunks_per_part: u32::try_from(row.get::<i32, _>("chunks_per_part"))
-                .context("chunks_per_part")?,
         })
     })
     .transpose()

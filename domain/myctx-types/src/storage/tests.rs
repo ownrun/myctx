@@ -402,3 +402,14 @@ fn a_generation_is_saved_as_a_plain_number() -> Result<(), Box<dyn std::error::E
     assert_eq!(GenerationId::try_from(u32::MAX)?.next(), None);
     Ok(())
 }
+
+#[test]
+fn formats_byte_sizes_across_units() {
+    assert_eq!(format_bytes(0), "0 B");
+    assert_eq!(format_bytes(512), "512 B");
+    assert_eq!(format_bytes(1023), "1023 B");
+    assert_eq!(format_bytes(1024), "1.0 KB");
+    assert_eq!(format_bytes(2048), "2.0 KB");
+    assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MB");
+    assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.0 GB");
+}

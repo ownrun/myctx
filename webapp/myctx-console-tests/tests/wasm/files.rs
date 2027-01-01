@@ -15,8 +15,7 @@ use myctx_console_tests::fixtures::{
 };
 use myctx_console_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_types::{
-    AclRole, PageNumber, RecordPrefix, RecordUuid, SpaceName, StoreName, UploadUuid, Username,
-    VersionUuid,
+    AclRole, PageNumber, RecordPrefix, RecordUuid, SpaceName, UploadUuid, Username, VersionUuid,
 };
 use tokio::sync::{Mutex, Notify};
 
@@ -37,7 +36,6 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
     let me = signed_in_me_builder()
         .with_uploads(UploadCapabilitiesView {
             multipart_enabled: false,
-            single_shot_enabled: true,
             upload_cutoff_bytes: 5 * 1024 * 1024,
             max_blob_bytes: 25 * 1024 * 1024,
         })
@@ -290,7 +288,6 @@ async fn sign_in(page: &Page, multipart: bool) -> Result<()> {
     let me = signed_in_me_builder()
         .with_uploads(UploadCapabilitiesView {
             multipart_enabled: multipart,
-            single_shot_enabled: !multipart,
             upload_cutoff_bytes: 4,
             max_blob_bytes: 25 * 1024 * 1024,
         })
@@ -514,29 +511,19 @@ async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> 
                 };
                 let filename = init.filename.to_string();
                 starts.lock().await.push(init);
-                return RouteAction::from_result(
-                    StoreName::parse_strict("primary")
-                        .map(|store_name| {
-                            RouteAction::json_status(
-                                201,
-                                MultipartInitResponse {
-                                    upload_id,
-                                    version_id: VersionUuid::now_v7(),
-                                    document_id: None,
-                                    store_name,
-                                    filename,
-                                    total_size_bytes: 10,
-                                    part_size_bytes: 6,
-                                    total_parts: 2,
-                                    chunks_per_part: 1,
-                                    next_part_number: 1,
-                                    expires_at: myctx_console_tests::fixtures::utc_ts(
-                                        2099, 1, 1, 0, 0, 0,
-                                    ),
-                                },
-                            )
-                        })
-                        .map_err(Into::into),
+                return RouteAction::json_status(
+                    201,
+                    MultipartInitResponse {
+                        upload_id,
+                        version_id: VersionUuid::now_v7(),
+                        document_id: None,
+                        filename,
+                        total_size_bytes: 10,
+                        part_size_bytes: 6,
+                        total_parts: 2,
+                        next_part_number: 1,
+                        expires_at: myctx_console_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
+                    },
                 );
             }
             if req.url.contains("/parts/") {
@@ -546,8 +533,6 @@ async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> 
                     part_number: if last { 2 } else { 1 },
                     next_part_number: if last { 3 } else { 2 },
                     total_parts: 2,
-                    plaintext_bytes: if last { 4 } else { 6 },
-                    ciphertext_bytes: if last { 4 } else { 6 },
                     uploaded_bytes: if last { 10 } else { 6 },
                     total_size_bytes: 10,
                     complete_ready: last,

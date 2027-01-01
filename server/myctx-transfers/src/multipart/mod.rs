@@ -23,10 +23,13 @@ pub use crate::multipart::types::{
     MultipartStatusResponse, parse_expected_sha256,
 };
 
+/// The bytes that the storage has of an upload in parts are gone or can never become a file. A link starts only one
+/// such upload.
+const UPLOAD_LOST: &str = "The storage no longer has this upload. Start a new one. If you used a link, ask for a new link.";
+
 impl FileTransfers {
-    /// Returns `true` when the active `default_store` is a writable S3 store capable of
-    /// resumable multipart uploads.
-    pub fn is_s3_default_store(&self) -> bool {
+    /// Whether a new file can be sent in parts, so that a broken upload can go on.
+    pub fn accepts_uploads_in_parts(&self) -> bool {
         self.default_multipart_upload_store().is_some()
     }
 
@@ -60,7 +63,7 @@ impl FileTransfers {
             );
             UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
-                "The storage settings of the server changed, so this upload cannot go on. Start it again, or ask your administrator.",
+                "The storage settings of the server changed, so this upload cannot go on. Start a new one, or ask your administrator. If you used a link, ask for a new link.",
             )
         };
         let Some(upload_store) = self

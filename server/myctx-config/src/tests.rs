@@ -1552,7 +1552,8 @@ client_id = "lc"
     let local_name = StoreName::try_new("local")?;
     let default_store_cfg = fresh_cfg
         .files
-        .default_store_config()
+        .stores
+        .get(&fresh_cfg.files.default_store)
         .context("default store")?;
     assert!(matches!(default_store_cfg, StoreConfig::LocalEncrypted(_)));
     assert!(default_store_cfg.encryption().is_some());

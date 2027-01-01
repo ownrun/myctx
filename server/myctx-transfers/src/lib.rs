@@ -26,8 +26,7 @@ pub use capability::{
 };
 pub use error::{UploadError, UploadErrorCode, UploadErrorKind};
 pub use file_type::{
-    extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy,
-    resolve_upload_mime,
+    extract_and_validate_filename, resolve_and_enforce_upload_policy, resolve_upload_mime,
 };
 pub use link_uploads::{LinkMultipartInput, ReservedUpload};
 pub use multipart::{

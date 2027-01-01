@@ -30,8 +30,6 @@ pub struct HttpOptions {
     pub file_request_timeout: Duration,
     /// How long something deleted can be restored. Zero deletes it for good at once.
     pub trash_days: u16,
-    /// The store for new files takes some. A store with old keys can be read only.
-    pub accepts_files: bool,
     pub connected_account_defaults: ConnectedAccountDefaults,
 }
 

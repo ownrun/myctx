@@ -5,9 +5,8 @@ use futures_util::StreamExt as _;
 use myctx_caller::ServiceError;
 use myctx_transfers::{
     FileTransfers, MultipartCaller, MultipartPartResponse, UploadCompletion, UploadError,
-    format_bytes,
 };
-use myctx_types::UploadUuid;
+use myctx_types::{UploadUuid, format_bytes};
 
 use crate::error::HttpError as _;
 

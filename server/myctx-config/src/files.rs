@@ -504,11 +504,6 @@ impl FilesConfig {
         }
     }
 
-    /// Return the store configuration targeted by `default_store`.
-    pub fn default_store_config(&self) -> Option<&StoreConfig> {
-        self.stores.get(&self.default_store)
-    }
-
     /// Validate that no configured stores share a `store_id` across `LocalEncrypted` + `S3Encrypted`,
     /// have overlapping S3 `(canonical_endpoint, bucket, prefix)` namespaces, or have equal/nested
     /// local `blob_dir` paths (Stage 1).

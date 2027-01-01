@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::ContentDocumentDetailResponse;
-use myctx_types::{RecordUuid, SpaceName, UserId};
+use myctx_types::{RecordUuid, SpaceName, UserId, format_bytes};
 use wasm_bindgen::JsCast;
 
 use crate::api::transfers::build_file_download_url;
@@ -11,7 +11,7 @@ use crate::pages::transfers::ReplaceTarget;
 use crate::pages::transfers::engine::{UploadController, UploadInputs};
 use crate::pages::transfers::upload_ui::UploadStagingAndProgress;
 use crate::routes::FlashMessage;
-use crate::ui::{AliveGuard, PreviewTarget, format_bytes};
+use crate::ui::{AliveGuard, PreviewTarget};
 
 /// What a file has and a document does not: contents to look at, download and replace.
 #[component]

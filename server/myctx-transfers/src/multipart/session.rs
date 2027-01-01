@@ -34,11 +34,11 @@ use crate::capability::UploadToken;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::file_type::extract_and_validate_filename;
 use crate::multipart::FileTransfers;
-use crate::multipart::UploadCompletion;
 use crate::multipart::types::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartStatusResponse,
     completed_parts, is_definite_business_rejection, plan_multipart_upload,
 };
+use crate::multipart::{UPLOAD_LOST, UploadCompletion};
 
 /// The answer to the person does not depend on it, and the sweeper looks at the upload again.
 fn log_unsaved(upload_id: UploadUuid, saved: Result<bool, ServiceError>) {
@@ -138,7 +138,6 @@ impl FileTransfers {
         let SessionOfLink {
             id,
             declaration: declared,
-            chunks_per_part,
         } = find_session_of_link(&self.pools, token.hash())
             .await?
             .ok_or_else(|| ServiceError::NotFound("Upload link is invalid or expired.".into()))?;
@@ -156,12 +155,10 @@ impl FileTransfers {
             upload_id: id,
             version_id: status.version_id,
             document_id: status.document_id,
-            store_name: status.store_name,
             filename: status.filename,
             total_size_bytes: status.total_size_bytes,
             part_size_bytes: status.part_size_bytes,
             total_parts: status.total_parts,
-            chunks_per_part,
             next_part_number: status.next_part_number,
             expires_at: status.expires_at,
         })
@@ -349,12 +346,10 @@ impl FileTransfers {
             upload_id,
             version_id: file_id,
             document_id: input.place.attach_to(),
-            store_name: upload_store.store_name().clone(),
             filename: filename.into_inner(),
             total_size_bytes: input.total_size_bytes,
             part_size_bytes: plan.part_size_bytes,
             total_parts: plan.total_parts,
-            chunks_per_part: plan.chunks_per_part,
             next_part_number: 1,
             expires_at,
         })
@@ -424,7 +419,6 @@ impl FileTransfers {
             upload_id: session.id,
             version_id: session.version_id,
             document_id: session.place.attach_to(),
-            store_name: session.store_name,
             filename: session.filename,
             status: session.status,
             total_size_bytes,
@@ -438,8 +432,6 @@ impl FileTransfers {
                 && active_in_flight.is_none(),
             resolved_mime_type: session.resolved_mime_type,
             computed_sha256: session.upload.computed_sha256,
-            created_at: session.created_at,
-            updated_at: session.updated_at,
             expires_at: session.expires_at,
         })
     }
@@ -628,7 +620,7 @@ impl FileTransfers {
                 saved?;
                 Err(UploadError::coded(
                     UploadErrorCode::UploadAborted,
-                    "Multipart upload no longer exists in object storage.",
+                    UPLOAD_LOST,
                 ))
             }
             FinishUploadOutcome::Damaged(_) => {
@@ -672,7 +664,7 @@ impl FileTransfers {
                 log_unsaved(session.id, saved);
                 Err(UploadError::coded(
                     UploadErrorCode::UploadConflict,
-                    "Object storage rejected multipart completion.",
+                    UPLOAD_LOST,
                 ))
             }
             FinishUploadOutcome::Uncertain(s3_err) => {

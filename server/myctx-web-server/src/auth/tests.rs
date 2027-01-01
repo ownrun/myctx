@@ -127,24 +127,15 @@ async fn single_shot_upload_route_auth_and_capabilities() -> anyhow::Result<()> 
     use tower::ServiceExt as _;
 
     let state = Arc::new(test_state()?);
-    // 1. UploadCapabilitiesView reports single_shot_enabled = true on writable local store.
+    // 1. UploadCapabilitiesView of a local store.
     let caps = build_upload_capabilities(&state);
     assert!(!caps.multipart_enabled);
-    assert!(caps.single_shot_enabled);
     let caps_json = serde_json::to_value(&caps)?;
     assert_eq!(caps_json["multipart_enabled"], false);
-    assert_eq!(caps_json["single_shot_enabled"], true);
     assert_eq!(
         caps_json["max_blob_bytes"],
         state.transfers.options().max_blob_bytes
     );
-
-    // Read-only default store disables single_shot_enabled.
-    let mut ro_state = test_state()?;
-    Arc::make_mut(&mut ro_state.options).accepts_files = false;
-    let ro_caps = build_upload_capabilities(&ro_state);
-    assert!(!ro_caps.multipart_enabled);
-    assert!(!ro_caps.single_shot_enabled);
 
     // 2. Unauthenticated POST /api/content/files (with and without ?replace_file_id)
     //    fails fast with 401 + security headers + JSON error envelope.

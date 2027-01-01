@@ -14,9 +14,9 @@ use myctx_database::records::files::contents::UploadedFileResult;
 use myctx_database::records::quotas::{UploadBudget, upload_budget};
 use myctx_transfers::{
     FileStore, FileTransfers, ReservedUpload, Staged, UploadToken, extract_and_validate_filename,
-    format_bytes, resolve_upload_mime,
+    resolve_upload_mime,
 };
-use myctx_types::{MimeType, RecordText, UploadFilename};
+use myctx_types::{MimeType, RecordText, UploadFilename, format_bytes};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 

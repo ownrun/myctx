@@ -11,6 +11,7 @@ use myctx_types::{MultipartUploadStatus, UploadFilename, UploadUuid};
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::file_type::enforce_upload_mime_policy;
+use crate::multipart::UPLOAD_LOST;
 use crate::multipart::types::{MultipartCaller, MultipartPartResponse};
 
 /// How much of a part may arrive before its lease is extended again.
@@ -373,10 +374,7 @@ impl FileTransfers {
                 .into(),
                 StorePartError::UploadGone(err) => {
                     log(err);
-                    UploadError::coded(
-                        UploadErrorCode::UploadAborted,
-                        "Underlying S3 multipart upload no longer exists.",
-                    )
+                    UploadError::coded(UploadErrorCode::UploadAborted, UPLOAD_LOST)
                 }
                 StorePartError::Storage(err) => {
                     log(err);
@@ -437,8 +435,6 @@ impl FileTransfers {
             part_number,
             next_part_number: next_part_after,
             total_parts: spec.total_parts,
-            plaintext_bytes: spec.expected_pt_len,
-            ciphertext_bytes: spec.expected_ct_len,
             uploaded_bytes,
             total_size_bytes: spec.total_size_bytes,
             complete_ready: next_part_after > spec.total_parts,

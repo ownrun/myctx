@@ -5,12 +5,11 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::records::{ContentDocumentDetailResponse, ContentFileView, PreviewKind};
-use myctx_types::{PageNumber, VersionUuid};
+use myctx_types::{PageNumber, VersionUuid, format_bytes};
 
 use crate::api::transfers::build_file_download_url;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::ui::copy_button::{CopyButton, CopyFeedback};
-use crate::ui::format::format_bytes;
 use crate::ui::hooks::{
     AliveGuard, GenCounter, capture_active_element, restore_focus_deferred, trap_dialog_tab,
 };

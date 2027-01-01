@@ -6,7 +6,9 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::transfers::UploadedFileView;
-use myctx_types::{RecordText, RecordUuid, SpaceName, UploadFilename, UploadUuid, UserId};
+use myctx_types::{
+    RecordText, RecordUuid, SpaceName, UploadFilename, UploadUuid, UserId, format_bytes,
+};
 
 use super::model::{
     ActiveFileMeta, ActiveUploadKind, PendingChoiceMeta, ReplaceTarget, UploadAbortReason,
@@ -19,16 +21,16 @@ use super::run_tracker::{
 use crate::api::transfers::upload::{
     AttachmentUploadMode, COMPLETION_ABORT_CONFLICT_WARNING, MAX_PART_RETRIES, PendingInitAction,
     SINGLE_SHOT_CANCEL_WARNING, StatusFailureAction, StoredMultipartSession, UploadPhase,
-    UploadTarget, can_upload_attachment, classify_status_failure, compute_retry_delay,
-    is_completion_abort_conflict, is_lease_retry_code, is_retryable_http_status,
-    is_terminal_upload_http_status, list_stored_sessions_for_record, load_stored_sessions,
-    remove_stored_session, resolve_attachment_upload_mode, resolve_resumable_session,
-    save_stored_session, slice_part_range,
+    UploadTarget, classify_status_failure, compute_retry_delay, is_completion_abort_conflict,
+    is_lease_retry_code, is_retryable_http_status, is_terminal_upload_http_status,
+    list_stored_sessions_for_record, load_stored_sessions, remove_stored_session,
+    resolve_attachment_upload_mode, resolve_resumable_session, save_stored_session,
+    slice_part_range,
 };
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{NewFileChoice, Place, PlaceChoice};
 use crate::routes::FlashMessage;
-use crate::ui::{AliveGuard, format_bytes};
+use crate::ui::AliveGuard;
 
 fn done_message(target: &UploadTarget, file: &UploadedFileView) -> String {
     match target {
@@ -114,7 +116,7 @@ impl UploadController {
             on_flash,
             on_auth_err,
         } = inputs;
-        let upload_mode = resolve_attachment_upload_mode(Some(&uploads));
+        let upload_mode = resolve_attachment_upload_mode(&uploads);
         let uploads_store = StoredValue::new(uploads);
         let initial_saved = if upload_mode == AttachmentUploadMode::Multipart {
             list_stored_sessions_for_record(user_id, page)
@@ -193,15 +195,11 @@ impl UploadController {
     }
 
     pub(crate) fn can_upload(self) -> bool {
-        self.uploads_store
-            .try_get_value()
-            .is_some_and(|u| can_upload_attachment(self.can_write.get(), Some(&u)))
+        self.can_write.try_get().unwrap_or(false)
     }
 
     pub(crate) fn can_upload_untracked(self) -> bool {
-        self.uploads_store
-            .try_get_value()
-            .is_some_and(|u| can_upload_attachment(self.can_write.get_untracked(), Some(&u)))
+        self.can_write.try_get_untracked().unwrap_or(false)
     }
 
     pub(crate) fn refresh_saved_sessions(self) {
@@ -418,12 +416,6 @@ impl UploadController {
         match self.upload_mode {
             AttachmentUploadMode::Multipart => self.run_multipart(file, meta, resumes),
             AttachmentUploadMode::SingleShot => self.run_single_shot(file, meta),
-            AttachmentUploadMode::None => {
-                self.set_upload_state.update(|s| {
-                    s.phase = UploadPhase::Error;
-                    s.error_text = Some("Uploads are currently disabled.".to_string());
-                });
-            }
         }
     }
 

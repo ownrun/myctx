@@ -144,7 +144,6 @@ pub struct AuthProvidersResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UploadCapabilitiesView {
     pub multipart_enabled: bool,
-    pub single_shot_enabled: bool,
     pub upload_cutoff_bytes: u64,
     pub max_blob_bytes: u64,
 }

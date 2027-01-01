@@ -32,10 +32,6 @@ pub fn http_options(config: &Config) -> HttpOptions {
         max_save_request_bytes: server.mcp_max_request_body_bytes,
         file_request_timeout: server.file_request_timeout,
         trash_days: server.trash_days,
-        accepts_files: config
-            .files
-            .default_store_config()
-            .is_some_and(|store| store.is_writable()),
         connected_account_defaults: ConnectedAccountDefaults {
             max_initial_messages: config.connectors.max_initial_messages.into_inner(),
             poll_interval: config.connectors.default_poll_interval.into_inner(),
@@ -47,11 +43,8 @@ pub fn http_options(config: &Config) -> HttpOptions {
 mod tests {
     use std::time::Duration;
 
-    use myctx_config::{
-        EncryptionMode, LocalEncryptedConfig, RecipientPolicy, RuntimeSecrets, StoreConfig,
-        StoreEncryptionConfig,
-    };
-    use myctx_types::{GenerationId, ProviderRegistrationMode, StoreId, StoreName};
+    use myctx_config::RuntimeSecrets;
+    use myctx_types::ProviderRegistrationMode;
 
     use super::*;
 
@@ -128,7 +121,6 @@ max_initial_messages = 44
             max_save_request_bytes,
             file_request_timeout,
             trash_days,
-            accepts_files,
             connected_account_defaults:
                 ConnectedAccountDefaults {
                     max_initial_messages,
@@ -173,33 +165,8 @@ max_initial_messages = 44
         assert_eq!(max_save_request_bytes, 3_000_001);
         assert_eq!(file_request_timeout, Duration::from_secs(42));
         assert_eq!(trash_days, 43);
-        assert!(accepts_files);
         assert_eq!(max_initial_messages, 44);
         assert_eq!(poll_interval, Duration::from_mins(7));
-        Ok(())
-    }
-
-    #[test]
-    fn a_store_with_old_keys_accepts_no_files() -> anyhow::Result<()> {
-        let mut config = config()?;
-        let name = StoreName::try_new("old")?;
-        let store = StoreConfig::LocalEncrypted(Box::new(LocalEncryptedConfig {
-            blob_dir: "/tmp/myctx-files-old".into(),
-            encryption: StoreEncryptionConfig {
-                mode: EncryptionMode::Encrypted,
-                recipient_policy: RecipientPolicy::LegacyReadOnly,
-                recipients: vec![],
-                store_id: Some(StoreId::now_v7()),
-                active_gen: Some(GenerationId::FIRST),
-                min_next_gen: Some(2),
-                generations: vec![],
-            },
-        }));
-        config.files.stores.insert(name.clone(), store);
-        // Only the store for new files counts.
-        assert!(http_options(&config).accepts_files);
-        config.files.default_store = name;
-        assert!(!http_options(&config).accepts_files);
         Ok(())
     }
 }

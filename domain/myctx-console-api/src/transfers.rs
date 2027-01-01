@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
     AuditReason, RecordPrefix, RecordText, RecordTitle, RecordUuid, Sha256Hex, SpaceName,
-    StoreName, UploadFilename, UploadUuid, VersionUuid,
+    UploadFilename, UploadUuid, VersionUuid,
 };
 pub use myctx_types::{FileStorageKind, MultipartUploadStatus};
 use serde::{Deserialize, Serialize};
@@ -103,12 +103,10 @@ pub struct MultipartInitResponse {
     pub version_id: VersionUuid,
     /// The document to attach it to.
     pub document_id: Option<RecordUuid>,
-    pub store_name: StoreName,
     pub filename: String,
     pub total_size_bytes: u64,
     pub part_size_bytes: u64,
     pub total_parts: u32,
-    pub chunks_per_part: u32,
     pub next_part_number: u32,
     pub expires_at: Timestamp,
 }
@@ -119,8 +117,6 @@ pub struct MultipartPartResponse {
     pub part_number: u32,
     pub next_part_number: u32,
     pub total_parts: u32,
-    pub plaintext_bytes: u64,
-    pub ciphertext_bytes: u64,
     pub uploaded_bytes: u64,
     pub total_size_bytes: u64,
     pub complete_ready: bool,
@@ -135,7 +131,6 @@ pub struct MultipartStatusResponse {
     pub version_id: VersionUuid,
     /// The document to attach it to.
     pub document_id: Option<RecordUuid>,
-    pub store_name: StoreName,
     pub filename: String,
     pub status: MultipartUploadStatus,
     pub total_size_bytes: u64,
@@ -150,8 +145,6 @@ pub struct MultipartStatusResponse {
     pub resolved_mime_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computed_sha256: Option<Sha256Hex>,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
     pub expires_at: Timestamp,
 }
 
@@ -173,8 +166,6 @@ pub struct UploadedFileView {
     pub size_bytes: u64,
     pub checksum: Sha256Hex,
     pub storage: FileStorageKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cannot_see: Option<CannotSee>,
     pub created_by: String,

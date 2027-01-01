@@ -9,21 +9,6 @@ pub const fn record_level_label(level: RecordLevel) -> &'static str {
     }
 }
 
-pub fn format_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = 1024.0 * 1024.0;
-    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if (bytes as f64) < MB {
-        format!("{:.1} KB", bytes as f64 / KB)
-    } else if (bytes as f64) < GB {
-        format!("{:.1} MB", bytes as f64 / MB)
-    } else {
-        format!("{:.1} GB", bytes as f64 / GB)
-    }
-}
-
 /// Who made a change. The server sends no name when it was not a person.
 pub fn format_person(name: &str) -> &str {
     if name.is_empty() {
@@ -380,17 +365,6 @@ pub fn format_secret(key: &str, label: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn formats_byte_sizes_across_units() {
-        assert_eq!(format_bytes(0), "0 B");
-        assert_eq!(format_bytes(512), "512 B");
-        assert_eq!(format_bytes(1023), "1023 B");
-        assert_eq!(format_bytes(1024), "1.0 KB");
-        assert_eq!(format_bytes(2048), "2.0 KB");
-        assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MB");
-        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.0 GB");
-    }
 
     #[test]
     fn names_the_secrets_of_a_password_manager() {
