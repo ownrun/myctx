@@ -29,7 +29,7 @@ pub struct AskedAction {
 }
 
 /// What the person said about this action, or a new request if they said nothing yet and `create` is set.
-pub async fn ask(
+pub(crate) async fn ask(
     tx: &mut UserTx,
     action: &AssistantAction,
     why: &AuditReason,
@@ -53,7 +53,7 @@ pub async fn ask(
 
 /// Answer a request. Returns what the assistant asked for, or `None` if there is no such open request. Whoever allows
 /// it makes the change in the same transaction.
-pub async fn answer(
+pub(crate) async fn answer(
     tx: &mut UserTx,
     id: QuestionUuid,
     allow: bool,
@@ -70,7 +70,7 @@ pub async fn answer(
 
 /// Keep the result of the change that the person just allowed, in the same transaction. The database adds the
 /// revisions of the records.
-pub async fn finish(
+pub(crate) async fn finish(
     tx: &mut UserTx,
     id: QuestionUuid,
     unchanged: &[RecordUuid],

@@ -265,7 +265,7 @@ impl DbPools {
     }
 
     /// Whether there are limits that PostgreSQL enforces.
-    pub fn has_quotas(&self) -> bool {
+    pub(crate) fn has_quotas(&self) -> bool {
         self.quotas.is_some()
     }
 

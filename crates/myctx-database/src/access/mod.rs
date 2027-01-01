@@ -40,7 +40,7 @@ pub enum MemberOrder {
     RoleAlphaThenUsername,
 }
 
-pub fn access_role(level: i16) -> AclRole {
+pub(crate) fn access_role(level: i16) -> AclRole {
     AclRole::from_level(level).unwrap_or(AclRole::Read)
 }
 

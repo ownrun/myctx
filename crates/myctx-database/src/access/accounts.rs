@@ -146,7 +146,7 @@ pub async fn set_assistant_account(
         .await
 }
 
-pub async fn set_assistant_account_in_tx(
+pub(crate) async fn set_assistant_account_in_tx(
     tx: &mut UserTx,
     assistant: &AgentId,
     account: ConnectedAccountUuid,
@@ -174,7 +174,7 @@ fn not_found() -> ServiceError {
 }
 
 /// What the page of a request says about an account of the person.
-pub async fn account_name(
+pub(crate) async fn account_name(
     tx: &mut UserTx,
     account: ConnectedAccountUuid,
 ) -> Result<(ConnectedAccountName, ConnectorKind), ServiceError> {

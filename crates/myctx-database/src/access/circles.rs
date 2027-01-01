@@ -127,7 +127,10 @@ pub async fn list_known_users(
 }
 
 /// `Dad (dad)`. Anyone can choose a display name, so the username is always there.
-pub async fn person_label(tx: &mut UserTx, member: &Username) -> Result<String, ServiceError> {
+pub(crate) async fn person_label(
+    tx: &mut UserTx,
+    member: &Username,
+) -> Result<String, ServiceError> {
     sqlx::query_scalar(
         "SELECT context.person_label(username, display_name) FROM context.user_directory WHERE username = $1",
     )
@@ -274,7 +277,7 @@ async fn lock_circle_to_leave(tx: &mut UserTx, circle: &CircleName) -> Result<()
 
 /// The records that leave a circle with a member, because no other member owns them, the sensitive ones first. Without
 /// `member`, with the caller. This locks the circle, so that the list is still true when the member leaves.
-pub async fn records_that_leave(
+pub(crate) async fn records_that_leave(
     tx: &mut UserTx,
     circle: &CircleName,
     member: Option<&Username>,
@@ -349,7 +352,7 @@ async fn lock_circle_as_owner(
 }
 
 /// Lock a circle that the caller owns before its state is read. Tells whether it is archived.
-pub async fn lock_own_circle(
+pub(crate) async fn lock_own_circle(
     tx: &mut UserTx,
     circle: &CircleName,
 ) -> Result<Option<bool>, ServiceError> {
@@ -662,7 +665,7 @@ pub async fn update_circle(
         .await
 }
 
-pub async fn change_circle(
+pub(crate) async fn change_circle(
     tx: &mut UserTx,
     name: &CircleName,
     description: Option<String>,
@@ -700,7 +703,7 @@ pub async fn change_circle(
     Ok(())
 }
 
-pub async fn archive_circle(
+pub(crate) async fn archive_circle(
     tx: &mut UserTx,
     name: &CircleName,
     archive: bool,
@@ -753,7 +756,7 @@ pub async fn set_circle_archived(
         .await
 }
 
-pub async fn add_to_circle(
+pub(crate) async fn add_to_circle(
     tx: &mut UserTx,
     params: &InviteCircleMemberParams,
 ) -> Result<(), ServiceError> {
@@ -804,7 +807,7 @@ pub async fn invite_circle_member(
         .await
 }
 
-pub async fn change_circle_role(
+pub(crate) async fn change_circle_role(
     tx: &mut UserTx,
     caller_user_id: UserId,
     circle: &CircleName,
@@ -868,7 +871,7 @@ pub async fn remove_circle_member(
         .await
 }
 
-pub async fn remove_from_circle(
+pub(crate) async fn remove_from_circle(
     tx: &mut UserTx,
     circle: &CircleName,
     member: &Username,
@@ -922,7 +925,7 @@ pub async fn leave_circle(
         .await
 }
 
-pub async fn leave_circle_in_tx(
+pub(crate) async fn leave_circle_in_tx(
     tx: &mut UserTx,
     circle: CircleName,
 ) -> Result<LeaveCircleResult, ServiceError> {
@@ -968,7 +971,7 @@ pub async fn leave_circle_in_tx(
 }
 
 /// Whether anything sensitive is shared with a circle, for its owners. That can be something that they cannot find.
-pub async fn circle_has_sensitive(
+pub(crate) async fn circle_has_sensitive(
     tx: &mut UserTx,
     circle: &CircleName,
 ) -> Result<bool, ServiceError> {
@@ -980,7 +983,7 @@ pub async fn circle_has_sensitive(
 }
 
 /// The sensitive records of a circle, by title.
-pub async fn sensitive_in(
+pub(crate) async fn sensitive_in(
     tx: &mut UserTx,
     circle: &CircleName,
 ) -> Result<Vec<RecordUuid>, ServiceError> {
@@ -996,7 +999,7 @@ pub async fn sensitive_in(
 }
 
 /// The other members of a circle, or only its other owners.
-pub async fn other_members(
+pub(crate) async fn other_members(
     tx: &mut UserTx,
     circle: &CircleName,
     owners: bool,
@@ -1014,7 +1017,7 @@ pub async fn other_members(
 }
 
 /// Whether a member of a circle stays an owner with this role, or stays none. PostgreSQL leaves only the rest to the person.
-pub async fn ownership_stays(
+pub(crate) async fn ownership_stays(
     tx: &mut UserTx,
     circle: &CircleName,
     member: &Username,
@@ -1033,7 +1036,7 @@ pub async fn ownership_stays(
 }
 
 /// The records that left the circle in this transaction, when somebody left it or was removed.
-pub async fn left_circle(tx: &mut UserTx) -> Result<BTreeSet<RecordUuid>, ServiceError> {
+pub(crate) async fn left_circle(tx: &mut UserTx) -> Result<BTreeSet<RecordUuid>, ServiceError> {
     let left: Vec<uuid::Uuid> =
         sqlx::query_scalar("SELECT current_setting('myctx.left_circle')::uuid[]")
             .fetch_one(&mut **tx)
@@ -1043,7 +1046,7 @@ pub async fn left_circle(tx: &mut UserTx) -> Result<BTreeSet<RecordUuid>, Servic
 }
 
 /// Lock the circle that records come into. It comes before them in the order of the locks.
-pub async fn lock_target(tx: &mut UserTx, circle: &str) -> Result<(), ServiceError> {
+pub(crate) async fn lock_target(tx: &mut UserTx, circle: &str) -> Result<(), ServiceError> {
     sqlx::query("SELECT context.lock_circle($1)")
         .bind(circle)
         .execute(&mut **tx)

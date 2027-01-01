@@ -61,7 +61,7 @@ pub(super) fn needs_level_edit() -> ServiceError {
 /// [`check_assistant`] for each record that a call names, before it changes any. A right that the assistant lacks comes
 /// first, also for a record that stays as it is, so that nobody is asked for more than the assistant may do itself. The
 /// person is only needed for those that change.
-pub async fn check_assistant_all(
+pub(crate) async fn check_assistant_all(
     tx: &mut UserTx,
     records: &[OwnedRecord],
     sharing: bool,
@@ -118,7 +118,7 @@ pub struct ChangedRecords<F> {
 
 /// A record of the caller as it is now.
 #[derive(Debug)]
-pub struct OwnedRecord {
+pub(crate) struct OwnedRecord {
     pub id: RecordUuid,
     kind: RecordKind,
     title: String,
@@ -146,7 +146,7 @@ impl OwnedRecord {
 
 /// Lock the records and read them, if the caller owns all of them. An assistant that may not change one gets no lock
 /// for it, and [`check_assistant`] says why.
-pub async fn lock_owned(
+pub(crate) async fn lock_owned(
     tx: &mut UserTx,
     records: &RecordsToChange,
 ) -> Result<Vec<OwnedRecord>, ServiceError> {
@@ -156,7 +156,7 @@ pub async fn lock_owned(
 }
 
 /// Lock the records that the caller may change or archive. Returns which ones.
-pub async fn lock_records(
+pub(crate) async fn lock_records(
     tx: &mut UserTx,
     ids: &[RecordUuid],
 ) -> Result<Vec<uuid::Uuid>, ServiceError> {
@@ -196,7 +196,7 @@ pub(super) async fn lock_found(
 }
 
 /// [`lock_owned`] without the locks.
-pub async fn read_owned(
+pub(crate) async fn read_owned(
     tx: &mut UserTx,
     records: &RecordsToChange,
 ) -> Result<Vec<OwnedRecord>, ServiceError> {
@@ -358,7 +358,7 @@ async fn run(tx: &mut UserTx, sql: &'static str) -> Result<(), ServiceError> {
 }
 
 /// Refuse if a record is no longer as the page showed it. A repeated call changes nothing and needs no check.
-pub fn check_seen(records: &[OwnedRecord]) -> Result<(), ServiceError> {
+pub(crate) fn check_seen(records: &[OwnedRecord]) -> Result<(), ServiceError> {
     let newer = records.iter().find_map(|record| {
         let seen = record.seen.filter(|seen| *seen != record.revision)?;
         Some((record, seen))

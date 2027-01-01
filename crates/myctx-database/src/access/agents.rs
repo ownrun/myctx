@@ -112,7 +112,7 @@ pub async fn save(
         .await
 }
 
-pub async fn set_access(
+pub(crate) async fn set_access(
     tx: &mut UserTx,
     id: &AgentId,
     limits: AgentLimits,
@@ -146,7 +146,7 @@ pub async fn directory(
 }
 
 /// The assistants of the person that connected at least once, the last seen first.
-pub async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
+pub(crate) async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
     crate::access::check_access_once(tx).await?;
     let rows: Vec<Json<AgentDirectoryEntry>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(
