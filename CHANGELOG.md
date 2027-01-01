@@ -16,7 +16,7 @@
   Assistants get the same codes in capital letters.
 - An error of the API of the console now has a `code` in more cases, such as if something is not found, not valid or in the way, or the server is busy.
 - **If the server is busy while you open a file, its versions or its links, it says so, and you can try again.** Before, it said that the document or file does not exist. Somebody without access still hears that it does not exist. The download link for programs works the same way.
-- The page of an upload link no longer names a tool for assistants if the person has to allow the upload first. Assistants still hear which tool to use.
+- The page of an upload link no longer names a tool for assistants if the person has to allow the upload first. Over MCP, assistants still hear which tool to use.
 - **If an account is disabled while a request or an upload runs, the code is now `user_disabled`.** Before, it was `space_access_denied`. If your app looks for that code, look for the new one.
 - **`db_statement_timeout` and `db_file_statement_timeout` can be at most `24h`.** With a longer time the server does not start now, and says so. Before, PostgreSQL refused more than 24 days, so the server started, but then requests failed: with `db_statement_timeout` every request of a person, with `db_file_statement_timeout` uploads and the reading of files. If you want no limit, set `0s`.
 - **A wrong port or `sslmode` in the address of the database stops the server at once.** Before, it tried again until `--wait-for-db-secs` was over.
