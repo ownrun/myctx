@@ -978,6 +978,11 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+        // It counts the open invites next, so no other command may add one before it ends.
+        let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(7103)")
+            .fetch_one(&ctx_pool)
+            .await?;
+        assert!(!free);
         anyhow::Ok(disabling.commit().await?)
     };
     let (invite, committed) = tokio::time::timeout(std::time::Duration::from_secs(20), async {

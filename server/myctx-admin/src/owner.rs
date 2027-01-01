@@ -48,7 +48,8 @@ impl OwnerTx {
 
     /// The server publishes or removes what an upload in parts stored under the same lock.
     pub(crate) async fn lock_upload(&mut self, version: VersionUuid) -> sqlx::Result<()> {
-        self.lock_name(&upload_lock(version), 0).await
+        let (name, seed) = upload_lock(version);
+        self.lock_name(&name, seed).await
     }
 
     async fn lock_number(&mut self, number: i64) -> sqlx::Result<()> {
@@ -114,7 +115,8 @@ pub async fn begin_owner_tx(pool: &PgPool, reason: &str) -> sqlx::Result<OwnerTx
 
 #[cfg(test)]
 mod tests {
-    use myctx_test_database::isolated;
+    use myctx_test_database::{begin_role_tx, isolated};
+    use sqlx::Executor as _;
 
     use super::*;
 
@@ -125,44 +127,42 @@ mod tests {
             let owner = PgPool::connect(&db.owner_url).await?;
             let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
             let version = VersionUuid::from_non_nil(uuid::Uuid::from_u128(1))?;
-            // The first sign-in of somebody new, as in the rules of `02_users.sql`.
-            let sign_in = async || -> Result<()> {
-                let mut tx = db.admin.begin().await?;
-                sqlx::query("SET LOCAL lock_timeout = '200ms'")
-                    .execute(&mut *tx)
-                    .await?;
-                sqlx::query(
-                    "SELECT mcp.provision_oidc_user('https://id.example', 'bob', 'bob', 'Bob', '')",
-                )
-                .execute(&mut *tx)
-                .await?;
-                tx.rollback().await?;
-                Ok(())
+            let server = async |sql: &'static str| -> Result<()> {
+                let mut tx = begin_role_tx(&db.admin, "myctx_user", alice).await?;
+                tx.execute("SET LOCAL lock_timeout = '200ms'").await?;
+                tx.execute(sql).await?;
+                Ok(tx.rollback().await?)
             };
-            let free = async |name: String, seed: i64| -> sqlx::Result<bool> {
+            let first_sign_in = "RESET ROLE; SELECT mcp.provision_oidc_user('https://id.example', 'bob', 'bob', 'Bob', '')";
+            let end_approvals = "SELECT context.end_approvals('{}')";
+            let upload_is_free = async || -> sqlx::Result<bool> {
+                let (name, seed) = upload_lock(version);
                 sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, $2))")
                     .bind(name)
                     .bind(seed)
                     .fetch_one(&db.admin)
                     .await
             };
+            let waits = async |sql| {
+                let error = server(sql).await.err().map(|error| format!("{error:#}"));
+                let waited = error.as_ref().is_some_and(|error| error.contains("lock timeout"));
+                assert!(waited, "{sql}: {error:?}");
+            };
 
             let mut tx = OwnerTx::begin(&owner).await?;
-            sign_in().await?;
             tx.lock_users().await?;
-            tx.lock_assistant_settings(alice).await?;
-            tx.lock_upload(version).await?;
-            let Err(waited) = sign_in().await else {
-                anyhow::bail!("nobody can be added now");
-            };
-            assert!(format!("{waited:#}").contains("lock timeout"), "{waited:#}");
-            assert!(!free(alice.to_string(), 507).await?);
-            assert!(!free(upload_lock(version), 0).await?);
-
+            waits(first_sign_in).await;
+            server(end_approvals).await?;
             tx.commit().await?;
-            sign_in().await?;
-            assert!(free(alice.to_string(), 507).await?);
-            assert!(free(upload_lock(version), 0).await?);
+
+            let mut tx = OwnerTx::begin(&owner).await?;
+            tx.lock_assistant_settings(alice).await?;
+            waits(end_approvals).await;
+            server(first_sign_in).await?;
+            assert!(upload_is_free().await?);
+            tx.lock_upload(version).await?;
+            assert!(!upload_is_free().await?);
+            tx.commit().await?;
             owner.close().await;
             Ok(())
         })
