@@ -823,14 +823,12 @@ async fn preflight_merge_collisions(
         .iter()
         .map(|row| {
             let connected_account = systems.read_account(parse_connected_account_row(row)?)?;
-            connected_account
-                .open_login(keys, &connected_account.settings.endpoint)
-                .with_context(|| {
-                    format!(
-                        "the login of connected account {:?} ({}) does not open",
-                        connected_account.name, connected_account.id
-                    )
-                })?;
+            connected_account.open_login(keys).with_context(|| {
+                format!(
+                    "the login of connected account {:?} ({}) does not open",
+                    connected_account.name, connected_account.id
+                )
+            })?;
             Ok(connected_account)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1297,7 +1295,7 @@ async fn apply_merge_documents_connected_accounts_and_identities(
         .await?;
     for connected_account in connected_accounts {
         let endpoint = &connected_account.settings.endpoint;
-        let login = connected_account.open_login(keys, endpoint)?;
+        let login = connected_account.open_login(keys)?;
         let moved = LoginBinding::new(connected_account.id, dst.id, endpoint);
         // Allow would now open it to the assistants of `dst` too. One with a setting of its own keeps that.
         sqlx::query(

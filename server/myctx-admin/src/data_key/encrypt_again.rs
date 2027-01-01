@@ -158,11 +158,8 @@ async fn logins(
                 account.name, account.id
             )
         };
-        let endpoint = &account.settings.endpoint;
-        let login = account
-            .seal_login_again(from, to, endpoint)
-            .with_context(closed)?;
-        let binding = account.login_binding(endpoint);
+        let login = account.seal_login_again(from, to).with_context(closed)?;
+        let binding = account.login_binding();
         let list = row
             .opt_sealed("list")?
             .map(|list| seal_list_again(&binding, from, to, &list))
