@@ -2,10 +2,11 @@ use std::time::Duration;
 
 use myctx_connector_api::{ConnectorError, Failure, Reason};
 use myctx_net_guard::{AddressError, ConnectError, Host, ServerAddress, http_client_builder};
-use myctx_types::{PaperlessDocId, PaperlessLogin};
+use myctx_types::PaperlessLogin;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};
 use reqwest::{Client, Response, StatusCode, Url};
 
+use crate::doc_id::PaperlessDocId;
 use crate::login::authorization;
 
 pub const TIMEOUT: Duration = Duration::from_secs(30);

@@ -6,12 +6,12 @@ use myctx_connector_api::{
     Login, Page, Preview, Query, Reason, Settings, Tested, Wish, Wording,
 };
 use myctx_types::{
-    BoxFuture, ConnectedAccountUuid, ConnectorKind, ExternalKey, PaperlessDocumentRef,
-    PaperlessLogin, PaperlessSettings,
+    BoxFuture, ConnectedAccountUuid, ConnectorKind, ExternalKey, PaperlessLogin, PaperlessSettings,
 };
 use serde::Deserialize as _;
 use serde_json::{Map, Value};
 
+use crate::doc_id::PaperlessDocumentRef;
 use crate::documents::{Document, Place};
 use crate::draft::{draft, key, pdf_name};
 use crate::login::authorization;

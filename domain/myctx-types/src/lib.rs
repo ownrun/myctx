@@ -1,6 +1,9 @@
-//! Which values do the browser and the server share?
+//! Which values do several crates share, and which of them does the browser use too?
 //!
-//! Never knows: How the browser or the server works.
+//! Never knows: How the browser or the server works, or a value that only one crate and its callers need.
+//!
+//! The console and the server share most of them. The names and addresses in the file stores are here too, because
+//! crates that do not know each other use them.
 //!
 //! A value of these types was checked when it was made or read. A wrong one is refused in the same way in the browser
 //! and on the server, so nobody has to check it again. Everything here must also compile for the browser.
