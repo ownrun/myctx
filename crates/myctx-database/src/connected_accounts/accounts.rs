@@ -1,3 +1,6 @@
+//! The accounts themselves, with their settings and logins. Nothing here reads settings or logins, which only connectors
+//! can.
+
 use myctx_caller::{Caller, ServiceError};
 use myctx_sealing::Keys;
 use myctx_types::{
