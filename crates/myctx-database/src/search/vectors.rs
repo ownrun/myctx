@@ -6,14 +6,13 @@
 
 use std::time::Duration;
 
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::{EmbeddingModelKey, EmbeddingProfile, RecordUuid, UserId, VersionUuid};
 use sqlx::Row;
 use uuid::Uuid;
 
 use crate::db::DbPools;
 use crate::tx::UserTx;
-use crate::{RowEntityUuid, collect_entity_uuids, from_sqlx};
+use crate::{Caller, RowEntityUuid, ServiceError, collect_entity_uuids, from_sqlx};
 
 /// The model that a worker asks, as it is in the settings.
 pub struct WorkerModel {

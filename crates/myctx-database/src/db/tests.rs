@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use myctx_caller::{Caller, ErrorCode, SecretClient, ServiceError};
 use myctx_test_database::{TestDatabase, isolated};
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, UserId};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -11,6 +10,7 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::db::DbPools;
 use crate::options::{DatabaseUrl, PoolOptions};
 use crate::tx::UserTx;
+use crate::{Caller, ErrorCode, SecretClient, ServiceError};
 
 #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
 fn caller(user: UserId, scopes: EffectiveScopes, actor: &str) -> Caller {

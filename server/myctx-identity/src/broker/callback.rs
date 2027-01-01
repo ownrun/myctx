@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use jiff::SignedDuration;
 use jiff::Timestamp;
-use myctx_caller::ServiceError;
+use myctx_database::ServiceError;
 use myctx_database::auth::audit::{AuthAuditAction, NewAuthAuditEvent};
 use myctx_database::auth::identities::{
     IdentityStatus, ProvisionOidcUserParams, find_identity, link_oidc_identity,

@@ -7,7 +7,6 @@ pub mod sweep;
 
 use anyhow::Context as _;
 use jiff::Timestamp;
-use myctx_caller::ServiceError;
 use myctx_types::{
     AgentId, GenerationId, MultipartUploadStatus, SavedUpload, Sha256Hex, StoreName, TokenHash,
     UploadUuid, UserId, VersionUuid,
@@ -20,7 +19,7 @@ use crate::db::DbPools;
 use crate::records::files::place::UploadPlace;
 use crate::records::texts::StoredText;
 use crate::tx::SystemTx;
-use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use crate::{RowEntityUuid, RowTimestamp, RowValidated, ServiceError, from_sqlx};
 
 /// An upload in parts.
 pub struct UploadSession {

@@ -1,9 +1,9 @@
-use myctx_caller::{AuthUser, ServiceError};
 use myctx_database::access::circles::{
     CircleDetail, CircleDetailOptions, InviteCircleMemberParams,
 };
 use myctx_database::access::{MemberOrder, circles as circles_domain};
 use myctx_database::changes::change_access;
+use myctx_database::{AuthUser, ServiceError};
 use myctx_types::{
     AclRole, AssistantAction, AuditReason, AuthScope, CircleAccess, CircleName, ShareWith,
     ShortDescription, SpaceName, Username,

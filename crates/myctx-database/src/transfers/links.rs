@@ -2,7 +2,6 @@
 use std::time::Duration;
 
 use jiff::Timestamp;
-use myctx_caller::ServiceError;
 use myctx_types::{FileLinkKind, TokenHash, UploadOutcome, UploadUuid, UserId};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -12,7 +11,7 @@ use uuid::Uuid;
 
 use crate::db::DbPools;
 use crate::tx::{SystemTx, UserTx};
-use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use crate::{RowEntityUuid, RowTimestamp, RowValidated, ServiceError, from_sqlx};
 
 /// A link that somebody gets.
 pub struct NewLink<T> {

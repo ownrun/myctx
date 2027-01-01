@@ -1,5 +1,4 @@
 use anyhow::Context as _;
-use myctx_caller::ServiceError;
 use myctx_connector_host::sync::{
     EmailFeedConnectedAccountStatus, EmailFeedHit, EmailFeedOutcome, EmailThreadMember,
     ImportOutcome, PreviewOutcome,
@@ -9,6 +8,7 @@ use myctx_console_api::connected_accounts::{
     EmailFeedHitView, EmailFeedResponse, EmailThreadMemberView, GetEmailOutcomeView,
     ImportEmailOutcomeView, ItemPreviewView, PaperlessPreviewOutcomeView,
 };
+use myctx_database::ServiceError;
 use myctx_types::ConnectorKind;
 
 pub fn feed_view(row: EmailFeedOutcome) -> EmailFeedResponse {

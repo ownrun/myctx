@@ -328,7 +328,7 @@ mod tests {
     use std::sync::Arc;
 
     use anyhow::{Context as _, Result};
-    use myctx_caller::Caller;
+    use myctx_database::Caller;
     use myctx_test_stores::TestS3Fixture;
     use myctx_types::{BlobError, EffectiveScopes, UserId};
     use uuid::Uuid;

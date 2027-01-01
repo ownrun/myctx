@@ -2,7 +2,7 @@ use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use myctx_caller::Caller;
+use myctx_database::Caller;
 use myctx_database::db::DbPools;
 use myctx_database::records::quotas;
 use myctx_database::search::vectors::{

@@ -1,9 +1,9 @@
 //! `search_passwords`: what the person has in their password managers, without any secret. `get_password`: one of the
 //! secrets, once, after the person allowed it in the console and on their phone.
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_host::ConnectedAccountSyncEngine;
 use myctx_connector_host::sync::PasswordForAssistant;
 use myctx_database::access::requests::{RequestAnswer, request_answer};
+use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use myctx_types::{AskedSecret, AssistantAction, AuthScope, MAX_QUERY_CHARS, QuestionUuid};
 use rmcp::model::CallToolResult;
 use serde_json::json;

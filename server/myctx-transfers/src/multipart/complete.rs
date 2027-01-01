@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use myctx_blobs::multipart_uploads::{CompletedPart, FinishUploadOutcome, ResumedUpload};
-use myctx_caller::{ErrorCode, ServiceError};
 use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
 use myctx_database::transfers::multipart::complete::{
     Completion, CompletionStep, Settled, Unpublished, claim_completion, load_published_file,
@@ -12,6 +11,7 @@ use myctx_database::transfers::multipart::complete::{
 };
 use myctx_database::transfers::multipart::{UploadSession, find_session};
 use myctx_database::transfers::publish::publish_multipart_upload;
+use myctx_database::{ErrorCode, ServiceError};
 use myctx_types::{BlobPutResult, BlobRef, MultipartUploadStatus, UploadUuid};
 use subtle::ConstantTimeEq as _;
 use tracing::Instrument as _;

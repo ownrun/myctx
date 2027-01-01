@@ -2,10 +2,10 @@
 //! that the server reads something.
 
 use jiff::Timestamp;
-use myctx_caller::AuthUser;
 use myctx_connector_api::{
     Answer, Login, PasswordItem, PasswordList, Passwords, Revealed, SignIn, WantedSecret,
 };
+use myctx_database::AuthUser;
 use myctx_database::connected_accounts::audit::ConnectedAccountAuditMeta;
 use myctx_database::connected_accounts::passwords::{
     AssistantPoll, PhoneAnswer, Poll, SealedList, SealedSignIn, accounts_with_lists,

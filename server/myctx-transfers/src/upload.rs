@@ -1,8 +1,8 @@
-use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
 use myctx_database::records::files::place::PlaceRequest;
 use myctx_database::records::quotas::check_upload;
 use myctx_database::transfers::publish::publish_upload;
+use myctx_database::{AuthUser, Caller, ServiceError};
 use myctx_types::{AuditReason, RecordText, UploadFilename, format_bytes};
 
 use crate::error::TransferError;

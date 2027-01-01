@@ -1,11 +1,10 @@
 //! Find enabled accounts without a person, for sign-in and for work of the server.
 use jiff::Timestamp;
-use myctx_caller::ServiceError;
 use myctx_types::{DisplayName, UserId, Username};
 use sqlx::postgres::PgRow;
 
 use crate::db::DbPools;
-use crate::{RowEntityUuid as _, RowTimestamp as _, RowValidated as _, from_sqlx};
+use crate::{RowEntityUuid as _, RowTimestamp as _, RowValidated as _, ServiceError, from_sqlx};
 
 macro_rules! select_enabled_users {
     ($rest:literal) => {

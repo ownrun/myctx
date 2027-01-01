@@ -3,12 +3,12 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use jiff::civil::Date;
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{ConnectorError, Conversation, ListedItem, Page, Query};
 use myctx_database::connected_accounts::originals::require_original;
 use myctx_database::connected_accounts::triage::{
     ImportedRecord, KnownKeys, imported_records, list_known_keys,
 };
+use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use myctx_types::{
     AuthScope, ConnectedAccountItem, ConnectedAccountUuid, ExternalKey, RecordUuid, SpaceName,
     SyncPart, UserId,

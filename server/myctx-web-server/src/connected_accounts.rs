@@ -11,7 +11,6 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use myctx_caller::{AuthUser, ServiceError};
 use myctx_connector_host::accounts::{
     ConnectedAccountRecord, get_user_connected_account, list_user_connected_accounts,
 };
@@ -45,6 +44,7 @@ use myctx_database::connected_accounts::audit::{
 };
 use myctx_database::connected_accounts::drafts::{ConnectedAccountDraft, DraftToken};
 use myctx_database::connected_accounts::mail_changes::explain_mail_changes;
+use myctx_database::{AuthUser, ServiceError};
 use myctx_identity::WebSessionUser;
 use myctx_types::{
     AssistantAction, ConnectedAccountUuid, ConnectorKind, ConnectorSettings, MailChangeState,

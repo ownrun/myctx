@@ -2,15 +2,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::BoxFuture;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
 use sqlx::{Executor, PgExecutor, PgPool};
 
-use crate::BrokenRule;
 use crate::error::from_sqlx;
 use crate::options::PoolOptions;
 use crate::tx::{self, SystemTx, UserTx};
+use crate::{BrokenRule, Caller, ServiceError};
 
 const READ_ONLY: &str = "BEGIN TRANSACTION READ ONLY";
 const READ_WRITE: &str = "BEGIN TRANSACTION READ WRITE";

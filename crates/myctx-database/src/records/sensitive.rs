@@ -1,12 +1,10 @@
 //! Make records sensitive or ordinary, together with their texts.
 use std::collections::BTreeMap;
 
-use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_sealing::Keys;
 use myctx_types::RecordUuid;
 use sqlx::Row;
 
-use crate::Database;
 use crate::access::rights::{
     ChangedRecords, OwnedRecord, RecordChange, RecordsToChange, check_assistant_all, check_seen,
     lock_owned,
@@ -14,6 +12,7 @@ use crate::access::rights::{
 use crate::records::files::{AttachedRecord, own_attached_in_tx};
 use crate::records::texts::{RowSealed as _, key_error, text};
 use crate::tx::UserTx;
+use crate::{Caller, Database, ErrorCode, ServiceError};
 use crate::{RowEntityUuid, from_sqlx, to_raw_uuids};
 
 /// Make records sensitive or ordinary, all or none, as an owner of each. An assistant can only make them sensitive.

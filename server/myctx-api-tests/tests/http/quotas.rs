@@ -1,6 +1,6 @@
 use anyhow::Result;
 use http::{StatusCode, header};
-use myctx_caller::Caller;
+use myctx_database::Caller;
 use myctx_database::db::DbPools;
 use myctx_database::records::quotas::reserve_embedding_bytes;
 use myctx_server::options::pool_options;

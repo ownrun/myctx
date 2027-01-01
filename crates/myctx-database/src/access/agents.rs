@@ -2,7 +2,6 @@
 pub mod limits;
 
 use jiff::Timestamp;
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::{
     AclRole, AgentClientIdentity, AgentId, AgentName, AuthScope, CircleName, EffectiveScopes,
     RecordKind, RecordLevel, RecordPrefix, RecordUuid, SpaceName, StoredOidcIssuer,
@@ -10,10 +9,10 @@ use myctx_types::{
 use serde::Deserialize;
 use sqlx::types::Json;
 
-use crate::Database;
 use crate::access::check_access_once;
 use crate::db::DbPools;
 use crate::tx::UserTx;
+use crate::{Caller, Database, ServiceError};
 use crate::{from_sqlx, to_raw_uuids};
 
 /// Notes that this assistant signed in for the person. Returns the scopes that its limits leave, with its ID.

@@ -1,7 +1,6 @@
 //! Complete an upload in parts, or cancel it. The store joins the parts between two transactions, so each step says what
 //! it expects, and a step that comes too late changes nothing.
 use jiff_sqlx::ToSqlx;
-use myctx_caller::{Caller, ServiceError};
 use myctx_sealing::Keys;
 use myctx_types::{MultipartUploadStatus, UploadUuid, VersionUuid};
 use sqlx::Row;
@@ -11,7 +10,7 @@ use crate::records::files::contents::{PublishedUpload, UploadedFileResult, uploa
 use crate::transfers::multipart::{SavedPart, UploadSession, load_parts, lock_session};
 use crate::transfers::publish::upload_lock;
 use crate::tx::SystemTx;
-use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use crate::{Caller, RowEntityUuid, RowTimestamp, RowValidated, ServiceError, from_sqlx};
 
 /// What to do with an upload that somebody completes.
 pub enum CompletionStep<T, E> {

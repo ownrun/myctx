@@ -2,7 +2,6 @@
 use std::collections::BTreeSet;
 
 use jiff::Timestamp;
-use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{
     AccountAccess, AclRole, AssistantAction, CircleAccess, RecordUuid, Sha256Hex, ShareWith, UserId,
 };
@@ -25,7 +24,7 @@ use crate::changes::perform::{Outcome, perform};
 use crate::connected_accounts::assistants::account_name;
 use crate::records::trash::{documents_with_in_tx, lock_to_delete};
 use crate::tx::UserTx;
-use crate::{from_sqlx, to_raw_uuids};
+use crate::{ErrorCode, ServiceError, from_sqlx, to_raw_uuids};
 
 /// What the person reads before they allow it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

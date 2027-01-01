@@ -94,7 +94,6 @@ deny = [
     "myctx-admin",
     "myctx-api-tests",
     "myctx-blobs",
-    "myctx-caller",
     "myctx-config",
     "myctx-connector-bitwarden",
     "myctx-connector-host",

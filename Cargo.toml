@@ -23,7 +23,6 @@ members = [
   "server/myctx",
   "server/myctx-admin",
   "server/myctx-api-tests",
-  "server/myctx-caller",
   "server/myctx-config",
   "server/myctx-connector-api",
   "server/myctx-connector-bitwarden",
@@ -92,7 +91,6 @@ myctx-admin = { path = "server/myctx-admin" }
 myctx-age-keys = { path = "crates/myctx-age-keys" }
 myctx-api-tests = { path = "server/myctx-api-tests" }
 myctx-blobs = { path = "crates/myctx-blobs" }
-myctx-caller = { path = "server/myctx-caller" }
 myctx-config = { path = "server/myctx-config" }
 myctx-connector-api = { path = "server/myctx-connector-api" }
 myctx-connector-bitwarden = { path = "server/myctx-connector-bitwarden" }

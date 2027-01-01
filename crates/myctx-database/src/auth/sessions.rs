@@ -2,7 +2,6 @@
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_caller::{Caller, ServiceError};
 use myctx_secret::{KeyLengthError, SecretKey};
 use myctx_types::{AUTH_ACTOR_UI, OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId};
 use nutype::nutype;
@@ -11,7 +10,7 @@ use sqlx::postgres::PgRow;
 
 use crate::auth::audit::{AuthAuditAction, NewAuthAuditEvent};
 use crate::db::DbPools;
-use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use crate::{Caller, Database, RowEntityUuid, RowTimestamp, RowValidated, ServiceError, from_sqlx};
 
 /// Whether a row of `mcp.web_sessions` is a session that has not ended.
 macro_rules! is_active {

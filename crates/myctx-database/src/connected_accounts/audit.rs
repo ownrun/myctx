@@ -1,10 +1,9 @@
 //! The log of connected accounts.
 
-use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_types::{AUDIT_ACTOR_UI, ConnectedAccountUuid, UserId, Username};
 
 use crate::tx::UserTx;
-use crate::{Database, from_sqlx};
+use crate::{AuthUser, Caller, Database, ServiceError, from_sqlx};
 
 pub const AUDIT_ACTOR_SCHEDULER: &str = "sync-scheduler";
 pub const AUDIT_ACTOR_CLI: &str = "sync-cli";

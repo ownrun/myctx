@@ -1,10 +1,8 @@
 //! What an assistant needs to know first: who the person is, and what there is.
 use std::collections::HashMap;
 
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::{CircleName, RecordLevel};
 
-use crate::Database;
 use crate::access::circles::{CircleMemberRow, load_members_by_circle};
 use crate::access::{
     MemberOrder, MyCircleRow, WhoamiRow, load_my_circles, load_my_level, load_whoami,
@@ -15,6 +13,7 @@ use crate::search::catalog::{
     CatalogRow, ExpiringDocumentRow, PrefixSummary, RecentRecordRow, load_catalog,
     load_expiring_soon, load_prefixes, load_recent_records,
 };
+use crate::{Caller, Database, ServiceError};
 
 #[derive(Debug)]
 pub struct Orientation {

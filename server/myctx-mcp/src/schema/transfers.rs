@@ -2,7 +2,7 @@ use std::fmt;
 
 use base64::Engine as _;
 use jiff::Timestamp;
-use myctx_caller::{ErrorCode, ServiceError};
+use myctx_database::{ErrorCode, ServiceError};
 use myctx_secret::SecretText;
 use myctx_types::{FileStorageKind, RecordPrefix, RecordText, RecordUuid, Sha256Hex, VersionUuid};
 use nutype::nutype;

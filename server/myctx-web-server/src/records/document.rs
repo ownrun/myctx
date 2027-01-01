@@ -7,7 +7,6 @@ use axum::extract::{Path, Query, State};
 use axum::handler::Handler as _;
 use axum::http::StatusCode;
 use jiff::Timestamp;
-use myctx_caller::{ErrorCode, ServiceError};
 use myctx_console_api::endpoints;
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, DocumentDetailQuery, InTrashView, MailView,
@@ -18,6 +17,7 @@ use myctx_database::records::documents as documents_domain;
 use myctx_database::records::documents::save::{RecordPatch, normalize_search_aliases};
 use myctx_database::records::documents::{DocumentLookup, GetDocumentParams, OpenedRecord};
 use myctx_database::records::trash::restorable_until;
+use myctx_database::{ErrorCode, ServiceError};
 use myctx_types::{
     AuditReason, RecordKind, RecordPrefix, RecordText, RecordTitle, RecordUuid, Tag, TextOf,
 };

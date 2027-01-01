@@ -7,7 +7,6 @@ pub mod save;
 use std::ops::Range;
 
 use jiff::Timestamp;
-use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_sealing::Keys;
 use myctx_types::{
     AclRole, RecordKind, RecordPrefix, RecordText, RecordUuid, SpaceName, VersionUuid,
@@ -17,7 +16,6 @@ use sqlx::Row;
 
 use self::links::{DocumentLinkDetailRow, load_document_links_by_dir};
 use self::save::{RecordPatch, patch_record_in_tx};
-use crate::Database;
 use crate::access::approvals::{ApprovedRecord, log_opened};
 use crate::access::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, access_role, load_document_acl_rows,
@@ -26,6 +24,7 @@ use crate::records::files::{FileRow, load_document_files, load_file_in_tx};
 use crate::records::imports::{SavedMail, saved_mail};
 use crate::records::texts::text_part;
 use crate::tx::UserTx;
+use crate::{Caller, Database, ErrorCode, ServiceError};
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 /// Lookup key for fetching a document.

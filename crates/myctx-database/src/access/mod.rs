@@ -19,7 +19,6 @@ pub mod rights;
 pub mod sharing;
 
 use jiff::Timestamp;
-use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_types::{
     AclRole, CircleAccess, CircleName, RecordLevel, RecordUuid, SpaceName, UserId, Username,
 };
@@ -27,7 +26,10 @@ use serde::Serialize;
 use sqlx::Row;
 
 use crate::tx::UserTx;
-use crate::{BrokenRule, Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use crate::{
+    BrokenRule, Caller, Database, ErrorCode, RowEntityUuid, RowTimestamp, RowValidated,
+    ServiceError, from_sqlx,
+};
 
 /// Ordering strategy for member lists (`circle_members` and `record_members`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

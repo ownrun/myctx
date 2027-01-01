@@ -1,7 +1,7 @@
 pub(super) mod downloads;
 mod uploads;
 
-use myctx_caller::ServiceError;
+use myctx_database::ServiceError;
 use myctx_transfers::TransferError;
 use myctx_types::BlobError;
 

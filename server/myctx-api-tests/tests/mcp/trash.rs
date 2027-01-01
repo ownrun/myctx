@@ -4,10 +4,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode};
-use myctx_caller::Caller;
-use myctx_database::Database;
 use myctx_database::access::rights::RecordsToChange;
 use myctx_database::changes::{ConsoleAnswer, answer_request, change_in_console, open_request};
+use myctx_database::{Caller, Database};
 use myctx_test_server::fixtures::{NewFile, TestServer, WebClient, json_arr, json_str, shown};
 use myctx_types::{
     ApprovalTime, AssistantAction, EffectiveScopes, QuestionUuid, RecordKind, RecordUuid,

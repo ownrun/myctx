@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_caller::{Caller, ServiceError};
 use myctx_connector_api::{Draft, Found};
 use myctx_database::auth::users::find_enabled_user;
 use myctx_database::connected_accounts::audit::{
@@ -16,6 +15,7 @@ use myctx_database::connected_accounts::syncs::{
     save_place,
 };
 use myctx_database::records::quotas::UploadTarget;
+use myctx_database::{Caller, ServiceError};
 use myctx_types::{
     AuthScope, ConnectedAccountUuid, EffectiveScopes, SpaceName, SyncMode, SyncPart, UserId,
     Username,

@@ -2,7 +2,6 @@
 //! search aliases.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
 use myctx_hidden_text::{first_hidden, without_noise};
 use myctx_sealing::Keys;
 use myctx_types::{
@@ -14,10 +13,10 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use crate::Database;
 use crate::access::{MemberOrder, load_document_acl_rows};
 use crate::records::texts::{StoredText, stored_text};
 use crate::tx::UserTx;
+use crate::{Caller, Database, ErrorCode, ServiceError, VersionConflictDetails};
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 /// Fields a save under a key may leave out. An omitted field keeps its stored value.

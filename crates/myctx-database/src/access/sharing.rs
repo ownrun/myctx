@@ -1,7 +1,6 @@
 //! Change who has access to records or where they are, several at once, all or none, and find the files that somebody
 //! cannot see.
 use jiff::Timestamp;
-use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{
     AclRole, CircleAccess, CircleName, RecordUuid, ShareWith, SpaceName, UnshareWith, UserId,
     Username,
@@ -19,7 +18,9 @@ use crate::access::rights::{
     check_seen, lock_found,
 };
 use crate::tx::UserTx;
-use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
+use crate::{
+    ErrorCode, RowEntityUuid, RowTimestamp, RowValidated, ServiceError, from_sqlx, to_raw_uuids,
+};
 
 /// Lock the records whose access this transaction changes, and their approvals. `circle` is one that loses them, because
 /// its owner can take out what somebody else owns.

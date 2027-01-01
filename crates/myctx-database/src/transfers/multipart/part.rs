@@ -1,10 +1,10 @@
 //! Save an upload part by part. One request at a time sends the next part, and its claim keeps the others out.
 use anyhow::Context as _;
-use myctx_caller::ServiceError;
 use myctx_types::{Sha256Hex, UploadFilename, UploadUuid};
 use tracing::Instrument as _;
 use uuid::Uuid;
 
+use crate::ServiceError;
 use crate::db::DbPools;
 use crate::from_sqlx;
 use crate::transfers::multipart::{UploadSession, lock_session};

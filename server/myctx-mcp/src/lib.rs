@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use http::request::Parts;
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::{Extension, ToolCallContext};
 use rmcp::handler::server::wrapper::Parameters;

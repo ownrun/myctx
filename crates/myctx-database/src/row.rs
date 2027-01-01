@@ -1,10 +1,10 @@
 //! Read the values of PostgreSQL rows into types that check them.
 use std::str::FromStr;
 
-use myctx_caller::ServiceError;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
+use crate::ServiceError;
 use crate::error::{from_sqlx, invalid_value};
 
 /// Read `text` and `text[]` columns into newtypes or enums.

@@ -14,7 +14,7 @@ mod transfers;
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_caller::Caller;
+use myctx_database::Caller;
 use myctx_database::db::DbPools;
 use myctx_test_database::TestDatabase;
 use myctx_types::{EffectiveScopes, UserId};

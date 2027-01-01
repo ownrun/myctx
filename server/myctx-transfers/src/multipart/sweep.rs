@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_blobs::multipart_uploads::FinishUploadOutcome;
-use myctx_caller::ServiceError;
+use myctx_database::ServiceError;
 use myctx_database::transfers::multipart::complete::{Settled, Unpublished, settle_session};
 use myctx_database::transfers::multipart::sweep::{
     abort_stale_reservations, claim_stale_completing, expire_completing_session,

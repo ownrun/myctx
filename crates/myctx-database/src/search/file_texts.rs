@@ -5,14 +5,13 @@
 
 use std::time::Duration;
 
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::{FILE_EXTRACTOR_VERSION, UserId};
 use sqlx::Row;
 use uuid::Uuid;
 
 use crate::db::DbPools;
 use crate::records::files::text::FileToRead;
-use crate::{RowEntityUuid, from_sqlx};
+use crate::{Caller, RowEntityUuid, ServiceError, from_sqlx};
 
 /// A file that one worker may read for some minutes.
 pub struct TextJob {

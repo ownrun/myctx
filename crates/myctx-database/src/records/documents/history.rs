@@ -1,14 +1,13 @@
 //! The versions of a document or file, and going back to one. An old text is read elsewhere.
 use jiff::Timestamp;
-use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_types::{RecordKind, RecordUuid, Sha256Hex, VersionUuid};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use crate::Database;
 use crate::access::rights::RecordChange;
 use crate::records::documents::save::check_edit;
 use crate::tx::UserTx;
+use crate::{Caller, Database, ErrorCode, ServiceError};
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 #[derive(Debug)]

@@ -1,7 +1,5 @@
 use anyhow::{Context as _, Result};
 use jiff::{SignedDuration, Timestamp};
-use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_database::Database;
 use myctx_database::auth::approval_binding::approval_binding;
 use myctx_database::auth::audit::{
     AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event, list_my_auth_audit_events,
@@ -27,6 +25,7 @@ use myctx_database::auth::users::{
     find_enabled_user, find_enabled_user_by_name, list_enabled_users,
 };
 use myctx_database::db::DbPools;
+use myctx_database::{Caller, Database, ErrorCode, ServiceError};
 use myctx_sealing::Keys;
 use myctx_test_database::{TestDatabase, isolated};
 use myctx_types::{

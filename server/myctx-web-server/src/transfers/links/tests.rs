@@ -6,7 +6,7 @@ use axum::extract::{FromRequest, Multipart};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
-use myctx_caller::ServiceError;
+use myctx_database::ServiceError;
 use myctx_transfers::{FileStore, TransferError};
 use myctx_types::{SpaceName, UploadFilename, Username, VersionUuid};
 

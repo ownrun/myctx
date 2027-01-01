@@ -1,7 +1,6 @@
 //! What an assistant asks the person for: tried and undone before it asks, shown to the person, and made when they
 //! allow it, in the transaction that answers the request.
 use jiff::Timestamp;
-use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_types::{
     AgentId, AssistantAction, AuditReason, QuestionUuid, RequestStatus, Sha256Hex,
     StoredOidcIssuer, UserId,
@@ -9,7 +8,6 @@ use myctx_types::{
 use sqlx::Row;
 use sqlx::types::Json;
 
-use crate::Database;
 use crate::access::requests::{AskedAction, answer, ask, finish};
 use crate::changes::attempt::try_as_person;
 use crate::changes::make_ordinary;
@@ -17,6 +15,7 @@ use crate::changes::perform::Outcome;
 use crate::changes::run::{Change, run_request};
 use crate::db::DbPools;
 use crate::tx::UserTx;
+use crate::{Caller, Database, ErrorCode, ServiceError};
 use crate::{RowTimestamp, RowValidated, from_sqlx};
 
 /// Without the trash a deletion is final, so the person does it on the page of the record.

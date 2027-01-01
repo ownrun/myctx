@@ -1,12 +1,11 @@
 //! Invites that let somebody sign in to an account that an administrator made.
 
 use jiff::Timestamp;
-use myctx_caller::ServiceError;
 use myctx_types::{OidcEmail, TokenHash, UserId};
 use sqlx::Row;
 
 use crate::db::DbPools;
-use crate::{RowEntityUuid, RowTimestamp, from_sqlx};
+use crate::{RowEntityUuid, RowTimestamp, ServiceError, from_sqlx};
 
 pub struct InviteSummary {
     pub username: String,

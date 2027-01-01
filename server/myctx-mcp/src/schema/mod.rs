@@ -10,7 +10,7 @@ pub mod transfers;
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
-use myctx_caller::{ErrorCode, ServiceError};
+use myctx_database::{ErrorCode, ServiceError};
 use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
 
 // ============================================================================

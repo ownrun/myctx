@@ -1,4 +1,3 @@
-use myctx_caller::ServiceError;
 use myctx_connector_host::accounts::{ConnectedAccountChange, LoginChange};
 use myctx_connector_host::sync::{EmailFeedRequest, ImportOptions, ImportRequest};
 use myctx_connector_host::{ConnectedAccountError, Connections, Login};
@@ -6,6 +5,7 @@ pub use myctx_console_api::connected_accounts::ConnectedAccountPayload;
 use myctx_console_api::connected_accounts::{
     ConnectedAccountForm, ItemImportPayload, ItemSearchPayload,
 };
+use myctx_database::ServiceError;
 use myctx_database::records::imports::ImportLink;
 use myctx_types::{AuditReason, ConnectorKind, ImapFolder, Tag};
 

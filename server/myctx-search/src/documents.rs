@@ -3,10 +3,10 @@
 use std::ops::Range;
 use std::time::Instant;
 
-use myctx_caller::{Caller, ServiceError};
 use myctx_database::search::documents::{
     SEARCH_CANDIDATES, SearchDocumentsQuery, SearchHits, load_shown, search_by_words,
 };
+use myctx_database::{Caller, ServiceError};
 use myctx_types::{DocumentSortOrder, RecordKind};
 
 use crate::Search;

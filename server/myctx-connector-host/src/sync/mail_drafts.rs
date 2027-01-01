@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use myctx_caller::AuthUser;
 use myctx_connector_api::{SavedDraft, WrittenMail};
+use myctx_database::AuthUser;
 use myctx_database::connected_accounts::mail_changes::{
     MailChange, ShownMail, begin_mail_changes, check_mail_change, end_mail_changes,
 };

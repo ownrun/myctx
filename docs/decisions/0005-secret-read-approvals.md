@@ -68,7 +68,7 @@ On approval, return a short-lived, single-use download URL. The agent must keep 
 
 ## 5. Enforcement
 
-Extend [the caller](../../server/myctx-caller/src/lib.rs) with the verified identity and binding
+Extend [the caller](../../crates/myctx-database/src/caller.rs) with the verified identity and binding
 from authentication. Ignore client-supplied identity fields. Require `console:full` through restrictive
 [PostgreSQL policies](0001-access-model.md) for direct reads of current and historical secrets, secret writes
 and approval decisions. MCP may request access but cannot mint grants.

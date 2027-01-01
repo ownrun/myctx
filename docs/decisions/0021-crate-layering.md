@@ -2,7 +2,7 @@
 
 **Accepted.** The top of each `lib.rs` has the question of the crate and what it never knows. [#390](https://github.com/ownrun/myctx/issues/390) has the work. [Decision 0022](0022-connected-accounts.md#replaced) changes parts of 2.2, 2.3, 2.4, 2.9 and 3. So far only its words are built.
 
-**Changed on 2026-12-31:** each outside system, such as PostgreSQL or the file store, has one crate, and only this crate talks to it. Before, each topic had a crate with queries of its own. [Section 5](#5-what-is-not-built-yet) says what still has to move.
+**Changed on 2026-12-31:** each outside system, such as PostgreSQL or the file store, has one crate, and only this crate talks to it. Before, each topic had a crate with queries of its own.
 
 ## 1. Goal
 
@@ -363,8 +363,6 @@ refuses a public field or function that hands the connection, a transaction or a
 
 ## 3. Where does it go?
 
-This is the place after the move. [Section 5](#5-what-is-not-built-yet) says what has not moved yet.
-
 | Change | Crate |
 | --- | --- |
 | Rename a file, go back to an earlier version | `records` in `myctx-database`. No bytes move |
@@ -419,10 +417,3 @@ This is the place after the move. [Section 5](#5-what-is-not-built-yet) says wha
 - **The widgets of the console as a crate.** We had this and removed it in
   [#185](https://github.com/ownrun/myctx/pull/185), because the compiler could not find unused
   code. They stay a module that knows neither the API nor the pages.
-
-## 5. What is not built yet
-
-Every topic has moved, and the transactions are private, but `myctx-caller` still is as before. Each workflow gets an
-error of its own, and `ServiceError` loses what only they need. Then `Caller` and the errors move, and in the same pull
-request the lists of Clippy get the new path of `Caller`. Before that, `myctx-database` would know errors of the file
-store and of connectors.

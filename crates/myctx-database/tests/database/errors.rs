@@ -5,8 +5,7 @@ use std::io::Read as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use myctx_caller::ServiceError;
-use myctx_database::{BrokenRule, answer_for_constraint, from_sqlx};
+use myctx_database::{BrokenRule, ServiceError, answer_for_constraint, from_sqlx};
 use myctx_test_database::isolated;
 use serde_json::json;
 

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use myctx_caller::AuthUser;
+use myctx_database::AuthUser;
 use myctx_types::ConnectedAccountItem;
 
 use crate::error::ConnectedAccountError;

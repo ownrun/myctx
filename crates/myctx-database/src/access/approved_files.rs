@@ -1,8 +1,8 @@
 //! What an assistant may read of a file only because the person approved it. Each function logs the read, so it needs a
 //! transaction that can write. `None` without an approval in force.
-use myctx_caller::ServiceError;
 use myctx_types::VersionUuid;
 
+use crate::ServiceError;
 use crate::from_sqlx;
 use crate::tx::UserTx;
 

@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use jiff::Timestamp;
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::{
     AclRole, ConnectedAccountPrefix, DocumentSortOrder, FileKind, OriginFilter, PageNumber,
     RecordKind, RecordPrefix, RecordUuid, SnippetSegment, SpaceName,
@@ -17,7 +16,10 @@ use crate::access::check_access_once;
 use crate::records::files::{FileRow, file_columns, map_file};
 use crate::search::lists::RecordFilter;
 use crate::tx::UserTx;
-use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
+use crate::{
+    Caller, Database, RowEntityUuid, RowTimestamp, RowValidated, ServiceError, from_sqlx,
+    to_raw_uuids,
+};
 
 /// An instruction for the final, version-checked read. Never includes body text.
 #[derive(Debug, Clone, Serialize)]

@@ -6,11 +6,11 @@ use anyhow::Context as _;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
-use myctx_caller::{Caller, SecretClient, ServiceError};
 use myctx_database::db::DbPools;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::records::texts::StoredText;
 use myctx_database::transfers::links::{Link, NewLink, find_link, issue_link, prune_links};
+use myctx_database::{Caller, SecretClient, ServiceError};
 use myctx_sealing::Keys;
 use myctx_secret::SecretText;
 use myctx_types::{

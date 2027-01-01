@@ -10,7 +10,7 @@ mod views;
 use std::sync::Arc;
 
 use axum::routing::get;
-use myctx_caller::ServiceError;
+use myctx_database::ServiceError;
 use myctx_database::records::quotas::UploadBudget;
 use myctx_transfers::TransferError;
 use myctx_types::{BlobError, QuotaResource};
@@ -53,7 +53,7 @@ pub(crate) fn upload_stream_error(
 
 #[cfg(test)]
 mod tests {
-    use myctx_caller::ErrorCode;
+    use myctx_database::ErrorCode;
     use myctx_database::records::quotas::UploadBudget;
     use myctx_transfers::TransferError;
     use myctx_types::BlobError;

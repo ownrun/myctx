@@ -1,7 +1,6 @@
-use myctx_caller::{ErrorCode, ServiceError};
 use sqlx::postgres::PgDatabaseError;
 
-use crate::BrokenRule;
+use crate::{BrokenRule, ErrorCode, ServiceError};
 
 /// The rule behind a constraint or unique index that several SQL functions can break. If only one insert can break it,
 /// the answer is there.
