@@ -53,7 +53,7 @@ pub(crate) async fn lock_access(
 
 /// Whether somebody who cannot read `space` can read the document: it is in another circle, or somebody got it who is
 /// not in `space`. A circle can add its owners to each document, and they are in it.
-pub async fn has_readers_outside(
+pub(crate) async fn has_readers_outside(
     tx: &mut UserTx,
     document: RecordUuid,
     space: &SpaceName,

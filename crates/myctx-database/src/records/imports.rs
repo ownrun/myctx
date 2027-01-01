@@ -31,7 +31,7 @@ pub struct SavedImport {
 
 /// Find the document that this mail, scan or conversation was imported to, also if it is archived or was moved to
 /// another space. This is safe, because only the owner of a connected account can use its keys (`context.remember_import`).
-pub async fn find_import(
+pub(crate) async fn find_import(
     tx: &mut UserTx,
     external_key: &ExternalKey,
 ) -> Result<Option<SavedImport>, ServiceError> {
@@ -69,7 +69,7 @@ pub async fn find_import(
 }
 
 /// Whether one of these mails is not in this document.
-pub async fn has_new_messages(
+pub(crate) async fn has_new_messages(
     tx: &mut UserTx,
     document: RecordUuid,
     keys: &[String],
@@ -86,7 +86,7 @@ pub async fn has_new_messages(
 }
 
 /// All mails of a saved conversation that the caller may edit now.
-pub async fn saved_messages(
+pub(crate) async fn saved_messages(
     tx: &mut UserTx,
     document: RecordUuid,
 ) -> Result<Vec<String>, ServiceError> {
@@ -140,7 +140,7 @@ pub(crate) async fn saved_mail(
 
 /// Remember what a document was made from, after this transaction has saved it and its files. `files` has the contents
 /// of each file and the message that it came with.
-pub async fn remember_import(
+pub(crate) async fn remember_import(
     tx: &mut UserTx,
     document: RecordUuid,
     sensitive: bool,
@@ -191,7 +191,10 @@ pub async fn remember_import(
 }
 
 /// Refuse now what [`add_import`] would refuse later.
-pub async fn check_may_import(tx: &mut UserTx, space: &SpaceName) -> Result<(), ServiceError> {
+pub(crate) async fn check_may_import(
+    tx: &mut UserTx,
+    space: &SpaceName,
+) -> Result<(), ServiceError> {
     sqlx::query("SELECT context.check_may_add('document', $1, false)")
         .bind(space.as_str())
         .execute(&mut **tx)
@@ -201,7 +204,10 @@ pub async fn check_may_import(tx: &mut UserTx, space: &SpaceName) -> Result<(), 
 }
 
 /// Whether the caller may add the files of an imported document to the space where it is.
-pub async fn may_add_files(tx: &mut UserTx, space: &SpaceName) -> Result<bool, ServiceError> {
+pub(crate) async fn may_add_files(
+    tx: &mut UserTx,
+    space: &SpaceName,
+) -> Result<bool, ServiceError> {
     sqlx::query_scalar("SELECT context.may_add('file', $1, true)")
         .bind(space.as_str())
         .fetch_one(&mut **tx)
@@ -209,7 +215,7 @@ pub async fn may_add_files(tx: &mut UserTx, space: &SpaceName) -> Result<bool, S
         .map_err(from_sqlx)
 }
 
-pub struct NewImport<'a> {
+pub(crate) struct NewImport<'a> {
     pub space: &'a SpaceName,
     pub prefix: &'a RecordPrefix,
     pub title: &'a str,
@@ -220,7 +226,7 @@ pub struct NewImport<'a> {
 }
 
 /// Add a document that is not sensitive. `None` if another import was faster.
-pub async fn add_import(
+pub(crate) async fn add_import(
     tx: &mut UserTx,
     new: &NewImport<'_>,
 ) -> Result<Option<RecordUuid>, ServiceError> {
@@ -245,7 +251,7 @@ fn record_id(id: Uuid) -> Result<RecordUuid, ServiceError> {
 }
 
 /// A new state of an imported document. Its space, prefix and last day stay as they are.
-pub struct ImportUpdate<'a> {
+pub(crate) struct ImportUpdate<'a> {
     pub id: RecordUuid,
     pub revision: i32,
     pub title: &'a str,
@@ -255,13 +261,13 @@ pub struct ImportUpdate<'a> {
 }
 
 /// Where the updated document is. Its files have to be sensitive too, if it is.
-pub struct UpdatedImport {
+pub(crate) struct UpdatedImport {
     pub space: SpaceName,
     pub sensitive: bool,
 }
 
 /// Save a new state of an imported document. `None` if it was archived in the meantime.
-pub async fn update_import(
+pub(crate) async fn update_import(
     tx: &mut UserTx,
     new: &ImportUpdate<'_>,
     keys: &Keys,
@@ -301,7 +307,7 @@ pub async fn update_import(
     .transpose()
 }
 
-pub struct ImportedFile<'a> {
+pub(crate) struct ImportedFile<'a> {
     pub filename: &'a str,
     pub mime_type: &'a str,
     pub description: &'a str,
@@ -318,7 +324,7 @@ pub struct ImportedFile<'a> {
 
 /// Attach a file to a document that this transaction has added or saved, so nobody else can change it until the end.
 /// `None` if the document has a file with these contents.
-pub async fn attach_import(
+pub(crate) async fn attach_import(
     tx: &mut UserTx,
     document: RecordUuid,
     sensitive: bool,
@@ -425,7 +431,7 @@ impl ImportLink {
     }
 
     /// Refuse now what [`Self::save`] would refuse later. `from` is missing for a document that is still to come.
-    pub async fn check(
+    pub(crate) async fn check(
         &self,
         tx: &mut UserTx,
         from: Option<RecordUuid>,
@@ -464,7 +470,11 @@ impl ImportLink {
     }
 
     /// Whether this changed anything.
-    pub async fn save(&self, tx: &mut UserTx, from: RecordUuid) -> Result<bool, ServiceError> {
+    pub(crate) async fn save(
+        &self,
+        tx: &mut UserTx,
+        from: RecordUuid,
+    ) -> Result<bool, ServiceError> {
         self.check_ends(Some(from))?;
         sqlx::query_scalar(
             "INSERT INTO context.record_links (from_id, to_id, relation, note)

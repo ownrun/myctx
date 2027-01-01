@@ -222,7 +222,7 @@ pub(crate) async fn read_approved(
 }
 
 /// Whether an approval to read a record is in force. This counts as a read and is logged, but loads no text or file.
-pub async fn use_approval(tx: &mut UserTx, id: RecordUuid) -> Result<bool, ServiceError> {
+pub(crate) async fn use_approval(tx: &mut UserTx, id: RecordUuid) -> Result<bool, ServiceError> {
     sqlx::query_scalar("SELECT EXISTS (SELECT FROM context.read_approved($1))")
         .bind(id.as_uuid())
         .fetch_one(&mut **tx)
