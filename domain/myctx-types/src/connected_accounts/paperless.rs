@@ -2,7 +2,7 @@ use myctx_secret::SecretText;
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 
-use super::SyncMode;
+use crate::connected_accounts::SyncMode;
 
 /// The settings of one Paperless-ngx server, without its login. They are saved as JSON, so the names of the fields must
 /// stay.

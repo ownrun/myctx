@@ -156,7 +156,7 @@ endpoints! {
         Endpoint<RecordUuid, (), CreateDocumentLinkRequest, ContentDocumentLinkMutationResponse> =
         Endpoint::post("/api/content/records/{id}/links");
     pub const UNLINK_RECORD:
-        Endpoint<RecordUuid, (), DeleteDocumentLinkRequest, DeleteDocumentLinkResponse> =
+        Endpoint<RecordUuid, (), DeleteDocumentLinkRequest, DeletedResponse> =
         Endpoint::delete("/api/content/records/{id}/links");
     /// The files on a document that the person owns.
     pub const LIST_ATTACHED:

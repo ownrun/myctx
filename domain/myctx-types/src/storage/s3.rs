@@ -3,8 +3,8 @@ use std::str::FromStr;
 
 use nutype::nutype;
 
-use super::{Sha256Hex, Sha256HexError};
 use crate::macros::to_ascii_lowercase_string;
+use crate::storage::{Sha256Hex, Sha256HexError};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum S3BucketError {

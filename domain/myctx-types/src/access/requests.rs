@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 use uuid::Uuid;
 
-use super::{AclRole, AgentId, CircleAccess, CircleName, SpaceName};
+use crate::access::{AclRole, AgentId, CircleAccess, CircleName, SpaceName};
 use crate::auth::Username;
 use crate::content::{RecordLevel, ShortDescription};
 use crate::ids::{ConnectedAccountUuid, RecordUuid};

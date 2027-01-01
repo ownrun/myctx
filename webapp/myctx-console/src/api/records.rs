@@ -2,12 +2,11 @@ use myctx_console_api::records::{
     AttachedRecordView, ChangeRecordsRequest, ChangedRecordsResponse,
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationResponse, ContentDocumentVersionsResponse, CreateDocumentLinkRequest,
-    DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, DeleteNowRequest, DeleteRecordResponse,
-    DeleteRecordsRequest, DeleteVersionRequest, DocumentDetailQuery, RestoreFromTrashRequest,
-    SetSensitiveRequest, TrashResponse, UpdateContentDocumentRequest, VersionMutationRequest,
-    WhoCanOpenResponse,
+    DeleteDocumentLinkRequest, DeleteNowRequest, DeleteRecordResponse, DeleteRecordsRequest,
+    DeleteVersionRequest, DocumentDetailQuery, RestoreFromTrashRequest, SetSensitiveRequest,
+    TrashResponse, UpdateContentDocumentRequest, VersionMutationRequest, WhoCanOpenResponse,
 };
-use myctx_console_api::{OkResponse, endpoints};
+use myctx_console_api::{DeletedResponse, OkResponse, endpoints};
 use myctx_types::{RecordUuid, TextOf};
 
 use super::error::ApiClientError;
@@ -220,7 +219,7 @@ impl ConsoleApi {
         &self,
         id: RecordUuid,
         req: &DeleteDocumentLinkRequest,
-    ) -> ApiCall<DeleteDocumentLinkResponse> {
+    ) -> ApiCall<DeletedResponse> {
         self.call(ApiRequest::send(endpoints::UNLINK_RECORD, id, req))
     }
 }

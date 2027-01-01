@@ -3,9 +3,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
+use myctx_console_api::DeletedResponse;
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
-    ContentDocumentVersionsResponse, ContentVersionSummary, DeleteDocumentLinkResponse,
+    ContentDocumentVersionsResponse, ContentVersionSummary,
 };
 use myctx_console_api::search::{ContentDocumentLinkTarget, ContentDocumentLinkView};
 use myctx_console_tests::fixtures::{
@@ -235,7 +236,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
                     }
                     deleted_links_route.fetch_add(1, Ordering::AcqRel);
                     links_route.lock().await.clear();
-                    return RouteAction::json(DeleteDocumentLinkResponse { deleted: true });
+                    return RouteAction::json(DeletedResponse { deleted: true });
                 }
                 return RouteAction::method_not_allowed(&req.method);
             }

@@ -1,7 +1,8 @@
 //! The pages for files, the trash, what others share, questions and approvals, and old links to them.
 use anyhow::Result;
+use myctx_console_api::DeletedResponse;
 use myctx_console_api::access::{AgentRecordsView, InactiveAgentView, NewAgentDefaults};
-use myctx_console_api::records::{AttachedToView, DeleteDocumentLinkResponse};
+use myctx_console_api::records::AttachedToView;
 use myctx_console_api::search::RecordsResponse;
 use myctx_console_tests::fixtures::{
     AGENT_1, ALICE_USER_UUID, DEFAULT_TIMESTAMP, agent_view, api_error, approval_view,
@@ -165,7 +166,7 @@ async fn an_archived_file_leaves_a_document_that_the_person_can_change() -> Resu
         .record_json(
             format!("**/api/content/records/{own}/links"),
             "DELETE",
-            DeleteDocumentLinkResponse { deleted: true },
+            DeletedResponse { deleted: true },
         )
         .await?;
 

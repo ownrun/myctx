@@ -2,12 +2,13 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use myctx_console_api::DeletedResponse;
 use myctx_console_api::access::CannotSee;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionSummary,
-    DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind, VersionContentsView,
+    DeleteRecordResponse, PreviewKind, VersionContentsView,
 };
 use myctx_console_tests::fixtures::{
     ALICE_USER_UUID, DEFAULT_TIMESTAMP, access_changed, api_error, asks_first, attached_to,
@@ -639,9 +640,7 @@ async fn attaching_shares_nothing_until_the_person_ticks_somebody() -> Result<()
                         let mut server = shared.lock().await;
                         if req.method == "DELETE" {
                             server.file.attached_to.clear();
-                            return Ok(RouteAction::json(DeleteDocumentLinkResponse {
-                                deleted: true,
-                            }));
+                            return Ok(RouteAction::json(DeletedResponse { deleted: true }));
                         }
                         server.file.attached_to = vec![attached_to(document, "Summer trip")];
                         Ok(RouteAction::json(ContentDocumentLinkMutationResponse {
