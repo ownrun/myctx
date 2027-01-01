@@ -2,9 +2,7 @@ use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_database::records::files::place::UploadPlace;
 use myctx_test_stores::TestS3Fixture;
-use myctx_types::{
-    EffectiveScopes, RecordLevel, RecordUuid, TokenHash, UserId, Username, UsernameError,
-};
+use myctx_types::{EffectiveScopes, RecordLevel, RecordUuid, TokenHash, UserId, UsernameError};
 use uuid::Uuid;
 
 use super::*;
@@ -36,7 +34,7 @@ async fn an_upload_in_parts_keeps_to_the_limits_of_the_settings() -> Result<()> 
 #[tokio::test]
 async fn in_process_lock_prevents_concurrent_same_upload_and_releases_cleanly() -> Result<()> {
     let fixture = crate::test_support::local_files()?;
-    let svc = &fixture.state.transfers;
+    let svc = &fixture.transfers;
 
     let upload_a = myctx_types::UploadUuid::now_v7();
     let upload_b = myctx_types::UploadUuid::now_v7();
@@ -63,7 +61,7 @@ async fn in_process_lock_prevents_concurrent_same_upload_and_releases_cleanly() 
 #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
 async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Result<()> {
     let fixture = crate::test_support::local_files()?;
-    let svc = &fixture.state.transfers;
+    let svc = &fixture.transfers;
     assert!(!svc.is_s3_default_store());
     assert_eq!(
         svc.default_upload_cutoff_bytes(),
@@ -76,7 +74,6 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
             EffectiveScopes::console_full(),
             "console-ui",
         ),
-        username: Username::parse("alice")?,
         capability_token_hash: None,
     };
     let err = svc
@@ -190,7 +187,6 @@ fn an_upload_belongs_to_one_person_and_one_link() -> Result<()> {
         let caller = Caller::new(owner, EffectiveScopes::console_full(), "test");
         Ok(MultipartCaller {
             caller,
-            username: Username::parse("u_alice")?,
             capability_token_hash,
         })
     };

@@ -26,7 +26,7 @@ use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body, mint_web_cookie,
 };
 use myctx_test_stores::MockS3Server;
-use myctx_transfers::FilesState;
+use myctx_transfers::FileTransfers;
 use myctx_types::{BlobRef, GenerationId, Sha256Hex, StoreName};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -355,7 +355,7 @@ recipients = [{recipients_toml}]
         env.keys.clone(),
         s3_config.server.trash_days,
     );
-    let s3_files = Arc::new(FilesState::with_registry(
+    let s3_transfers = Arc::new(FileTransfers::with_registry(
         Arc::new(file_options(&s3_config)),
         database.clone(),
         env.pools.clone(),
@@ -368,7 +368,7 @@ recipients = [{recipients_toml}]
         pools: env.pools.clone(),
         keys: env.keys.clone(),
         oauth: s3_oauth.clone(),
-        files: s3_files,
+        transfers: s3_transfers,
         connected_accounts: None,
     })?;
     let s3_server_task = tokio::spawn(async move {

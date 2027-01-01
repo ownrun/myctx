@@ -29,7 +29,7 @@ use myctx_test_server::fixtures::{
     extract_set_cookie_pair, header_str, with_fixture,
 };
 use myctx_test_server::mocks::{ed25519_test_key, mock_connectors};
-use myctx_transfers::FilesState;
+use myctx_transfers::{FileStore, FileTransfers};
 use myctx_types::{TokenHash, UserId};
 use reqwest::Client;
 use reqwest::redirect::Policy;
@@ -340,12 +340,12 @@ blob_dir = "{blob_dir}"
             env.keys.clone(),
             config.server.trash_days,
         );
-        let files = Arc::new(FilesState::new(
+        let transfers = Arc::new(FileTransfers::new(
             Arc::new(file_options(&config)),
             database.clone(),
             env.pools.clone(),
             env.keys.clone(),
-            blobs,
+            FileStore::new(blobs),
         ));
         let app = build_app(ServerComponents {
             config: config.clone(),
@@ -353,7 +353,7 @@ blob_dir = "{blob_dir}"
             pools: env.pools.clone(),
             keys: env.keys.clone(),
             oauth: oauth.clone(),
-            files,
+            transfers,
             connected_accounts: None,
         })?;
 

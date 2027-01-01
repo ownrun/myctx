@@ -12,7 +12,7 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_sealing::Keys;
-use myctx_transfers::security::resolve_and_enforce_upload_policy;
+use myctx_transfers::resolve_and_enforce_upload_policy;
 use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes, Sha256Hex};
 use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
@@ -699,7 +699,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         "uncommitted encrypted blob must be cleaned up"
     );
 
-    // 3. Failed `commit_direct_upload` (e.g. lost PG commit ACK or DB error) MUST NOT
+    // 3. Failed `publish_staged` (e.g. lost PG commit ACK or DB error) MUST NOT
     //    delete the staged `StoreV1` ciphertext blob.
     let commit_err_body = build_multipart_body(
         boundary,
@@ -754,7 +754,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     let mut preserved_opened = blobs
         .open_range(&commit_err_blob_ref, 0, None, None, &commit_err_sha256)
         .await
-        .context("StoreV1 blob must NOT be deleted when commit_direct_upload fails")?;
+        .context("StoreV1 blob must NOT be deleted when publish_staged fails")?;
     let mut preserved_plaintext = Vec::new();
     preserved_opened
         .reader

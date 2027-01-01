@@ -1,76 +1,23 @@
-use std::sync::Arc;
+//! An upload through a link: who may use the link, until when, and what uses it up.
+
 use std::time::Duration;
 
-use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_caller::ServiceError;
-use myctx_database::Database;
-use myctx_database::db::DbPools;
 use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
 use myctx_database::transfers::links::{LinkAttempt, claim_link, release_attempt, renew_attempt};
 use myctx_database::transfers::multipart::start::LinkClaim;
 use myctx_database::transfers::publish::publish_upload;
-use myctx_sealing::Keys;
 use myctx_secret::SecretText;
 use myctx_types::RecordText;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::capability::UploadCap;
 use crate::error::UploadError;
-use crate::options::FileOptions;
 use crate::{
-    FileLinks, FileStore, FileTransfers, MultipartCaller, MultipartInitInput,
-    MultipartInitResponse, Staged, UploadCap, UploadState, UploadToken,
+    FileTransfers, MultipartCaller, MultipartInitInput, MultipartInitResponse, Staged, UploadState,
+    UploadToken, parse_expected_sha256,
 };
-
-/// File services shared by link redemption and uploads.
-#[derive(Clone)]
-pub struct FilesState {
-    pools: DbPools,
-    pub transfers: Arc<FileTransfers>,
-}
-
-impl FilesState {
-    pub fn links(&self) -> FileLinks<'_> {
-        self.transfers.links()
-    }
-
-    pub fn new(
-        options: Arc<FileOptions>,
-        database: Database,
-        pools: DbPools,
-        keys: Keys,
-        blobs: Arc<dyn BlobStore>,
-    ) -> Self {
-        let transfers = Arc::new(FileTransfers::new(
-            options,
-            database,
-            pools.clone(),
-            keys,
-            FileStore::new(blobs),
-        ));
-        Self { pools, transfers }
-    }
-
-    /// Construct `FilesState` backed by a concrete [`StoreRegistry`] so `/u/{tok}/multipart/*`,
-    /// progressive chunked browser uploads, and per-operation `LocalEncrypted` write locks are
-    /// enabled automatically.
-    pub fn with_registry(
-        options: Arc<FileOptions>,
-        database: Database,
-        pools: DbPools,
-        keys: Keys,
-        registry: Arc<StoreRegistry>,
-    ) -> Self {
-        let transfers = Arc::new(FileTransfers::with_registry(
-            options,
-            database,
-            pools.clone(),
-            keys,
-            registry,
-        ));
-        Self { pools, transfers }
-    }
-}
 
 /// Not `Debug`, because the description can be sensitive.
 #[derive(Deserialize, Serialize)]
@@ -88,12 +35,12 @@ pub struct LinkMultipartInput {
 
 /// An exclusive claim. Only successful publication or multipart initialization consumes it.
 pub struct ReservedUpload<'a> {
-    state: &'a FilesState,
+    transfers: &'a FileTransfers,
     attempt: LinkAttempt,
     cap: UploadCap,
 }
 
-impl FilesState {
+impl FileTransfers {
     pub async fn reserve_upload(
         &self,
         token: &UploadToken,
@@ -130,7 +77,7 @@ impl FilesState {
         }
         let attempt = claim_link(&self.pools, token.hash()).await?;
         Ok(ReservedUpload {
-            state: self,
+            transfers: self,
             attempt: attempt.ok_or_else(|| {
                 ServiceError::Conflict("Upload link is in use or already spent.".into())
             })?,
@@ -155,14 +102,13 @@ impl FilesState {
                 state: UploadState::Multipart,
                 ..
             }) => {
-                return self.transfers.resume_link_init(token, declaration).await;
+                return self.resume_link_init(token, declaration).await;
             }
             Some(cap) => self.claim_upload(token, cap).await?,
         };
         let cap = reservation.cap();
         let caller = MultipartCaller {
             caller: cap.caller.clone(),
-            username: cap.db_role.clone(),
             capability_token_hash: Some(token.hash()),
         };
         let reason = cap.reason_or("Multipart capability upload");
@@ -175,40 +121,24 @@ impl FilesState {
         // Any failure after the claim must happen inside `run_multipart`, which releases the link.
         reservation
             .run_multipart(async {
-                let expected_sha256 = match req.expected_sha256.as_deref() {
-                    Some(raw) if !raw.trim().is_empty() => {
-                        let norm = raw.trim().to_ascii_lowercase();
-                        let sha = myctx_types::Sha256Hex::try_new(&norm).map_err(
-                            |_invalid| {
-                                ServiceError::Invalid(
-                                    "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
-                                        .to_string(),
-                                )
-                            },
-                        )?;
-                        Some(sha)
-                    }
-                    _ => None,
-                };
-                self.transfers
-                    .init_claimed_upload(
-                        &caller,
-                        MultipartInitInput {
-                            place: cap.place.clone(),
-                            filename: req.filename,
-                            description,
-                            declared_mime_type: req.mime_type,
-                            total_size_bytes: req.total_size_bytes,
-                            expected_sha256,
-                            reason,
-                        },
-                        Some(LinkClaim {
-                            token: token.hash(),
-                            attempt: reservation.attempt,
-                            declaration,
-                        }),
-                    )
-                    .await
+                self.init_claimed_upload(
+                    &caller,
+                    MultipartInitInput {
+                        place: cap.place.clone(),
+                        filename: req.filename,
+                        description,
+                        declared_mime_type: req.mime_type,
+                        total_size_bytes: req.total_size_bytes,
+                        expected_sha256: parse_expected_sha256(req.expected_sha256.as_deref())?,
+                        reason,
+                    },
+                    Some(LinkClaim {
+                        token: token.hash(),
+                        attempt: reservation.attempt,
+                        declaration,
+                    }),
+                )
+                .await
             })
             .await
     }
@@ -266,7 +196,7 @@ impl ReservedUpload<'_> {
         E: From<ServiceError>,
     {
         tokio::pin!(action);
-        let pools = &self.state.pools;
+        let pools = &self.transfers.pools;
         // A renewal can wait for the publication transaction to release the
         // link row. Keep polling the action so it can actually commit.
         let renew = async {
@@ -315,11 +245,10 @@ impl ReservedUpload<'_> {
         Staged(blob): Staged,
         default_reason: &'static str,
     ) -> Result<UploadedFileResult, ServiceError> {
-        let state = self.state;
         let cap = &self.cap;
         let result = publish_upload(
-            &state.pools,
-            &state.transfers.keys,
+            &self.transfers.pools,
+            &self.transfers.keys,
             &cap.caller.with_reason(cap.reason_or(default_reason)),
             NewContents {
                 place: cap.place.clone(),
@@ -351,7 +280,7 @@ mod tests {
     use myctx_types::UsernameError;
 
     use crate::error::{UploadError, UploadErrorCode};
-    use crate::state::is_chargeable_upload_error;
+    use crate::link_uploads::is_chargeable_upload_error;
 
     #[test]
     fn multipart_link_charging_excludes_coded_errors_and_charges_client_app_errors() {

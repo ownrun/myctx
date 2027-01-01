@@ -15,7 +15,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use myctx_caller::ServiceError;
 use myctx_database::Database;
-use myctx_transfers::FilesState;
+use myctx_transfers::FileTransfers;
 
 use self::multipart::{
     delete_cap_multipart_abort, get_cap_multipart_status, post_cap_multipart_complete,
@@ -32,15 +32,15 @@ const MULTIPART_OVERHEAD_BYTES: usize = 1_048_576;
 /// What the handlers of the links need. Most take only the files.
 #[derive(Clone)]
 struct LinksState {
-    files: Arc<FilesState>,
+    transfers: Arc<FileTransfers>,
     database: Database,
     /// The address of the server without a slash at the end. Uploads of a browser have to come from there.
     public_base_url: Arc<str>,
 }
 
-impl FromRef<LinksState> for Arc<FilesState> {
+impl FromRef<LinksState> for Arc<FileTransfers> {
     fn from_ref(state: &LinksState) -> Self {
-        state.files.clone()
+        state.transfers.clone()
     }
 }
 
@@ -54,15 +54,15 @@ impl FromRef<LinksState> for Arc<FilesState> {
 ///
 /// The second router has only the part of a large upload, because it can take longer than the others.
 pub fn split_routers(
-    files: Arc<FilesState>,
+    transfers: Arc<FileTransfers>,
     database: Database,
     public_base_url: &str,
 ) -> (Router, Router) {
-    let max_body_bytes = usize::try_from(files.transfers.options().max_blob_bytes)
+    let max_body_bytes = usize::try_from(transfers.options().max_blob_bytes)
         .unwrap_or(usize::MAX)
         .saturating_add(MULTIPART_OVERHEAD_BYTES);
     let state = LinksState {
-        files,
+        transfers,
         database,
         public_base_url: public_base_url.into(),
     };

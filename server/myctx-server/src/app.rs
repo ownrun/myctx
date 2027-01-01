@@ -13,7 +13,7 @@ use myctx_identity::OAuthState;
 use myctx_mcp::ToolDeps;
 use myctx_sealing::Keys;
 use myctx_search::Search;
-use myctx_transfers::{FileTransfers, FilesState};
+use myctx_transfers::FileTransfers;
 use myctx_web_server::{Readiness, WebServer};
 
 use crate::options::{http_options, mcp_options};
@@ -25,7 +25,7 @@ pub struct ServerComponents {
     pub pools: DbPools,
     pub keys: Keys,
     pub oauth: Arc<OAuthState>,
-    pub files: Arc<FilesState>,
+    pub transfers: Arc<FileTransfers>,
     pub connected_accounts: Option<ConnectedAccountsHandle>,
 }
 
@@ -37,7 +37,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         pools,
         keys,
         oauth,
-        files,
+        transfers,
         connected_accounts,
     } = components;
 
@@ -53,10 +53,10 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         database: database.clone(),
         search: search.clone(),
         connections: connections.clone(),
-        transfers: files.transfers.clone(),
+        transfers: transfers.clone(),
         connected_accounts: connected_accounts.clone(),
     })?;
-    let transfers = files.transfers.clone();
+    let checked = transfers.clone();
     let has_stores = !config.files.stores.is_empty();
     myctx_web_server::router(WebServer {
         options: Arc::new(http_options(&config)),
@@ -64,10 +64,10 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         database,
         connections,
         oauth,
-        files,
+        transfers,
         connected_accounts,
         mcp,
-        ready: Arc::new(move || Box::pin(readiness(pools.clone(), transfers.clone(), has_stores))),
+        ready: Arc::new(move || Box::pin(readiness(pools.clone(), checked.clone(), has_stores))),
     })
 }
 
@@ -116,6 +116,7 @@ mod tests {
     use myctx_config::{Config, RuntimeSecrets};
     use myctx_database::db::DbPools;
     use myctx_identity::OAuthState;
+    use myctx_transfers::FileStore;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
 
@@ -186,12 +187,12 @@ blob_dir = "{}"
         )?);
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let database = Database::new(pools.clone(), Keys::default(), config.server.trash_days);
-        let files = Arc::new(FilesState::new(
+        let transfers = Arc::new(FileTransfers::new(
             Arc::new(file_options(&config)),
             database.clone(),
             pools.clone(),
             Keys::default(),
-            blobs,
+            FileStore::new(blobs),
         ));
 
         let app = build_app(ServerComponents {
@@ -200,7 +201,7 @@ blob_dir = "{}"
             pools,
             keys: Keys::default(),
             oauth,
-            files,
+            transfers,
             connected_accounts: None,
         })?;
         Ok((app, config, blob_dir))
@@ -899,7 +900,7 @@ recipients = ["{pub_rec}"]
         );
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let database = Database::new(pools.clone(), Keys::default(), config.server.trash_days);
-        let files = Arc::new(FilesState::with_registry(
+        let transfers = Arc::new(FileTransfers::with_registry(
             Arc::new(file_options(&config)),
             database.clone(),
             pools.clone(),
@@ -913,7 +914,7 @@ recipients = ["{pub_rec}"]
             pools,
             keys: Keys::default(),
             oauth,
-            files,
+            transfers,
             connected_accounts: None,
         })?;
 

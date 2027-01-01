@@ -12,7 +12,7 @@ use myctx_console_api::transfers::FileDownloadQuery;
 use myctx_database::records::files::{FileContents, FileRow, load_file, open_file_contents};
 use myctx_identity::{ConsoleSessionError, WebSessionUser};
 use myctx_search::text::{NoText, read_text};
-use myctx_transfers::security::{is_inline_preview_allowed, sniff_mime};
+use myctx_types::mime::{is_inline_preview_allowed, sniff_mime};
 use myctx_types::{RecordOrVersionUuid, RecordText, Sha256Hex};
 
 use crate::ConsoleState;

@@ -5,29 +5,34 @@
 //! Bytes come and go through the console, an assistant or a link. A link is a secret: until it expires, whoever has it
 //! acts for the person who made it, but only for that one file or upload. Every read of a file asks PostgreSQL first.
 
-pub mod capability;
+mod capability;
 pub mod download;
-pub mod error;
-pub mod multipart;
+mod error;
+mod file_type;
+mod link_uploads;
+mod multipart;
 pub mod options;
-pub mod security;
-mod state;
 mod store;
 #[cfg(test)]
 mod test_support;
-pub mod upload;
+mod upload;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 pub use capability::{
-    DownloadCap, DownloadToken, FileLinks, MintUploadRequest, UploadCap, UploadState, UploadToken,
+    DownloadCap, DownloadToken, FileLinks, MintUploadRequest, UploadState, UploadToken,
 };
 pub use error::{UploadError, UploadErrorCode, UploadErrorKind};
+pub use file_type::{
+    extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy,
+    resolve_upload_mime,
+};
+pub use link_uploads::{LinkMultipartInput, ReservedUpload};
 pub use multipart::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
-    MultipartStatusResponse, MultipartSweepStats, UploadCompletion,
+    MultipartStatusResponse, UploadCompletion, parse_expected_sha256,
 };
 use myctx_blobs::StoreRegistry;
 use myctx_caller::{Caller, ServiceError};
@@ -37,15 +42,9 @@ use myctx_sealing::Keys;
 use myctx_types::blob::BlobError;
 use myctx_types::{UploadUuid, VersionUuid};
 use options::FileOptions;
-pub use security::{
-    INLINE_PREVIEW_MIMES, SniffedMime, enforce_upload_mime_policy, extract_and_validate_filename,
-    format_bytes, is_inline_preview_allowed, resolve_and_enforce_upload_policy,
-    resolve_upload_mime, sniff_mime,
-};
-pub use state::{FilesState, LinkMultipartInput, ReservedUpload};
 pub use store::{FileStore, Staged};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-pub use upload::{DirectUploadRequest, commit_direct_upload, store_direct_upload};
+pub use upload::{DirectUploadRequest, publish_staged, store_direct_upload};
 
 use crate::download::StoredFile;
 

@@ -188,7 +188,7 @@ fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
         database: database.clone(),
         connections: Connections::new(database, pools.clone(), env.keys.clone(), mock_connectors()),
         oauth: Arc::new(OAuthState::new(options, pools)?),
-        files: env.files.clone(),
+        transfers: env.transfers.clone(),
         connected_accounts: None,
         mcp: get(who),
         ready: Arc::new(|| {

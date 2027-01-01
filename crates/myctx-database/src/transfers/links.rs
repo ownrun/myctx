@@ -57,7 +57,6 @@ pub struct Link<T> {
     pub owner: UserId,
     pub target: Option<Uuid>,
     pub payload: T,
-    pub issued_at: Timestamp,
     pub expires_at: Timestamp,
     pub failed_attempts: u8,
     /// Whether an upload through it is running.
@@ -74,7 +73,7 @@ pub async fn find_link<T: DeserializeOwned>(
     kind: FileLinkKind,
 ) -> Result<Option<Link<T>>, ServiceError> {
     let Some(row) = sqlx::query(
-        "SELECT owner_id, target_id, payload, issued_at, expires_at, failures, busy, outcome
+        "SELECT owner_id, target_id, payload, expires_at, failures, busy, outcome
          FROM mcp.file_link($1,$2)",
     )
     .bind(token.to_bytes())
@@ -90,7 +89,6 @@ pub async fn find_link<T: DeserializeOwned>(
         owner: row.entity_uuid("owner_id")?,
         target: row.get("target_id"),
         payload,
-        issued_at: row.timestamp("issued_at"),
         expires_at: row.timestamp("expires_at"),
         failed_attempts: row.get::<i16, _>("failures") as u8,
         is_busy: row.get("busy"),

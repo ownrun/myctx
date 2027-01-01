@@ -1,8 +1,7 @@
+//! Which type and which name does an uploaded file get?
+
 use myctx_caller::ServiceError;
-pub use myctx_types::mime::{
-    INLINE_PREVIEW_MIMES, SniffedMime, default_extension_for_mime, is_inline_preview_allowed,
-    sniff_mime,
-};
+use myctx_types::mime::{is_inline_preview_allowed, sniff_mime};
 use myctx_types::{MimeType, UploadFilename};
 
 /// Resolve the stored `mime_type` for programmatic raw/direct uploads:

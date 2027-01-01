@@ -18,9 +18,10 @@ use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
 use myctx_database::records::files::place::{self, FileToReplace, PlaceRequest, UploadPlace};
 use myctx_database::records::quotas::{UploadBudget, upload_budget};
 use myctx_identity::WebSessionUser;
-use myctx_transfers::multipart::{MultipartCaller, MultipartInitInput};
-use myctx_transfers::upload::commit_direct_upload;
-use myctx_transfers::{FileStore, FileTransfers, Staged, UploadError};
+use myctx_transfers::{
+    FileStore, FileTransfers, MultipartCaller, MultipartInitInput, Staged, UploadError,
+    parse_expected_sha256, publish_staged,
+};
 use myctx_types::{RecordPrefix, RecordText, RecordUuid, SpaceName, UploadUuid};
 use serde::Deserialize;
 
@@ -90,7 +91,6 @@ pub fn router(state: &Arc<ConsoleState>, file_timeout: Duration) -> ConsoleRoute
 fn console_multipart_caller(session: &WebSessionUser) -> MultipartCaller {
     MultipartCaller {
         caller: session.caller(),
-        username: session.db_role.clone(),
         capability_token_hash: None,
     }
 }
@@ -197,19 +197,7 @@ async fn post_api_content_file_multipart_init(
         .unwrap_or("Multipart file upload via web console")
         .to_string();
 
-    let expected_sha256 = match req.expected_sha256.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => {
-            let norm = raw.trim().to_ascii_lowercase();
-            let sha = myctx_types::Sha256Hex::try_new(&norm).map_err(|_invalid| {
-                ServiceError::Invalid(
-                    "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
-                        .to_string(),
-                )
-            })?;
-            Some(sha)
-        }
-        _ => None,
-    };
+    let expected_sha256 = parse_expected_sha256(req.expected_sha256.as_deref())?;
 
     let replace = FileToReplace::parse(req.replace_file_id, req.expected_revision)?;
     let place = PlaceRequest {
@@ -422,7 +410,7 @@ async fn commit_single_shot_upload(
     caller: &Caller,
     parsed: ParsedSingleShotUpload,
 ) -> Result<UploadedFileResult, ServiceError> {
-    // Intentionally do NOT delete `parsed.staged` on `commit_direct_upload` errors:
+    // Intentionally do NOT delete `parsed.staged` on `publish_staged` errors:
     // a lost PostgreSQL commit acknowledgement returns through the same error path
     // as a rollback, so eager deletion could destroy live ciphertext referenced by a
     // committed `context.record_versions` row. Reference-aware GC reclaims genuinely uncommitted
@@ -436,7 +424,7 @@ async fn commit_single_shot_upload(
         staged,
     } = parsed;
 
-    commit_direct_upload(
+    publish_staged(
         transfers,
         caller,
         NewContents {

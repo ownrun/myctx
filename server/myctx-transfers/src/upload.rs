@@ -5,7 +5,7 @@ use myctx_database::records::quotas::check_upload;
 use myctx_database::transfers::publish::publish_upload;
 use myctx_types::{AuditReason, RecordText, UploadFilename};
 
-use crate::security::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
+use crate::file_type::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
 use crate::{FileTransfers, Staged};
 
 /// A file for the MCP `upload_file` tool, with its contents in memory. No `Debug`, because they can be private.
@@ -21,7 +21,7 @@ pub struct DirectUploadRequest {
 }
 
 /// Save stored contents as a file.
-pub async fn commit_direct_upload(
+pub async fn publish_staged(
     FileTransfers { pools, keys, .. }: &FileTransfers,
     caller: &Caller,
     new: NewContents,
@@ -71,7 +71,7 @@ pub async fn store_direct_upload(
         .stage(Box::pin(std::io::Cursor::new(req.bytes)), effective_max)
         .await?;
 
-    let result = commit_direct_upload(
+    let result = publish_staged(
         transfers,
         &auth.caller.with_reason(reason.into_inner()),
         NewContents {

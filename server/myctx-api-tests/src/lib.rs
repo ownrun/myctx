@@ -31,7 +31,7 @@ pub fn app_with(env: &TestServer, config: Arc<Config>) -> Result<Router> {
         pools: env.pools.clone(),
         keys: env.keys.clone(),
         oauth: env.oauth.clone(),
-        files: env.files.clone(),
+        transfers: env.transfers.clone(),
         connected_accounts: Some(ConnectedAccountsHandle {
             sync: env.sync_engine.clone(),
         }),

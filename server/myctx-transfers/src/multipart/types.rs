@@ -7,12 +7,12 @@ use myctx_database::transfers::multipart::SavedPart;
 use myctx_secret::SecretText;
 use myctx_types::{
     MultipartUploadStatus, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid, UserId,
-    Username, VersionUuid,
+    VersionUuid,
 };
 
 use crate::error::UploadError;
+use crate::file_type::format_bytes;
 use crate::options::FileOptions;
-use crate::security::format_bytes;
 
 /// Authenticated caller identity for resumable multipart upload operations.
 ///
@@ -21,7 +21,6 @@ use crate::security::format_bytes;
 #[derive(Debug, Clone)]
 pub struct MultipartCaller {
     pub caller: Caller,
-    pub username: Username,
     pub capability_token_hash: Option<TokenHash>,
 }
 
@@ -53,6 +52,20 @@ impl MultipartCaller {
         }
         Ok(())
     }
+}
+
+/// The SHA-256 that a client expects, from the text that it sent. A blank text is none.
+pub fn parse_expected_sha256(raw: Option<&str>) -> Result<Option<Sha256Hex>, ServiceError> {
+    raw.map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| Sha256Hex::try_new(text.to_ascii_lowercase()))
+        .transpose()
+        .map_err(|_invalid| {
+            ServiceError::Invalid(
+                "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
+                    .to_string(),
+            )
+        })
 }
 
 /// Input parameters for initiating a resumable S3 multipart upload session (`POST .../multipart/init`).

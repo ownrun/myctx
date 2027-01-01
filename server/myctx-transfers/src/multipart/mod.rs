@@ -20,7 +20,7 @@ use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
 pub use crate::multipart::types::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
-    MultipartStatusResponse, MultipartSweepStats,
+    MultipartStatusResponse, parse_expected_sha256,
 };
 
 impl FileTransfers {

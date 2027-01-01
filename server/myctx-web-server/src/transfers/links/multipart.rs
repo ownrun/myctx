@@ -42,7 +42,6 @@ async fn authenticate_cap_multipart_request(
         .into_response());
     }
     state
-        .files
         .transfers
         .authenticate_capability_session(tok, upload_id)
         .await
@@ -69,7 +68,7 @@ pub async fn post_cap_multipart_init(
         .into_response();
     }
 
-    match state.files.init_link_upload(&tok, req).await {
+    match state.transfers.init_link_upload(&tok, req).await {
         Ok(init_resp) => {
             secured_response((StatusCode::CREATED, Json(init_view(init_resp))).into_response())
         }
@@ -89,15 +88,7 @@ pub async fn put_cap_multipart_part(
         Err(resp) => return resp,
     };
 
-    match upload_part(
-        &state.files.transfers,
-        &caller,
-        upload_id,
-        part_number,
-        body,
-    )
-    .await
-    {
+    match upload_part(&state.transfers, &caller, upload_id, part_number, body).await {
         Ok(part_resp) => {
             secured_response((StatusCode::OK, Json(part_view(part_resp))).into_response())
         }
@@ -116,7 +107,7 @@ pub async fn get_cap_multipart_status(
         Err(resp) => return resp,
     };
 
-    match state.files.transfers.get_status(&caller, upload_id).await {
+    match state.transfers.get_status(&caller, upload_id).await {
         Ok(status_resp) => {
             secured_response((StatusCode::OK, Json(status_view(status_resp))).into_response())
         }
@@ -135,12 +126,7 @@ pub async fn post_cap_multipart_complete(
         Err(resp) => return resp,
     };
 
-    match state
-        .files
-        .transfers
-        .complete_upload(&caller, upload_id)
-        .await
-    {
+    match state.transfers.complete_upload(&caller, upload_id).await {
         Ok((completion, result)) => secured_response(
             (
                 completion_status(completion),
@@ -163,7 +149,7 @@ pub async fn delete_cap_multipart_abort(
         Err(resp) => return resp,
     };
 
-    match state.files.transfers.abort_upload(&caller, upload_id).await {
+    match state.transfers.abort_upload(&caller, upload_id).await {
         Ok(()) => secured_response(StatusCode::NO_CONTENT.into_response()),
         Err(err) => multipart_error_response(err),
     }

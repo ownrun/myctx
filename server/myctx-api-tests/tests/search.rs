@@ -487,7 +487,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
 
     let (_shutdown, stop) = watch::channel(false);
     let extractor = Extractor { embeddings: true };
-    let store = env.files.transfers.store().clone();
+    let store = env.transfers.store().clone();
     run_until(
         env,
         extractor.run(
@@ -901,7 +901,7 @@ async fn idle_extractor(env: &TestServer) -> Result<()> {
     let (_shutdown, stop) = watch::channel(false);
     let extractor = Extractor { embeddings: false }.run(
         env.pools.clone(),
-        env.files.transfers.store().clone(),
+        env.transfers.store().clone(),
         env.config.worker.poll_interval.into_inner(),
         stop,
     );
@@ -965,7 +965,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     tx.commit().await?;
 
     let extractor = Extractor { embeddings: true };
-    let store = env.files.transfers.store();
+    let store = env.transfers.store();
     let mut processed = 0;
     while extractor.index_next(&env.pools, store).await? {
         processed += 1;
@@ -989,7 +989,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
 
 async fn readable_text_files(env: &TestServer) -> Result<()> {
     let admin = &env.ephemeral_admin_pool;
-    let store = env.files.transfers.store();
+    let store = env.transfers.store();
     let database = myctx_test_database::store_blob(admin, "in the database").await?;
     let folder = env
         .blobs
