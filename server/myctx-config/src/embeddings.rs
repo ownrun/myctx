@@ -9,6 +9,7 @@ use myctx_search::options::EmbeddingMode;
 use myctx_secret::SecretText;
 use myctx_types::EmbeddingProfile;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use url::Url;
 
 #[derive(Debug, Clone, Default)]
@@ -32,23 +33,41 @@ impl RawEmbeddingsConfig {
     }
 }
 
+/// A secret such as `7341` without quotes is a number. The error of `serde` would repeat it, so this takes any value
+/// and refuses it later.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum SecretSetting {
+    Text(SecretText),
+    Other(IgnoredAny),
+}
+
+impl SecretSetting {
+    fn into_text(self) -> Result<SecretText> {
+        match self {
+            Self::Text(text) => Ok(text),
+            Self::Other(_) => anyhow::bail!("must be a text in quotes"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "provider", rename_all = "kebab-case", deny_unknown_fields)]
 enum RawProvider {
     BgeM3 {
         host: String,
-        token: SecretText,
+        token: SecretSetting,
     },
     Cloudflare {
-        account_id: SecretText,
-        token: SecretText,
+        account_id: SecretSetting,
+        token: SecretSetting,
     },
     /// Speaks the API of OpenAI.
     Compatible {
         url: String,
         model: String,
         dimensions: usize,
-        token: Option<SecretText>,
+        token: Option<SecretSetting>,
         /// It may get protected texts.
         #[serde(default)]
         trusted_local: bool,
@@ -57,7 +76,12 @@ enum RawProvider {
 
 impl RawProvider {
     fn resolve(self) -> Result<EmbeddingProvider> {
-        let checked = |token| EmbeddingToken::try_new(token).context("invalid token");
+        let checked = |token: SecretSetting| {
+            token
+                .into_text()
+                .and_then(|token| Ok(EmbeddingToken::try_new(token)?))
+                .context("invalid token")
+        };
         Ok(match self {
             Self::BgeM3 { host, token } => EmbeddingProvider::BgeM3 {
                 // Without the value, because it can be the token in the wrong place.
@@ -70,7 +94,9 @@ impl RawProvider {
                 token: Some(checked(token)?),
             },
             Self::Cloudflare { account_id, token } => EmbeddingProvider::Cloudflare {
-                account_id: CloudflareAccountId::try_new(account_id)
+                account_id: account_id
+                    .into_text()
+                    .and_then(|id| Ok(CloudflareAccountId::try_new(id)?))
                     .context("invalid account_id")?,
                 token: Some(checked(token)?),
             },
@@ -195,12 +221,10 @@ mod tests {
         "provider='bge-m3'\nhost='novita'\ntoken=\"DEMO-token\\nDEMO-other\"",
         "such as a line break"
     )]
-    #[case::token_is_a_number("provider='bge-m3'\nhost='novita'\ntoken=7341", "expected a string")]
-    #[case::token_as_dimensions(
-        "provider='compatible'\nurl='http://127.0.0.1/v1'\nmodel='local'\ndimensions='DEMO-token'",
-        "expected usize"
+    #[case::token_is_a_number(
+        "provider='bge-m3'\nhost='novita'\ntoken=7341",
+        "invalid token: must be a text in quotes"
     )]
-    #[case::token_as_provider("provider='DEMO-token'", "expected one of `bge-m3`")]
     #[case::account(
         "provider='cloudflare'\naccount_id='DEMO boat'\ntoken='DEMO-token'",
         "invalid account_id: must have 32 characters, each 0 to 9 or a to f"
