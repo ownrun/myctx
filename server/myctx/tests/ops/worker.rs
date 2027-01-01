@@ -203,18 +203,21 @@ async fn the_server_looks_at_its_jobs_only_after_it_has_the_port() -> Result<()>
         let taken = std::net::TcpListener::bind("127.0.0.1:0")?;
         let address = taken.local_addr()?.to_string();
         let config = server_config(dir.path(), &url).replace("127.0.0.1:0", &address);
+        // With a key, the sync of connected accounts is one of the jobs.
+        let main_key = add_data_key(&db.admin).await?;
         let refused = Command::new(env!("CARGO_BIN_EXE_myctx"))
             .env_clear()
             .env("MYCTX_CONFIG_TOML", config)
+            .env("MYCTX_MAIN_KEY", main_key)
             .current_dir(dir.path())
-            .arg("serve")
+            .args(["serve", "--with-worker"])
             .output()
             .await?;
         assert!(!refused.status.success());
         let error = String::from_utf8(refused.stderr)?;
         assert!(error.contains("failed to bind"), "{error}");
         let log = String::from_utf8(refused.stdout)?;
-        assert!(!log.contains("background jobs"), "{log}");
+        assert!(!log.contains("background sync loop started"), "{log}");
         Ok(())
     })
     .await
@@ -227,6 +230,7 @@ async fn the_jobs_stop_while_a_request_is_still_open() -> Result<()> {
     isolated(async |db| {
         let url = db.prepare().await?;
         let dir = TestTempDir::new("cli-worker")?;
+        let mut waiting = None;
         while_running(
             dir.path(),
             &url,
@@ -247,19 +251,28 @@ async fn the_jobs_stop_while_a_request_is_still_open() -> Result<()> {
                 request.read_exact(&mut asked)?;
                 assert_eq!(&asked, b"HTTP/1.1 100");
                 let log = log.to_owned();
-                std::thread::spawn(move || {
-                    std::iter::repeat_with(|| fs::read_to_string(&log))
-                        .take_while(|log| {
-                            log.as_ref()
-                                .is_ok_and(|log| !log.contains("background jobs stopped"))
-                        })
-                        .for_each(|_| std::thread::sleep(Duration::from_millis(100)));
+                waiting = Some(std::thread::spawn(move || {
+                    let stopped = std::iter::repeat_with(|| {
+                        std::thread::sleep(Duration::from_millis(100));
+                        fs::read_to_string(&log)
+                            .is_ok_and(|log| log.contains("background jobs stopped"))
+                    })
+                    // Less than the server waits for the body.
+                    .take(100)
+                    .any(|stopped| stopped);
                     drop(request);
-                });
+                    stopped
+                }));
                 Ok(())
             },
         )
-        .await
+        .await?;
+        let stopped = waiting.context("no request")?.join();
+        assert!(
+            stopped.is_ok_and(|stopped| stopped),
+            "the jobs waited for the request"
+        );
+        Ok(())
     })
     .await
 }

@@ -1,3 +1,4 @@
+use clap::error::ErrorKind;
 use myctx_admin::ownership::OwnershipCommand;
 use myctx_admin::users::{MergePersonalDocumentsPolicy, UsersCommand};
 use rstest::rstest;
@@ -301,9 +302,12 @@ fn the_old_commands_for_connected_accounts_still_work() -> anyhow::Result<()> {
 #[case("--tls-mode")]
 #[case("--sync-mode")]
 fn a_wrong_mode_of_a_mailbox_names_its_option(#[case] option: &str) -> anyhow::Result<()> {
-    let refused = Cli::try_parse_from(["myctx", "upsert-connected-account", option, "x"]);
-    let error = refused.err().context("accepted")?.to_string();
-    assert!(error.contains(option), "{error}");
+    let command = "myctx upsert-connected-account --user alice --name Mail --host imap.example.com \
+                   --username alice@example.com --password-stdin";
+    let refused = Cli::try_parse_from(command.split_whitespace().chain([option, "x"]));
+    let error = refused.err().context("accepted")?;
+    assert_eq!(error.kind(), ErrorKind::ValueValidation);
+    assert!(error.to_string().contains(option), "{error}");
     Ok(())
 }
 

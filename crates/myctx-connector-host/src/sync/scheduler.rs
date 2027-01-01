@@ -137,7 +137,8 @@ impl ConnectedAccountSyncEngine {
                 }
                 Err(error) => {
                     failed += 1;
-                    tracing::error!(%connected_account_id, %error, "skipping a connected account that could not be loaded");
+                    let error = anyhow::Error::from(error);
+                    tracing::error!(%connected_account_id, error = %format!("{error:#}"), "skipping a connected account that could not be loaded");
                 }
             }
         }
