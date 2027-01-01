@@ -7,7 +7,7 @@ use crate::totp::TotpError;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(
-        "the address of the server must be a plain https address, without a user name or query"
+        "the address of the server must be a plain https address with a valid host name, without a user name or query"
     )]
     InvalidAddress,
     #[error("the email address is not valid")]
