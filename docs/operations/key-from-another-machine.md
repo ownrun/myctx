@@ -1,51 +1,38 @@
-# Start myctx with a key from another machine
+# Start myctx with a key from a second VM
 
-**Not built yet.** This guide belongs to [decision 0025](../decisions/0025-key-from-outside.md), which is proposed. It says why the main key exists and what it opens.
+**Not built yet.** This guide uses what [decision 0025](../decisions/0025-key-from-outside.md) proposes: the encrypted config, the main key and [the two endpoints](../decisions/0025-key-from-outside.md#endpoints) that take it.
 
-Here the secrets in `config.toml` are encrypted, and the main key is never on the disk of the server. Another machine sends it at each start. So whoever takes the server or its disk cannot open the secrets.
+On a rented server, the provider has the disk and its snapshots. So the main key is not on that server. A second VM has it, and sends it at each start:
+
+```mermaid
+flowchart LR
+    accTitle: Two VMs at two providers
+    accDescr: The server is a VM at the first provider. Its disk has the encrypted config, but not the main key. The second VM is at another provider. It has the main key, but not the config. It sends the main key at each start. So neither provider can open the secrets from the disk alone.
+    subgraph B["Second VM, provider B"]
+        MK["Main key"]
+    end
+    subgraph A["Server, provider A"]
+        C["Encrypted config,<br/>data"]
+    end
+    MK -- "at each start,<br/>over SSH" --> C
+    classDef key fill:#dbeafe,stroke:#1d4ed8,color:#111827
+    classDef data fill:#dcfce7,stroke:#15803d,color:#111827
+    class MK key
+    class C data
+```
+
+| Somebody has | What they can open |
+| --- | --- |
+| The disk or a snapshot of the server | No secret of the config |
+| The disk or a snapshot of the second VM | Nothing. It has the main key, but no config |
+| Both, for example because both are in one account | All secrets |
+| The memory of the running server, as its provider can have | All secrets |
 
 **You need:**
 
-- The encrypted part in [`config.toml`](../decisions/0025-key-from-outside.md#config), and a copy of the main key that is not on either machine.
-- Another machine that is always on, such as a small VM or a computer at home. **Put a VM at another provider, or at least in another account.** Then nobody has both the encrypted config and the main key. Use this machine for nothing else, and let nobody log in to it from the server.
-- No TPM and no special VM.
-- `age` 1.3.0 or newer on that machine, and `curl` on the server.
-
-## How it works
-
-```mermaid
-sequenceDiagram
-    accTitle: How the main key comes to myctx
-    accDescr: Once, a person saves the public half of the transport key on the other machine. systemd or Docker starts myctx. It waits and listens at unlock_listen. The other machine asks for the status over SSH, encrypts the main key for the transport key and sends it with a POST request. myctx opens the config, forgets the key and answers. The same process then starts and runs. It keeps the address, where it now only says that it runs. After a restart a new process waits again.
-    participant B as systemd, Docker
-    participant M as myctx
-    participant O as Other machine<br/>or person
-    Note over M,O: Once: save the public half<br/>of the transport key
-    B->>M: Start
-    Note over M: Waiting for the key
-    O->>M: GET /status
-    M-->>O: waiting
-    O->>M: POST /unlock, main key,<br/>encrypted for the transport key
-    M->>M: Open it and the config,<br/>forget the main key
-    M-->>O: Accepted, or why not
-    Note over M: Running.<br/>Still the same process
-    O->>M: GET /status
-    M-->>O: running
-    B->>M: Restart
-    Note over M: Waiting for the key again
-```
-
-**myctx says in which state it is:**
-
-| State | `/status` at `unlock_listen` | `/healthz` | `/readyz` | Everything else |
-| --- | --- | --- | --- | --- |
-| Waits for the key | `waiting` | 200 | 503, `waiting_for_key` | 503 |
-| Runs | `running` | As today | As today | Works |
-
-- **A waiting myctx counts as running for systemd and Docker,** so they do not restart it.
-- **"Accepted" means that the config is open.** If myctx really runs, `/readyz` says it, as today.
-- **myctx keeps the address as long as it runs.** After the key, it only answers `/status` and refuses `/unlock`.
-- **A request has a time limit and a small size,** and requests from web pages are refused. The log never has the key.
+- The encrypted part in [`config.toml`](../decisions/0025-key-from-outside.md#config), and a copy of the main key that is on neither VM.
+- **A second VM at another provider, or at least in another account.** Then nobody has both the encrypted config and the main key. It can be very small, and one can serve several servers. A computer at home works too. Use it for nothing else, and let nobody log in to it from the server.
+- `age` 1.3.0 or newer on the second VM, and `curl` on the server. No TPM and no special VM.
 
 ## 1. Let myctx wait for the key
 
@@ -58,26 +45,20 @@ unlock_listen = "127.0.0.1:8091"
 
 - **Never give the reverse proxy this address.** Nobody on the internet may reach it.
 - **In containers** it is `0.0.0.0:8091`. Publish it only on the server itself: `127.0.0.1:8091:8091`.
-- **A separate worker** has an address of its own: `myctx worker --unlock-listen 127.0.0.1:8092`. `myctx serve --with-worker` needs only one.
+- **A separate worker** has an address of its own, such as `127.0.0.1:8092`.
 - **Give myctx a user of its own.** Another program of the same user can read what myctx can read.
 
 <a name="transport"></a>
 
 ## 2. Save the transport key
 
-At its first start, myctx makes a small key pair, the transport key. It works like the host key of SSH: the other machine encrypts the main key with the public half, and only this server can open it. So another program that takes the port gets a text that it cannot open.
-
-Show the public half on the server, and save it on the other machine as `server.pub`:
+The second VM encrypts the main key with the [transport key](../decisions/0025-key-from-outside.md#transport) of this server, so that no other program can open it. Show its public half on the server, and save it on the second VM as `server.pub`:
 
 ```sh
 sudo -u myctx myctx transport-key
 # With Docker
 docker compose exec myctx myctx transport-key
 ```
-
-- **The private half is in `/var/lib/myctx/transport.key`.** Only the user of myctx can read it. `transport_key_file` in `[secrets]` names another place. It is a post-quantum `age` key, like the main key. A server and a worker with the same folder use the same one.
-- **It does not belong into a backup.** `backup-manifest` leaves it out.
-- **myctx takes the main key only in this form.** It refuses one that is not encrypted, or is encrypted for another server.
 
 By hand, this is enough at each start:
 
@@ -99,17 +80,17 @@ case "${SSH_ORIGINAL_COMMAND:-}" in
 esac
 ```
 
-Make a user for it, and allow the SSH key of the other machine only this script, in `authorized_keys`:
+Make a user for it, and allow the SSH key of the second VM only this script, in `authorized_keys`:
 
 ```text
-restrict,command="/usr/local/bin/myctx-unlock" ssh-ed25519 AAAA... other machine
+restrict,command="/usr/local/bin/myctx-unlock" ssh-ed25519 AAAA... second VM
 ```
 
 So this login cannot read `config.toml` or reach the database. For a separate worker, add two more lines with port 8092 and names of their own. Without step 5, leave out the line for `program`.
 
 ## 4. Send the key at each start
 
-On the other machine, a folder such as `/etc/myctx-unlock` has `main.key`, `server.pub` and an empty file `seen`. Only the user of this script can read it:
+On the second VM, a folder such as `/etc/myctx-unlock` has `main.key`, `server.pub` and an empty file `seen`. Only the user of this script can read it:
 
 ```sh
 #!/bin/sh
@@ -127,7 +108,7 @@ touch seen
 ```
 
 - **Run it each minute,** for example with a systemd timer, and let it tell you when it fails.
-- **It sends nothing after a long break,** because somebody may have taken the server. Then look first. Choose the time so that a normal restart fits in. The break also counts if the other machine was off.
+- **It sends nothing after a long break,** because somebody may have taken the server. Then look first. Choose the time so that a normal restart fits in. The break also counts if the second VM was off.
 - **`myctx` is a name in the SSH settings** of this user, with the address, the user and the key of step 3. Save the host key of the server once, and set `StrictHostKeyChecking yes`.
 
 <a name="program"></a>
@@ -150,7 +131,7 @@ Allow the login of step 3 to run it, with `visudo`:
 myctx-unlock ALL=(root) NOPASSWD: /usr/local/sbin/myctx-program
 ```
 
-**Each release has a list of the hashes of its programs,** `SHA256SUMS`. On the other machine, put these lines before the one with `age`:
+**Each release has a list of the hashes of its programs,** `SHA256SUMS`. On the second VM, put these lines before the one with `age`:
 
 ```sh
   running=$(ssh myctx program | cut -d ' ' -f 1)
@@ -170,24 +151,22 @@ Start with an empty file `SHA256SUMS`. If the program that runs is not in the li
 - **If you build myctx yourself,** put the hash of your own build into `SHA256SUMS` in the same form, and leave out the lines with `curl` and `mv`.
 - **It does not replace the transport key,** because myctx can stop between the check and the sending.
 
-## What it does not stop
+## Limits
+
+- **Ordinary notes stay readable on the disk of the server,** because they are not encrypted in the database. Whoever wants to protect them too encrypts the disk and opens it at each start. The system does that, not myctx, and this guide has no steps for it.
+- **The memory of a running server has all secrets.** Root and the provider can read it.
+- **Without the second VM, a running myctx goes on.** Only the next start waits, until the VM is back or a person sends the key. Two such VMs are possible.
 
 | Question | What answers it | What it does not stop |
 | --- | --- | --- |
-| Is it my server? | The SSH host key, and the address that the other machine connects to | Somebody who has the disk and also takes over the address |
+| Is it my server? | The SSH host key, and the address that the second VM connects to | Somebody who has the disk and also takes over the address |
 | Was it in other hands? | The time that it was away | Somebody who is fast |
 | Can only myctx open what I send? | The transport key | Root, another program of the same user, or somebody with the disk |
 | Is it a program from our release? | The hash and the list of step 5 | Root, who can also change the answer, and a debugger of the same user |
 
 <a name="tpm"></a>
 
-**Nothing on the server itself can stop root.** Root can change each answer, and can read the keys from the memory of myctx later. Only a chip that root does not control can show what was started:
-
-- **A TPM can hold the transport key,** and give it out only if the machine started the same system as before. If somebody changed it, nobody can open what the other machine sends. This also helps against a stolen disk.
-- **The TPM must see the whole system, also the program files.** Many systems measure only the kernel. Then a changed myctx is not noticed.
-- **It does not help against somebody who becomes root later,** while the right system runs.
-
-The steps for a TPM are still missing here. `transport_key_file` can name a file that systemd got from the TPM, so the key is sent in the same way.
+**Nothing on the server itself can stop root.** Root can change each answer, and can read the keys from the memory of myctx. A TPM or a confidential VM can add more where there is one, because its chip shows what was started. Nothing here needs them, and the steps for them are not in this guide.
 
 ## If something happens
 
@@ -196,5 +175,5 @@ The steps for a TPM are still missing here. `transport_key_file` can name a file
 | The server was away for too long | Find out why. Then run `touch seen` |
 | myctx refuses the key, because the transport key is another one | This is right after a restore or a new installation. Otherwise find out why first. Then do step 2 again |
 | myctx cannot start, because another program has the port | Stop that program. It may have the encrypted main key. It cannot open it, but it can send it again later, and can open it with the disk. So delete `transport.key`, restart myctx and do step 2 again |
-| The other machine is lost or broken | Send the key by hand, as in step 2, with your copy |
-| Somebody has the other machine | [Replace the main key](../decisions/0025-key-from-outside.md#replace), and remove its SSH key from the server. With a copy of the config, they can also open all secrets in it |
+| The second VM is lost or broken | Send the key by hand, as in step 2, with your copy |
+| Somebody has the second VM | [Replace the main key](../decisions/0025-key-from-outside.md#replace), and remove its SSH key from the server. With a copy of the config, they can also open all secrets in it |
