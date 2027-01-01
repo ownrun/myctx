@@ -27,16 +27,16 @@ flowchart LR
 | --- | --- |
 | The disk or a snapshot of the server | No secret of the config |
 | The second machine | Nothing. It has the main key, but no config |
-| Both | All secrets that the server uses |
-| The memory of the running server, as its provider can have | The same |
+| Both | All secrets |
+| The memory of the running server, as its provider can have | All secrets |
 
 **You need:**
 
-- The encrypted part in [`config.toml`](../decisions/0025-key-from-outside.md#config), and the admin key on neither machine.
+- The encrypted part in [`config.toml`](../decisions/0025-key-from-outside.md#config), and a copy of the main key that is on neither machine.
 - **A second machine.** It can be very small, and one can serve several servers:
   - **A computer at home** is the best choice. It connects to the server and never the other way round, so it needs no open port and no fixed address, and no provider can read it. Encrypt its disk, because somebody can steal it.
   - **A VM at another provider,** or at least in another account, works too. Then you trust two providers.
-  - **Use it for little else,** and let nobody log in to it from the server. **Never keep the admin key or a readable backup of the server on it.** Then whoever has this one machine has everything.
+  - **Use it for little else,** and let nobody log in to it from the server. **Never keep a readable backup of the server on it.** Then whoever has this one machine has everything.
 - `age` 1.3.0 or newer on the second machine, and `curl` on the server. No TPM and no special VM.
 
 ## 1. Let myctx wait for the key
@@ -181,5 +181,5 @@ Start with an empty file `SHA256SUMS`. If the program that runs is not in the li
 | The server was away for too long | Find out why. Then run `touch seen` |
 | myctx refuses the key, because the transport key is another one | This is right after a restore or a new installation. Otherwise find out why first. Then do step 2 again |
 | myctx cannot start, because another program has the port | Stop that program. It may have the encrypted main key. It cannot open it, but it can send it again later, and can open it with the disk. So delete `transport.key`, restart myctx and do step 2 again |
-| The second machine is lost or broken | Send the main key by hand, as in step 2, if you have a copy. Otherwise [make a new one](../decisions/0025-key-from-outside.md#replace) with the admin key. The server refuses the admin key itself |
-| Somebody has the second machine | [Replace the main key](../decisions/0025-key-from-outside.md#replace), and remove its SSH key from the server. With a copy of the config, they can also open all secrets for the server in it |
+| The second machine is lost or broken | Send the key by hand, as in step 2, with your copy |
+| Somebody has the second machine | [Replace the main key](../decisions/0025-key-from-outside.md#replace), and remove its SSH key from the server. With a copy of the config, they can also open all secrets in it |

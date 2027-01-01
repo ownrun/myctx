@@ -23,7 +23,7 @@ The settings of the server are in `config.toml`, but its secrets are not. Each o
 - **The main key stays outside.** The backup has `config.toml` and the database, and the main key opens what is encrypted in that database.
 - **The database owner has its own login.** `DATABASE_URL` and the passwords of the setup are not settings of the server.
 
-**The next step is encrypted parts in this file,** which [0025](0025-key-from-outside.md) proposes. Then the key for the database and the login of its owner are in there too, and the server cannot open the part with that login. One file with everything in it is what makes that simple.
+**The next step is an encrypted part in this file,** which [0025](0025-key-from-outside.md) proposes. Then the key for the database is in that part too. One file with everything in it is what makes that simple.
 
 ## 3. Alternatives
 

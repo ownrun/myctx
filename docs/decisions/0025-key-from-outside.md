@@ -10,16 +10,9 @@ Whoever does not fear that can keep a plain `config.toml`.
 
 ## 2. Decision
 
-**`config.toml` can have two encrypted parts. Then all keys and passwords are in them:**
+**The main key opens only the encrypted part of `config.toml`. All other keys and passwords are in that part,** also a key of its own for each encrypted file store.
 
-| Part | What is in it | Main key | Admin key |
-| --- | --- | --- | --- |
-| For the server | Its database login, the database key, a key for each encrypted file store, passwords and tokens | Opens it | Opens it |
-| For management | The login of the database owner | **Does not open it** | Opens it |
-
-- **The main key is for the server and the worker.** They need it at each start.
-- **The admin key is for a person, who keeps it offline.** [Management commands](#commands) need it. It is also the spare key, if the main key is lost.
-- **So a server that somebody took over does not have the login of the owner,** who can read and change everything in the database. Nothing that runs by itself gets the admin key.
+A person keeps a copy of the main key offline. [Management commands](#commands) need the same key, and use the same login to the database as the server.
 
 <a name="ways"></a>
 
@@ -28,25 +21,24 @@ Whoever does not fear that can keep a plain `config.toml`.
 | Way | In the config | After a crash or a restart | Protects |
 | --- | --- | --- | --- |
 | 1. Plain config. **The default** | Secrets as plain text | Runs again by itself | Nothing, if somebody reads the disk or the config |
-| 2. Encrypted, and the key is on the server | The encrypted parts. `--key-file` names the main key, for example from systemd | Runs again by itself | A copy of the config, but not the disk. Where there is a TPM, it can also protect the disk |
-| 3. Encrypted, and the key comes from outside | The encrypted parts and `unlock_listen` | Waits until somebody sends the key again | A stolen disk and a stolen server |
+| 2. Encrypted, and the key is on the server | An encrypted part. `--key-file` names the key, for example from systemd | Runs again by itself | A copy of the config, but not the disk. Where there is a TPM, it can also protect the disk |
+| 3. Encrypted, and the key comes from outside | An encrypted part and `unlock_listen` | Waits until somebody sends the key again | A stolen disk and a stolen server |
 
 - **From 1 to 2 or 3,** in this order. The data does not change:
-  1. Put the secrets into the encrypted parts, also the database key, the store keys and the login of the owner. **Keep the files with the keys** for now.
+  1. Put the secrets into the encrypted part, also the database key and the store keys. **Keep the files with the keys** for now.
   2. Restart. myctx compares the ID of the database key, and `myctx doctor` checks the store keys.
-  3. Prove your admin key [with the command](#proof) for sensitive records.
+  3. Prove your copy of the main key [with the command](#proof) for sensitive records.
   4. Only now delete the files. Old backups and an old Git history still have the plain secrets, so change the passwords if somebody else can read those.
 - **Between 2 and 3:** only the way of the key changes.
-- **Back to 1:** put the secrets back as plain text, the database key and the store keys into files, and the login of the owner into `DATABASE_URL`.
+- **Back to 1:** put the secrets back as plain text, and the database key and the store keys into files.
 
 **The options of each way:**
 
 | Option | 1. Plain | 2. Key on the server | 3. Key from outside |
 | --- | --- | --- | --- |
 | Secrets in `config.toml` | The value | `{ encrypted = true }` | `{ encrypted = true }` |
-| `encrypted` in `[secrets]` and `[admin]` | Not there | The encrypted lists | The encrypted lists |
+| `encrypted` in `[secrets]` | Not there | The encrypted list | The encrypted list |
 | Database key and store keys | `{ file = "/etc/myctx/database_key" }` | `{ encrypted = true }` | `{ encrypted = true }` |
-| Login of the owner | `DATABASE_URL` or `DATABASE_URL_FILE`, as today | `{ encrypted = true }` in `[admin]` | `{ encrypted = true }` in `[admin]` |
 | Main key | None | `--key-file` | `unlock_listen` in `[secrets]`. For a separate worker `--unlock-listen` |
 | Management commands | No key | `--key-file` | `--key-file` |
 
@@ -61,28 +53,23 @@ For the server and the worker, an encrypted part without a way for the main key 
 ```mermaid
 flowchart LR
     accTitle: The keys with an encrypted config
-    accDescr: The main key opens only the part of config.toml for the server. That part has the database key, the store key, and passwords and tokens. The database key opens sensitive records and logins. The store key opens encrypted files. The passwords and tokens log in to other services. The admin key, which a person keeps offline, opens this part too, and also the part for management. That one has the login of the database owner.
+    accDescr: The main key opens the encrypted part of config.toml, and nothing else. A person has a copy of it. That part has the database key, the store key, and passwords and tokens. The database key opens sensitive records and logins. The store key opens encrypted files. The passwords and tokens log in to other services.
     MK["Main key<br/>not on the server"] --> C
-    AK["Admin key<br/>with a person"] --> C
-    AK --> M
-    subgraph C["config.toml, part for the server"]
+    RK["Copy of the<br/>main key<br/>with a person"] -. "if it is lost" .-> MK
+    subgraph C["Encrypted part of config.toml"]
         DK["Database key"]
         SK["Store key"]
         PW["Passwords and tokens"]
     end
-    subgraph M["config.toml, part for management"]
-        OW["Login of the<br/>database owner"]
-    end
-    OW --> X["Whole database"]
     DK --> D["Sensitive records,<br/>account logins"]
     SK --> F["Encrypted files"]
     PW --> L["Database, S3,<br/>sign-in"]
     classDef key fill:#dbeafe,stroke:#1d4ed8,color:#111827
     classDef offline fill:#fef3c7,stroke:#b45309,color:#111827
     classDef data fill:#dcfce7,stroke:#15803d,color:#111827
-    class MK,DK,SK,PW,OW key
-    class AK offline
-    class D,F,L,X data
+    class MK,DK,SK,PW key
+    class RK offline
+    class D,F,L data
 ```
 
 **With a plain config,** there is no main key:
@@ -90,7 +77,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     accTitle: The keys with a plain config
-    accDescr: The database key and the store key are files on the server, and the person keeps copies. They open sensitive records, logins and encrypted files. Passwords and tokens are readable in config.toml.
+    accDescr: The database key and the store key are in files on the server, and the person keeps copies. They open sensitive records, logins and encrypted files. Passwords and tokens are readable in config.toml.
     CO["Copies of both<br/>keys<br/>with a person"] -. "if they are lost" .-> S
     subgraph S["Readable on the server"]
         DK["Database key<br/>in a file"]
@@ -110,8 +97,7 @@ flowchart LR
 
 | Key | Opens | Who needs it, and when | If it is lost |
 | --- | --- | --- | --- |
-| Main key | The part for the server | Whoever starts myctx, at each start | Make a new one with the admin key |
-| Admin key | Both parts | A person, for management commands | Make a new one. The main key still opens the part for the server. Give the owner a new password |
+| Main key | The config | Whoever starts myctx, at each start. A person, for management commands | Use the copy |
 | Database key | Sensitive records and logins of accounts | myctx, while it runs. Only with such data | **They are lost** |
 | Store key, the private key of a store | The files of that store. Their own keys stay sealed in the store | myctx, while it runs. Only with such a store | **They are lost** |
 | [Transport key](#transport) | The main key on its way to myctx, and nothing else | myctx, while it waits. Only in the third way | myctx makes a new one |
@@ -158,16 +144,7 @@ store_key = { encrypted = true }
 
 [secrets]
 unlock_listen = "127.0.0.1:8091"
-# For the main key and the admin key, two post-quantum age keys (age1pq1...)
-encrypted = """
------BEGIN AGE ENCRYPTED FILE-----
-...
------END AGE ENCRYPTED FILE-----
-"""
-
-[admin]
-owner_url = { encrypted = true }
-# Only for the admin key
+# For the main key, a post-quantum age key (age1pq1...)
 encrypted = """
 -----BEGIN AGE ENCRYPTED FILE-----
 ...
@@ -175,7 +152,7 @@ encrypted = """
 """
 ```
 
-`myctx` opens the encrypted parts only in memory. Inside is a list with the same names as the settings. This is the one for the server:
+`myctx` opens the encrypted part only in memory. Inside is a list with the same names as the settings:
 
 ```toml
 server.db_url = "postgresql://myctx_mcp:made-up-password@db.example.com/context"
@@ -186,12 +163,6 @@ files.stores.photos.encryption.store_key = "AGE-SECRET-KEY-PQ-1...first"
 files.stores.archive.access_key_id = "made-up-id"
 files.stores.archive.secret_access_key = "made-up-secret"
 files.stores.archive.encryption.store_key = "AGE-SECRET-KEY-PQ-1...second"
-```
-
-And this is the one for management:
-
-```toml
-admin.owner_url = "postgresql://context:made-up-password@db.example.com/context"
 ```
 
 So the server works as if each mark was the value from the list, and the file on the disk does not change. For example:
@@ -206,34 +177,30 @@ database_key = "made-up-database-key"
 **A person needs only the normal `age` program,** on their own machine and not on the server:
 
 ```sh
-# Once: make both keys and their public parts
+# Once: make the main key and its public part
 age-keygen -pq -o main.key
 age-keygen -y main.key > main.pub
-age-keygen -pq -o admin.key
-age-keygen -y admin.key > admin.pub
 
-# Encrypt the two lists. Put the results into [secrets] and [admin] of config.toml
-age -a -R main.pub -R admin.pub server.toml
-age -a -R admin.pub admin.toml
+# Encrypt the list. Put the result into config.toml
+age -a -R main.pub list.toml
 
-# Open the part for the server again, to read or change it. For the other one, write [admin]
-sed -n '/^\[secrets\]/,/END AGE/p' config.toml | sed -n '/BEGIN AGE/,$p' | age -d -i admin.key
+# Open the encrypted part again, to read or change it
+sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 ```
 
 - **This needs `age` 1.3.0 or newer.** Older ones do not know `-pq`.
 - **Open the new encrypted part once before it replaces the old one on the server.** Otherwise nobody knows if the key fits.
-- **Then delete `server.toml` and `admin.toml`,** and move both keys to the places where they are kept. All of these are readable files.
+- **Then delete `list.toml`,** and move `main.key` to the places where the key and its copy are kept. Both are readable files.
 
 **Rules for the config:**
 
 - **Each setting is sensitive or not, by its type in the code.** A sensitive one has its value or `{ encrypted = true }`.
 - **For sensitive values in plain text, myctx logs one warning at each start,** with or without a main key. It names the settings and never a value.
 - **The database key and the store keys are never plain text in `config.toml`.** That is an error, because a backup has this file beside the data. `{ file = "..." }` names a file with the key. Only in the variable `MYCTX_CONFIG_TOML`, for platforms without files, the key itself is allowed.
-- **The login of the owner is never plain text with a password in `config.toml`.** That is an error, because the server can read it there. Without a password it may be there, such as `owner_url = "postgresql:///context?host=/run/postgresql"`. Then PostgreSQL checks the user of the system, and the part for management is not needed.
-- **`DATABASE_URL` beside `admin.owner_url` is an error** for a management command. The server ignores both.
 - **Everybody on the machine may read a `config.toml` without secrets in plain text,** for example in the Nix store. With such a secret, myctx refuses that, as today.
-- **The marks and the lists must match exactly.** The server checks only its own list. An entry in a list of settings has its `id` in the name, such as `auth.providers.login.client_secret`.
-- **The main key, the admin key and the store keys are post-quantum [age](https://age-encryption.org/v1) keys** (ML-KEM-768 with X25519). myctx refuses older kinds. As today, only an old store with `recipient_policy = "legacy-read-only"` may still have one. The database key is 32 random bytes, which a quantum computer does not break either.
+- **The marks and the list must match exactly.** An entry in a list of settings has its `id` in the name, such as `auth.providers.login.client_secret`.
+- **The main key and the store keys are post-quantum [age](https://age-encryption.org/v1) keys** (ML-KEM-768 with X25519). myctx refuses older kinds. As today, only an old store with `recipient_policy = "legacy-read-only"` may still have one. The database key is 32 random bytes, which a quantum computer does not break either.
+- **A second key is possible, but not needed.** `age -a -R main.pub -R recovery.pub list.toml` makes a list that each of the two keys opens. Then the spare stays the same if the main key is replaced.
 
 **`unlock_listen` is the address where myctx takes the main key,** over HTTP. Beside an encrypted part it must be there, or the option `--key-file`.
 
@@ -242,9 +209,7 @@ sed -n '/^\[secrets\]/,/END AGE/p' config.toml | sed -n '/BEGIN AGE/,$p' | age -
 - **In containers** it is `0.0.0.0:8091`, and Docker publishes it only on `127.0.0.1` of the host.
 - **`--key-file` is the other way,** for example for systemd credentials, also from a TPM. Then myctx does not wait. myctx only reads the file and never deletes it.
 
-**The server and the worker refuse the admin key,** in both ways. If there is a part for management, they see it because the key opens that part too. So nobody can start myctx with the wrong one by mistake.
-
-**myctx never keeps a key that opens the config.** [The table of the three ways](#ways) says what that means after a crash.
+**myctx never keeps the main key.** [The table of the three ways](#ways) says what that means after a crash.
 
 **The health check and `backup-manifest` need no main key.** They use only settings that are not encrypted.
 
@@ -252,22 +217,21 @@ sed -n '/^\[secrets\]/,/END AGE/p' config.toml | sed -n '/BEGIN AGE/,$p' | age -
 
 ### 2.3 Management commands
 
-**With encrypted parts, a command that needs a secret works only with a key.** In the third way no key is on the disk. In the second way the main key is there, but it does not open the login of the owner. All these commands have the same option, `--key-file`:
+**With an encrypted part, a command that needs a secret works only with the main key.** All of them have the same option, `--key-file`, also in the third way:
 
 ```sh
-# The admin key is on your own machine, and the server gets it only for this command
-ssh -T server myctx users list --key-file /dev/stdin < admin.key
+# The main key is on your own machine, and the server gets it only for this command
+ssh -T server sudo -u myctx myctx users list --key-file /dev/stdin < main.key
+# With Docker
+ssh -T server docker compose run --rm -T myctx users list --key-file /dev/stdin < main.key
 ```
 
-- **The admin key works for every command.** For one that needs only the part for the server, such as `myctx doctor`, the main key is enough.
 - **The option names a file, never the key itself,** because other users can see the options of a running program.
 - **The command forgets the key when it ends.**
-- **Nothing that runs by itself has the admin key.** So the daily clean-up moves to the worker, which [0019](0019-standalone-files.md) refused. That needs a decision of its own.
-- **A person updates the database.** `myctx db migrate` needs the login of the owner.
-- **The first setup stays as it is.** `myctx db bootstrap` takes the passwords from variables. Remove them afterwards.
-- **With a plain config,** nothing changes: the login of the owner comes from `DATABASE_URL`.
+- **A command uses `server.db_url`, like the server.** So there is no second password for the database. That needs one login for both, which is a decision of its own.
+- **Updates need the key too.** In the third way, `myctx db migrate` waits for somebody who brings it.
 
-**The encryption protects, not the option.** Root on the server can catch the admin key while a command runs. And if PostgreSQL runs on the same machine, root can become the owner of the database without any key.
+**The encryption protects, not the option.** Root can catch the key while a command runs. Somebody who took over the running myctx may be able to do that too. They have the secrets of the config already, but the key also opens older copies of it. So after such a case, replace it.
 
 ### 2.4 What happens at the start
 
@@ -292,7 +256,7 @@ flowchart TD
     class R data
 ```
 
-A key is right if it opens only the part for the server, and the list in it fits the settings. [Below](#key-id) is how the key ID works.
+A key is right if it opens the encrypted part, and the list in it fits the settings. [Below](#key-id) is how the key ID works.
 
 <a name="endpoints"></a>
 
@@ -329,7 +293,7 @@ sequenceDiagram
 
 | Error of `/unlock` | Why |
 | --- | --- |
-| 400 | The text is not encrypted for this myctx, the key does not open the config, it is the admin key, or the list does not fit the settings. The answer names the reason or the setting, and never a value |
+| 400 | The text is not encrypted for this myctx, the key does not open the config, or the list does not fit the settings. The answer names the reason or the setting, and never a value |
 | 403 | The request comes from a web page |
 | 409 | myctx runs already |
 | 413 | The text is too large for a key |
@@ -385,7 +349,7 @@ sequenceDiagram
     S-->>P: Sensitive text
 ```
 
-- **The server saves the ID itself,** so `myctx db migrate` needs no key. PostgreSQL takes an ID from the server only if it has none yet and nothing is encrypted. The server cannot change it.
+- **The server saves the ID itself,** so `myctx db migrate` needs no database key. PostgreSQL takes an ID only if it has none yet and nothing is encrypted.
 - **So an old config cannot write texts with a wrong key** beside the old ones.
 
 ### 2.7 How a store key is used
@@ -409,7 +373,7 @@ This is as today. Only the store key is now in the config.
 A store that shares its key with another one today keeps it, and the key is then in both lines. With a plain config, `store_key = { file = "..." }` names the file.
 
 - **While a store key is replaced, `store_key` holds the old and the new one,** one in each line, as the key file can today.
-- **A second, offline key for each store is no longer needed,** because the admin key and the config open the store key. It stays possible.
+- **A second, offline key for each store is no longer needed,** because the copy of the main key and the config open the store key. It stays possible.
 
 <a name="replace"></a>
 
@@ -417,20 +381,19 @@ A store that shares its key with another one today keeps it, and the key is then
 
 | Key | How |
 | --- | --- |
-| Main key | Encrypt the list for the server again, for the new main key and the admin key. The data does not change |
-| Admin key | Encrypt both lists again. The data does not change |
+| Main key | Encrypt the list for the new one, and keep a new copy. The data does not change |
 | Store key | Seal the files key again, as today. After a leak this is not enough: the store needs [a new files key](../operations/storage.md#respond-to-a-key-compromise) |
 | Database key | Encrypt all sensitive data again, as below |
 
 ```mermaid
 sequenceDiagram
     accTitle: How a person replaces the database key
-    accDescr: The person stops myctx, makes a new key and puts it into the config above the old one. The command gets the admin key. In one transaction it opens all values with the old key, encrypts them with the new one and saves the new ID. Then the person removes the old key from the config, starts myctx and makes a new backup.
+    accDescr: The person stops myctx, makes a new key and puts it into the config above the old one. The command gets the main key. In one transaction it opens all values with the old key, encrypts them with the new one and saves the new ID. Then the person removes the old key from the config, starts myctx and makes a new backup.
     participant P as Person
     participant M as Command
     participant D as Database
     P->>P: Stop myctx, put a new key<br/>above the old one in the config
-    P->>M: Admin key
+    P->>M: Main key
     M->>D: Begin
     M->>D: Open each value with the old key,<br/>encrypt it with the new one
     M->>D: Save the new ID, refuse values of the old key
@@ -449,25 +412,22 @@ The command is `myctx db key replace-data-key`. Until it is done, `database_key`
 | --- | --- |
 | A copy of the database | What is readable there, but no sensitive record |
 | The disk or a backup of the server | The same, and [what is beside the config](#beside) |
-| The main key or the admin key, but no config | Nothing |
+| The main key | Nothing |
 | The main key and a backup with the config | Everything in the backup |
-| The admin key and the config | The same, and the whole running database, if they can reach it |
-| The running myctx, but not root | What the server can read. Not the login of the owner |
 | A way to change the disk, such as the provider of a rented server | Everything after the next start, because they can replace myctx |
-| Root on the running server | Everything |
+| Root on the running server, or the running myctx | Everything that myctx can read |
 
 With a plain config, the disk also opens everything that is on it.
 
-**Ordinary notes are still readable in the database.** A later decision will protect them further. What that changes in the search has to be decided there.
-
 <a name="beside"></a>
 
-**These also have to leave the disk:** the passwords of the installer with `RAUTHY_KEY`, and the dump, S3 keys and password of the backup.
+**These also have to leave the disk:** the passwords of the installer with `RAUTHY_KEY`, and the dump, S3 keys and password of the backup. If the database is on another machine, the backup also has a login that reads all of it.
+
+**Ordinary notes are still readable in the database.** A later decision will protect them further. What that changes in the search has to be decided there.
 
 ## 4. Alternatives
 
-- **One encrypted part and one key for everything.** Simpler, but then the server has the login of the database owner at each start, and the access rules in PostgreSQL no longer protect anything if somebody takes it over.
-- **The login of the owner comes from outside for each command, without the config.** Then a person has to keep one more secret and send it in another way than the keys.
+- **A second key only for management, with a part of its own.** Then a server that somebody took over cannot find a stronger login in the config. But with [one login](#commands) there is no stronger login, and a person would have two keys to keep.
 - **The main key also opens the database and the stores, as today.** Then whoever starts myctx has the key to all sensitive records, although the start needs only the config.
 - **A sealed key in the database, as today.** It can get a new main key without encrypting the data again. But after a leak, the data has to be encrypted again anyway.
 - **Names for the secrets,** such as `{ secret_name = "database" }`. Somebody can mistype a name, mix up two or take it for the secret.
@@ -483,37 +443,36 @@ With a plain config, the disk also opens everything that is on it.
 
 ## 5. Consequences
 
-**The largest price: a restore needs the encrypted config and the admin key, not only the database.** 0019 promised that a dump and the restore key are enough. That ends. A person has to keep both, and myctx cannot do it for them:
+**The largest price: a restore needs the encrypted config and the main key, not only the database.** 0019 promised that a dump and the restore key are enough. That ends. A person has to keep both, and myctx cannot do it for them:
 
 - **The config can be anywhere outside the server.** If it comes from a Git repository, such as a NixOS configuration, that is the copy, also of older versions. Otherwise it belongs into the backup.
-- **The admin key is never in the same place as the config.** Whoever has both opens everything in the config.
+- **The copy of the main key is never in the same place as the config.** Whoever has both opens everything in the config.
 
 | You restore | What you need |
 | --- | --- |
-| An encrypted config is lost | Nothing helps. Sensitive records, logins and encrypted files are lost, also with both keys |
+| An encrypted config is lost | Nothing helps. Sensitive records, logins and encrypted files are lost, also with the main key |
 | A newer database with an older config | Works, if the keys and the stores are still the same. What a newer key encrypted is lost |
 | An older database with a newer config | The config of its time, if a key or a store changed since |
 | A plain config | Your copies of the database key and the store keys |
 
-A new admin key does not open the config in older backups. So keep the old one as long as you keep them.
+A new main key does not open older backups. So keep the old one as long as you keep them.
 
 <a name="proof"></a>
 
-- **Sensitive records are off until a person proves that they can recover them.** They run one command with their admin key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
+- **Sensitive records are off until a person proves that they can recover them.** They run one command with their copy of the main key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
 - **If the main key leaks together with a copy of the config,** all in the list has to change, and each encrypted store needs a new files key.
 - **In the third way, myctx stays down after a restart** until somebody sends the main key. Also after a crash.
-- **Updates of the database no longer run by themselves** with an encrypted config. An update that changes tables waits for a person with the admin key.
-- **The clean-up by the worker has to be there first.** Until then, the login of the owner stays on the disk for the daily clean-up, and the part for management protects little.
+- **The daily clean-up moves to the worker,** because nobody is there each day to bring the key for a service of its own. The decision about one login covers it.
 - **The key keeper and the page for the restore key,** which 0019 proposes, wait for a new proposal.
 
 ## 6. Building it
 
-1. The encrypted part for the server, with `--key-file`. myctx has to accept the rights that systemd gives its key files.
+1. The encrypted part, with `--key-file`. myctx has to accept the rights that systemd gives its key files.
 2. Waiting at `unlock_listen`, the transport key and the command that shows its public half. Tests cover a key that is not encrypted, one for another server, a server and a worker that make the transport key at the same time, and a backup without it.
 3. The database key, which is the data key of today. [Below](#move) is how it moves.
 4. The store keys, which is step 5 of 0024, also with `{ file = "..." }`. Each store seals its files key again, without the old main key and the restore key. A `legacy-read-only` store cannot do that. It keeps its old key until `myctx migrate-blobs` has moved its files.
-5. The part for management, with `--key-file` for all commands. Before it, the clean-up moves to the worker, after its own decision.
-6. The [guide for a second machine](../operations/key-from-another-machine.md), which has its steps already, and the pages about containers, restoring, swap and the TPM. The page about backups says that the keys for the config are not in them.
+5. `--key-file` for all commands. The one login and the clean-up in the worker come before it.
+6. The [guide for a second machine](../operations/key-from-another-machine.md), which has its steps already, and the pages about containers, restoring, swap and the TPM. The page about backups says that the main key is not in them.
 
 <a name="move"></a>
 
