@@ -3,9 +3,9 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use jiff::Timestamp;
-use myctx_database::auth::audit::AuthAuditEvent;
+use myctx_database::auth::audit::{AuditAction, AuthAuditEvent};
 use myctx_identity::{CsrfToken, WebSessionUser};
-use myctx_types::{AuditAction, DbRole, UserId};
+use myctx_types::{DbRole, UserId};
 use serde_json::json;
 use uuid::Uuid;
 

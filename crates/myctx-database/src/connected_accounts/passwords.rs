@@ -5,12 +5,13 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
 use myctx_sealing::{Keys, SealedValue};
 use myctx_secret::SecretBytes;
-use myctx_types::{AskedSecret, AssistantAction, ConnectedAccountUuid, QuestionUuid};
+use myctx_types::{ConnectedAccountUuid, QuestionUuid};
 use serde_json::Value;
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 
+use crate::access::assistant_action::{AskedSecret, AssistantAction};
 use crate::connected_accounts::accounts::parse_connected_account_row;
 use crate::connected_accounts::audit::{
     ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,

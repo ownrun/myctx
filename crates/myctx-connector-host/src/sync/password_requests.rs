@@ -4,12 +4,13 @@
 use jiff::Timestamp;
 use myctx_connector_api::{Answer, Login, PasswordList, Passwords, Revealed, SignIn, WantedSecret};
 use myctx_database::AuthUser;
+use myctx_database::access::assistant_action::AskedSecret;
 use myctx_database::connected_accounts::audit::ConnectedAccountAuditMeta;
 use myctx_database::connected_accounts::passwords::{
     AssistantPoll, PhoneAnswer, Poll, SealedList, SealedSignIn, end_for_assistant, end_request,
     next_poll, poll_for_assistant, save_list, save_sign_in,
 };
-use myctx_types::{AskedSecret, ConnectedAccountUuid, QuestionUuid};
+use myctx_types::{ConnectedAccountUuid, QuestionUuid};
 use serde_json::json;
 
 use crate::accounts::ConnectedAccountRecord;

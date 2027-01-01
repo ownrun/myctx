@@ -1,5 +1,6 @@
 use jiff::Timestamp;
-use myctx_types::{AskStatus, RecordLevel, RecordUuid};
+use myctx_database::access::approvals::AskStatus;
+use myctx_types::{RecordLevel, RecordUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

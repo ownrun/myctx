@@ -1,9 +1,12 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_database::transfers::links::{NewLink, claim_link, issue_link, renew_attempt};
+use myctx_database::TokenHash;
+use myctx_database::transfers::links::{
+    FileLinkKind, NewLink, claim_link, issue_link, renew_attempt,
+};
 use myctx_test_database::isolated;
-use myctx_types::{FileLinkKind, TokenHash, UserId};
+use myctx_types::UserId;
 
 use crate::connect;
 

@@ -1,14 +1,12 @@
 //! What an assistant asks the person for: tried and undone before it asks, shown to the person, and made when they
 //! allow it, in the transaction that answers the request.
 use jiff::Timestamp;
-use myctx_types::{
-    AgentId, AssistantAction, AuditReason, QuestionUuid, RequestStatus, Sha256Hex,
-    StoredOidcIssuer, UserId,
-};
+use myctx_types::{AgentId, AuditReason, QuestionUuid, Sha256Hex, StoredOidcIssuer, UserId};
 use sqlx::Row;
 use sqlx::types::Json;
 
-use crate::access::requests::{AskedAction, answer, ask, finish};
+use crate::access::assistant_action::AssistantAction;
+use crate::access::requests::{AskedAction, RequestStatus, answer, ask, finish};
 use crate::changes::attempt::try_as_person;
 use crate::changes::make_ordinary;
 use crate::changes::perform::Outcome;

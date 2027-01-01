@@ -10,10 +10,11 @@ use myctx_console_api::records::{
 };
 use myctx_console_api::{OkResponse, endpoints};
 use myctx_database::ServiceError;
+use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::rights::RecordsToChange;
 use myctx_database::records::trash;
 use myctx_identity::WebSessionUser;
-use myctx_types::{AssistantAction, AuditReason, Sha256Hex};
+use myctx_types::{AuditReason, Sha256Hex};
 
 use crate::ConsoleState;
 use crate::access::sharing::change;

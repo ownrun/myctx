@@ -1,6 +1,7 @@
 //! The only code that has the rights of the person because an assistant asked. It tries the change and undoes it.
-use myctx_types::{AUDIT_ACTOR_UI, AssistantAction, EffectiveScopes};
+use myctx_types::{AUDIT_ACTOR_UI, EffectiveScopes};
 
+use crate::access::assistant_action::AssistantAction;
 use crate::changes::run::run_request;
 use crate::{Caller, Database, ServiceError};
 

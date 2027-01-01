@@ -20,11 +20,11 @@ use myctx_connector_host::{ConnectedAccountError, Connections, Login, LoginChang
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
-use myctx_database::{Caller, Database, ServiceError};
+use myctx_database::{Caller, Database, ServiceError, TokenHash};
 use myctx_test_database::begin_role_tx;
 use myctx_test_server::fixtures::TestServer;
 use myctx_test_server::mocks::mock_connectors;
-use myctx_types::{AccountAccess, ConnectorKind, EffectiveScopes, RecordKind, TokenHash, UserId};
+use myctx_types::{AccountAccess, ConnectorKind, EffectiveScopes, RecordKind, UserId};
 use sqlx::PgConnection;
 use uuid::Uuid;
 

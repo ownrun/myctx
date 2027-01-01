@@ -1,8 +1,6 @@
 use myctx_hidden_text::without_noise;
 use nutype::nutype;
-use serde::{Deserialize, Serialize};
 
-use crate::auth::{OidcSubject, StoredOidcIssuer};
 use crate::storage::{Sha256Hex, Sha256HexError};
 
 name_validator!(AgentName, AgentNameError, "agent name");
@@ -64,15 +62,6 @@ impl AgentId {
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
-}
-
-/// Verified MCP client identity passed to `context.observe_agent(client, valid_until)`.
-/// Structurally omits `binding`, which `context.observe_agent` explicitly forbids.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentClientIdentity {
-    pub issuer: StoredOidcIssuer,
-    pub subject: OidcSubject,
-    pub client_id: String,
 }
 
 impl_str_partial_eq! {

@@ -1,11 +1,10 @@
+//! What an assistant can ask for. `requests` keeps it until the person answers, and `changes` makes the change.
+use myctx_types::{
+    AclRole, AgentId, CircleAccess, CircleName, ConnectedAccountUuid, RecordLevel, RecordUuid,
+    ShortDescription, SpaceName, Username,
+};
 use serde::{Deserialize, Serialize};
-use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 use uuid::Uuid;
-
-use crate::access::{AclRole, AgentId, CircleAccess, CircleName, SpaceName};
-use crate::auth::Username;
-use crate::content::{RecordLevel, ShortDescription};
-use crate::ids::{ConnectedAccountUuid, RecordUuid};
 
 /// Who has access to a record, and which.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,46 +176,5 @@ impl AssistantAction {
             | Self::UseAccount { .. }
             | Self::ShowPassword(_) => None,
         }
-    }
-}
-
-/// What an assistant learns when it asks for a change.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    AsRefStr,
-    IntoStaticStr,
-    Display,
-    EnumString,
-    VariantArray,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum RequestStatus {
-    /// Nobody asked for it yet.
-    New,
-    /// The person can answer.
-    Pending,
-    /// The person allowed it, and the server did it.
-    Done,
-    /// The person said no. It cannot ask about the same record or circle for a day.
-    Denied,
-    /// Too many other requests wait for an answer.
-    RateLimited,
-    /// There is no request for this. The person does it on the page.
-    Link,
-}
-
-impl RequestStatus {
-    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
-
-    pub fn as_str(self) -> &'static str {
-        self.into()
     }
 }

@@ -1,12 +1,13 @@
 //! `manage_record`: archive, restore, delete and mark documents and files as sensitive, and bring back earlier
 //! versions.
+use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::rights::RecordsToChange;
 use myctx_database::records::documents::archive::archive_records;
 use myctx_database::records::documents::history::restore_version;
 use myctx_database::records::sensitive::set_sensitive;
 use myctx_database::records::trash::check_ask_to_delete;
 use myctx_database::{AuthUser, ServiceError};
-use myctx_types::{AssistantAction, AuditReason, AuthScope};
+use myctx_types::{AuditReason, AuthScope};
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::sharing::ChangeOutput;

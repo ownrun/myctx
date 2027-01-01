@@ -19,8 +19,7 @@ use myctx_admin::users::{
 };
 use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_config::{Config, RuntimeSecrets};
-use myctx_database::Database;
-use myctx_database::RowTimestamp;
+use myctx_database::{Database, RowTimestamp, TokenHash};
 use myctx_identity::{OAuthState, encode_identity_id};
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
@@ -30,7 +29,7 @@ use myctx_test_server::fixtures::{
 };
 use myctx_test_server::mocks::{ed25519_test_key, mock_connectors};
 use myctx_transfers::{FileStore, FileTransfers};
-use myctx_types::{TokenHash, UserId};
+use myctx_types::UserId;
 use reqwest::Client;
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};

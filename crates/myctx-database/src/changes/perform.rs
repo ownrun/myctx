@@ -1,11 +1,10 @@
 //! Make the change: every action asks the topic that has it.
 use jiff::Timestamp;
-use myctx_types::{
-    AccountAccess, AssistantAction, RecordUuid, ShareWith, ShortDescription, UnshareWith, UserId,
-};
+use myctx_types::{AccountAccess, RecordUuid, ShortDescription, UserId};
 
 use crate::access::agents;
 use crate::access::agents::limits::{assistant_now, merged};
+use crate::access::assistant_action::{AssistantAction, ShareWith, UnshareWith};
 use crate::access::circles::{self, InviteCircleMemberParams};
 use crate::access::rights::{RecordsToChange, lock_owned};
 use crate::access::sharing::{AccessChange, FileLeftOut, change_access_in_tx, move_records_in_tx};

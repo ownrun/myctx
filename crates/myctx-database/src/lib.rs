@@ -14,7 +14,8 @@
 //! functions trust their caller.
 //!
 //! It also turns the rows and errors of PostgreSQL into our types. `myctx-admin` uses only this part, the address of
-//! the database, how [`records::texts`] reads encrypted columns, and the name of the lock of an upload in parts.
+//! the database, how [`records::texts`] reads encrypted columns, the [`TokenHash`] of an invitation, and the name of the
+//! lock of an upload in parts.
 //!
 //! It logs what the answer to an error of PostgreSQL leaves out: that the database is down, which column cannot be
 //! read, or an error that has no answer of its own. It also logs the cause that a [`ServiceError`] hides, a failure to
@@ -40,6 +41,7 @@ pub mod search;
 pub mod self_check;
 mod service_error;
 mod time;
+mod token_hash;
 pub mod transfers;
 mod tx;
 mod uuids;
@@ -54,6 +56,7 @@ pub use row::RowValidated;
 pub use rule::BrokenRule;
 pub use service_error::{ErrorCode, ServiceError};
 pub use time::RowTimestamp;
+pub use token_hash::TokenHash;
 pub use uuids::RowEntityUuid;
 use uuids::{collect_entity_uuids, to_raw_uuids};
 

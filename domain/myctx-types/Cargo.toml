@@ -13,9 +13,7 @@ myctx-secret = { workspace = true }
 nutype = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
-sha2 = { workspace = true }
 strum = { workspace = true }
-subtle = { workspace = true }
 thiserror = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }

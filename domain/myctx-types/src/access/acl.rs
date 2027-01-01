@@ -155,46 +155,6 @@ impl ApprovalTime {
     }
 }
 
-/// How far an assistant got when it asked for a record.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    AsRefStr,
-    IntoStaticStr,
-    Display,
-    EnumString,
-    VariantArray,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum AskStatus {
-    /// It can go on.
-    Approved,
-    /// The person can answer the question.
-    Pending,
-    /// The person said no. It cannot ask again for a day.
-    Denied,
-    /// The sign-in or the person has too few rights for this.
-    NotAllowed,
-    Archived,
-    NotFound,
-    RateLimited,
-}
-
-impl AskStatus {
-    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
-
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CircleNameError {
     #[error("circle name must not be empty")]

@@ -4,11 +4,9 @@ use anyhow::{Context, Result};
 use clap::Args;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_database::RowTimestamp;
+use myctx_database::{RowTimestamp, TokenHash};
 use myctx_secret::SecretText;
-use myctx_types::{
-    CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, TokenHash, UserId,
-};
+use myctx_types::{CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, UserId};
 use nutype::nutype;
 use serde::Serialize;
 use sqlx::{PgPool, Row};

@@ -2,16 +2,34 @@
 use std::time::Duration;
 
 use jiff::Timestamp;
-use myctx_types::{FileLinkKind, TokenHash, UploadOutcome, UploadUuid, UserId};
+use myctx_types::{UploadUuid, UserId};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sqlx::Row;
 use sqlx::types::Json;
+use strum::{EnumString, IntoStaticStr};
 use uuid::Uuid;
 
 use crate::db::DbPools;
 use crate::tx::{SystemTx, UserTx};
-use crate::{RowEntityUuid, RowTimestamp, RowValidated, ServiceError, from_sqlx};
+use crate::{RowEntityUuid, RowTimestamp, RowValidated, ServiceError, TokenHash, from_sqlx};
+
+/// What a link lets its holder do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
+pub enum FileLinkKind {
+    Download,
+    Upload,
+}
+
+/// How an upload link was used up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString)]
+#[strum(serialize_all = "lowercase")]
+pub enum UploadOutcome {
+    Published,
+    Multipart,
+    Exhausted,
+}
 
 /// A link that somebody gets.
 pub struct NewLink<T> {

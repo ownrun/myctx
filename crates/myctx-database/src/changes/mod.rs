@@ -7,10 +7,11 @@ mod perform;
 mod run;
 
 use myctx_sealing::Keys;
-use myctx_types::{AssistantAction, Sha256Hex};
+use myctx_types::Sha256Hex;
 
 pub use self::asked::{Request, answer_request, ask_action, open_request};
 pub use self::run::{AccessChanged, Change};
+use crate::access::assistant_action::AssistantAction;
 use crate::access::readers::ChangedRecord;
 use crate::access::rights::{RecordChange, RecordsToChange};
 use crate::access::sharing::FileLeftOut;

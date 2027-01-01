@@ -12,6 +12,7 @@ pub mod actions;
 pub mod agents;
 pub mod approvals;
 pub mod approved_files;
+pub mod assistant_action;
 pub mod circles;
 pub mod readers;
 pub mod requests;

@@ -1,5 +1,4 @@
 use super::*;
-use crate::auth::{OidcSubject, StoredOidcIssuer};
 use crate::error::ValidationError;
 use crate::macros::assert_enum_roundtrip;
 
@@ -52,7 +51,6 @@ fn circle_access_and_approval_enums_roundtrip() -> anyhow::Result<()> {
     assert!("owner".parse::<CircleAccess>().is_err());
 
     assert_enum_roundtrip(ApprovalTime::VARIANTS)?;
-    assert_enum_roundtrip(AskStatus::VARIANTS)?;
     assert!("always".parse::<ApprovalTime>().is_err());
     Ok(())
 }
@@ -136,29 +134,5 @@ fn agent_name_and_id_enforce_rules() -> Result<(), ValidationError> {
     assert_eq!(AgentId::try_new(&digest)?.as_str(), digest);
     assert!(AgentId::try_new("not-a-digest").is_err());
     assert!(AgentId::try_new("A".repeat(64)).is_err());
-    Ok(())
-}
-
-#[test]
-fn agent_client_identity_roundtrips_without_binding() -> anyhow::Result<()> {
-    let identity = AgentClientIdentity {
-        issuer: StoredOidcIssuer::try_new("https://idp.example.com")?,
-        subject: OidcSubject::try_new("sub-alice")?,
-        client_id: "claude-mcp".to_string(),
-    };
-    let id_json = serde_json::to_value(&identity)?;
-    assert_eq!(
-        id_json,
-        serde_json::json!({
-            "issuer": "https://idp.example.com",
-            "subject": "sub-alice",
-            "client_id": "claude-mcp",
-        })
-    );
-    assert!(id_json.get("binding").is_none());
-    assert_eq!(
-        serde_json::from_value::<AgentClientIdentity>(id_json)?,
-        identity
-    );
     Ok(())
 }

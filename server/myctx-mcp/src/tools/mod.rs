@@ -11,16 +11,14 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use myctx_connector_host::{ConnectedAccountsHandle, Connections};
+use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::only_selected;
-use myctx_database::access::requests::{RequestAnswer, request_answer};
+use myctx_database::access::requests::{RequestAnswer, RequestStatus, request_answer};
 use myctx_database::changes::ask_action;
 use myctx_database::{AuthUser, Database, ErrorCode, ServiceError};
 use myctx_search::Search;
 use myctx_transfers::FileTransfers;
-use myctx_types::{
-    AgentId, AssistantAction, AuditReason, AuthScope, QuestionUuid, RecordKind, RecordUuid,
-    RequestStatus,
-};
+use myctx_types::{AgentId, AuditReason, AuthScope, QuestionUuid, RecordKind, RecordUuid};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::json;
 
