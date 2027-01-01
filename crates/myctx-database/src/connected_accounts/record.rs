@@ -1,6 +1,5 @@
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
-use myctx_database::connected_accounts::syncs::AccountRevision;
 use myctx_sealing::{Keys, SealedValue};
 use myctx_secret::SecretBytes;
 use myctx_types::{
@@ -9,7 +8,8 @@ use myctx_types::{
 };
 use serde_json::{Map, Value};
 
-use crate::store::logins::LoginBinding;
+use crate::connected_accounts::logins::LoginBinding;
+use crate::connected_accounts::syncs::AccountRevision;
 
 /// The login of a connected account. Opens only for the account, owner and server that it was encrypted for.
 #[derive(Debug, Clone)]

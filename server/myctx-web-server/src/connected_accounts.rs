@@ -16,9 +16,6 @@ use myctx_connector_host::Settings;
 use myctx_connector_host::accounts::{
     ConnectedAccountRecord, get_user_connected_account, list_user_connected_accounts,
 };
-use myctx_connector_host::store::{
-    delete_connected_account_with_audit, toggle_connected_account_enabled_with_audit,
-};
 use myctx_connector_host::sync::{
     ChangedMail, ConnectedAccountSyncEngine, PasswordAnswer, PasswordRequest, SavedPasswordList,
     SyncAuditContext, SyncOutcome,
@@ -37,6 +34,9 @@ pub use myctx_console_api::connected_accounts::{
 };
 use myctx_console_api::endpoints;
 use myctx_database::changes::open_request;
+use myctx_database::connected_accounts::accounts::{
+    delete_connected_account_with_audit, toggle_connected_account_enabled_with_audit,
+};
 use myctx_database::connected_accounts::assistants::{
     AssistantSettings, assistant_settings, set_account_access, set_assistant_account,
 };
@@ -493,7 +493,7 @@ async fn post_api_toggle_connected_account(
     let audit_meta = ui_audit(&auth);
 
     let Some(enabled) = toggle_connected_account_enabled_with_audit(
-        &state.connections,
+        &state.database,
         &session.caller().with_reason("Toggle connected account"),
         ConnectedAccountOwner::from(&auth),
         connected_account_id,
@@ -764,7 +764,7 @@ async fn delete_api_connected_account(
     let audit_meta = ui_audit(&auth);
 
     let deleted = delete_connected_account_with_audit(
-        &state.connections,
+        &state.database,
         &session.caller().with_reason("Delete connected account"),
         ConnectedAccountOwner::from(&auth),
         connected_account_id,

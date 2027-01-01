@@ -7,8 +7,9 @@ use myctx_connector_host::accounts::{
     ConnectedAccountChange, create_connected_account_with_limit, get_user_connected_account,
     list_user_connected_accounts, open_login, update_connected_account_tx,
 };
-use myctx_connector_host::store::delete_connected_account_with_audit;
 use myctx_connector_host::{Connections, Login, LoginChange, Settings};
+use myctx_database::Database;
+use myctx_database::connected_accounts::accounts::delete_connected_account_with_audit;
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
@@ -1289,12 +1290,25 @@ async fn check_accounts_that_do_not_open(env: &TestServer) -> Result<()> {
         let account = get_user_connected_account(&connections, &caller, id).await?;
         open_login(&account.context("the repaired account")?, &env.keys)?;
     }
-    assert!(delete_connected_account_with_audit(&connections, &caller, owner, id, audit).await?);
+    assert!(delete_connected_account_with_audit(&database(env), &caller, owner, id, audit).await?);
     Ok(())
 }
 
+fn database(env: &TestServer) -> Database {
+    Database::new(
+        env.pools.clone(),
+        env.keys.clone(),
+        env.config.server.trash_days,
+    )
+}
+
 fn connections(env: &TestServer) -> Connections {
-    Connections::new(env.pools.clone(), env.keys.clone(), mock_connectors())
+    Connections::new(
+        database(env),
+        env.pools.clone(),
+        env.keys.clone(),
+        mock_connectors(),
+    )
 }
 
 async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) -> Result<()> {

@@ -2,18 +2,19 @@
 
 use myctx_caller::{Caller, ServiceError};
 use myctx_connector_api::{Connector, Login, Settings};
+use myctx_database::connected_accounts::accounts;
 use myctx_database::connected_accounts::audit::{ConnectedAccountAuditMeta, ConnectedAccountOwner};
+use myctx_database::connected_accounts::record::{
+    self, AccountFields, ChangedConnectedAccount, CheckedSettings, DecidedLogin, LockedAccount,
+    NewConnectedAccount,
+};
 use myctx_sealing::Keys;
 use myctx_types::{AccountAccess, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind};
 
 use crate::Connections;
 use crate::error::service_error;
-use crate::store::{
-    self, AccountFields, ChangedConnectedAccount, CheckedSettings, DecidedLogin, LockedAccount,
-    NewConnectedAccount,
-};
 
-pub type ConnectedAccountRecord = store::ConnectedAccountRecord<Settings>;
+pub type ConnectedAccountRecord = record::ConnectedAccountRecord<Settings>;
 
 /// A new connected account, or a change of one. A new connected account needs a new login.
 pub struct ConnectedAccountChange {
@@ -61,7 +62,7 @@ pub async fn list_user_connected_accounts(
     connections: &Connections,
     caller: &Caller,
 ) -> Result<Vec<ConnectedAccountRecord>, ServiceError> {
-    store::list_user_connected_accounts(connections, caller)
+    accounts::list_user_connected_accounts(&connections.database, caller)
         .await?
         .into_iter()
         .map(|saved| connections.systems.read_account(saved))
@@ -73,7 +74,7 @@ pub async fn get_user_connected_account(
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
 ) -> Result<Option<ConnectedAccountRecord>, ServiceError> {
-    store::get_user_connected_account(connections, caller, connected_account_id)
+    accounts::get_user_connected_account(&connections.database, caller, connected_account_id)
         .await?
         .map(|saved| connections.systems.read_account(saved))
         .transpose()
@@ -85,6 +86,7 @@ pub async fn create_connected_account_with_limit(
         pools,
         keys,
         systems,
+        ..
     }: &Connections,
     caller: &Caller,
     owner: ConnectedAccountOwner<'_>,
@@ -120,7 +122,7 @@ pub async fn create_connected_account_with_limit(
         max_connected_accounts_per_user,
         assistant_access,
     };
-    let created = store::create_connected_account(
+    let created = accounts::create_connected_account(
         pools,
         keys,
         caller,
@@ -139,6 +141,7 @@ pub async fn update_connected_account_tx(
         pools,
         keys,
         systems,
+        ..
     }: &Connections,
     caller: &Caller,
     owner: ConnectedAccountOwner<'_>,
@@ -169,7 +172,7 @@ pub async fn update_connected_account_tx(
         enabled,
     };
     let mut username = None;
-    let updated = store::update_connected_account(
+    let updated = accounts::update_connected_account(
         pools,
         keys,
         caller,

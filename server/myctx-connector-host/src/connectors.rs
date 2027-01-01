@@ -3,12 +3,12 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use myctx_caller::ServiceError;
 use myctx_connector_api::{Connector, Settings};
+use myctx_database::connected_accounts::record;
 use myctx_types::ConnectorKind;
 use serde_json::Value;
 
 use crate::accounts::ConnectedAccountRecord;
 use crate::error::service_error;
-use crate::store;
 
 /// The systems that this server can connect to. The program that starts the server makes the list, because nothing
 /// here knows a single system.
@@ -32,7 +32,7 @@ impl Connectors {
     /// A saved connected account with the settings that its connector reads.
     pub fn read_account(
         &self,
-        saved: store::ConnectedAccountRecord<Value>,
+        saved: record::ConnectedAccountRecord<Value>,
     ) -> Result<ConnectedAccountRecord, ServiceError> {
         saved.with_settings(|kind, settings| self.read_settings(kind, settings))
     }

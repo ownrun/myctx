@@ -53,6 +53,7 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
             Database::new(pools.clone(), Keys::default(), 3),
         ),
         connections: Connections::new(
+            Database::new(pools.clone(), Keys::default(), 3),
             pools.clone(),
             Keys::default(),
             myctx_connector_host::Connectors::new([]),

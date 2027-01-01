@@ -9,6 +9,7 @@ use myctx_connector_api::{
 use myctx_database::access::approvals::use_approval;
 use myctx_database::access::sharing::has_readers_outside;
 use myctx_database::connected_accounts::audit::ConnectedAccountAuditAction;
+use myctx_database::connected_accounts::import_stats::{ConnectedAccountImportStats, import_stats};
 use myctx_database::connected_accounts::triage::deleted_imports_in_tx;
 use myctx_database::records::files::contents::add_blob;
 use myctx_database::records::imports::{
@@ -29,7 +30,6 @@ use myctx_types::{
 
 use crate::Connections;
 use crate::error::service_error;
-use crate::store::{ConnectedAccountImportStats, import_stats};
 use crate::sync::item::open_item;
 use crate::sync::types::{
     ImportEmailStatus, ImportOptions, ImportOutcome, ImportRequest, Original, SyncAuditContext,
@@ -541,7 +541,13 @@ pub async fn query_connected_account_import_stats(
     connected_account_ids: &[ConnectedAccountUuid],
 ) -> Result<HashMap<ConnectedAccountUuid, ConnectedAccountImportStats>, ServiceError> {
     let prefixes: Vec<_> = connections.systems.key_prefixes().collect();
-    import_stats(connections, auth, connected_account_ids, &prefixes).await
+    import_stats(
+        &connections.database,
+        auth,
+        connected_account_ids,
+        &prefixes,
+    )
+    .await
 }
 
 enum ImportPreflight {

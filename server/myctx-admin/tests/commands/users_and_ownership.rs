@@ -16,6 +16,7 @@ use myctx_connector_host::accounts::{
     open_login, update_connected_account_tx,
 };
 use myctx_connector_host::{Connections, Login, LoginChange};
+use myctx_database::Database;
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
@@ -303,7 +304,16 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         .await?;
     tx.commit().await?;
 
-    let connections = Connections::new(env.pools.clone(), env.keys.clone(), mock_connectors());
+    let connections = Connections::new(
+        Database::new(
+            env.pools.clone(),
+            env.keys.clone(),
+            env.config.server.trash_days,
+        ),
+        env.pools.clone(),
+        env.keys.clone(),
+        mock_connectors(),
+    );
     let settings = connections
         .check_settings(
             ConnectorKind::Imap,

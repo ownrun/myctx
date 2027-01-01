@@ -95,7 +95,7 @@ impl ConnectedAccountSyncEngine {
                 max_file_bytes: options.max_blob_bytes.min(options.max_message_bytes as u64),
             },
             options,
-            connections: Connections::new(pools.clone(), keys.clone(), systems),
+            connections: Connections::new(database.clone(), pools.clone(), keys.clone(), systems),
             database,
             claims: SyncClaims::new(pools.clone()),
             pools,
