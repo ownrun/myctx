@@ -168,6 +168,13 @@ pub(super) fn service_error(err: ConnectedAccountError) -> ServiceError {
     }
 }
 
+/// What an assistant hears of one mail in an answer that is no error itself. So nobody else logs its cause.
+fn text_of_one(err: ConnectedAccountError) -> String {
+    let err = service_error(err);
+    err.log_hidden_cause();
+    text_for_assistant(&err)
+}
+
 fn parse_items(items: Vec<String>) -> Result<Vec<ConnectedAccountItem>, ServiceError> {
     Ok(items
         .into_iter()
@@ -452,9 +459,7 @@ pub async fn manage_mail(
                 item,
                 result: one.state,
                 new_item: one.new_item,
-                error: one
-                    .error
-                    .map(|error| text_for_assistant(&service_error(error))),
+                error: one.error.map(text_of_one),
             })
             .collect(),
     })
@@ -513,9 +518,7 @@ pub async fn save_mail_draft(
         cc: saved.cc,
         subject: saved.subject,
         result: saved.state,
-        error: saved
-            .error
-            .map(|error| text_for_assistant(&service_error(error))),
+        error: saved.error.map(text_of_one),
     })
 }
 
@@ -525,7 +528,12 @@ pub async fn manage_connected_account(
     input: ManageConnectedAccountInput,
 ) -> Result<CallToolResult, ServiceError> {
     let (enabled, closed) = may_use(deps, auth, &WRITE).await?;
-    if let Some(id) = parse_opt_uuid(input.account_id.as_deref(), "account_id")? {
+    // These two take only `items`, and say so. Another answer would send the assistant to ask for the account.
+    let only_items = matches!(
+        input.action,
+        ManageConnectedAccountAction::Dismiss | ManageConnectedAccountAction::Undismiss
+    );
+    if !only_items && let Some(id) = parse_opt_uuid(input.account_id.as_deref(), "account_id")? {
         closed.check(id)?;
     }
 
@@ -611,9 +619,12 @@ async fn manage_connected_account_setup_link(
     };
     let checked = match kind {
         Some(ConnectorKind::Paperless) => paperless::check(&deps.connections, &entered)?,
-        None | Some(ConnectorKind::Imap | ConnectorKind::Bitwarden) => mail::check(&entered)?,
+        None | Some(ConnectorKind::Imap | ConnectorKind::Bitwarden) => {
+            mail::check(&deps.connections, &entered)?
+        }
     };
-    let secret = match kind.or(existing.map(|connected_account| connected_account.kind)) {
+    let shown_kind = kind.or(existing.map(|connected_account| connected_account.kind));
+    let secret = match shown_kind {
         Some(ConnectorKind::Paperless) => paperless::SECRET,
         None | Some(ConnectorKind::Imap | ConnectorKind::Bitwarden) => mail::SECRET,
     };
@@ -661,7 +672,7 @@ async fn manage_connected_account_setup_link(
             enc_key_id: None,
             details: json!({
                 "mode": mode,
-                "kind": kind.map(ConnectorKind::as_str),
+                "kind": shown_kind.map(ConnectorKind::as_str),
                 "host": audit_host,
                 "base_url": audit_base_url,
             }),
@@ -669,6 +680,11 @@ async fn manage_connected_account_setup_link(
     )
     .await;
 
+    let there = if account_id.is_some() {
+        "change the settings".to_owned()
+    } else {
+        format!("review the pre-filled settings and enter their {secret}")
+    };
     let base = &deps.options.public_base_url;
     json_success(&ManageConnectedAccountSetupLinkOutput {
         action: input.action.as_str(),
@@ -676,7 +692,7 @@ async fn manage_connected_account_setup_link(
         expires_at,
         mode,
         instructions: format!(
-            "Share this link with the user. It expires in 15 minutes, is single-use, and is bound to their account. They will sign in with their Passkey, review the pre-filled settings, and enter their {secret} directly in the browser."
+            "Share this link with the user. It ends at `expires_at`, is single-use, and is bound to their account. They will sign in with their passkey, then {there} directly in the browser."
         ),
     })
 }
@@ -892,6 +908,8 @@ async fn manage_connected_account_triage(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read as _;
+
     use rstest::rstest;
 
     use super::*;
@@ -952,6 +970,35 @@ mod tests {
                 (code, heard)
             );
         });
+    }
+
+    #[test]
+    fn the_cause_for_one_mail_is_only_in_the_log() -> anyhow::Result<()> {
+        let (mut logs, writer) = std::io::pipe()?;
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::sync::Arc::new(writer))
+            .finish();
+        let failed = ConnectedAccountError::Internal(anyhow::anyhow!("the task stopped"));
+        let heard = tracing::subscriber::with_default(subscriber, || text_of_one(failed));
+        let mut log = String::new();
+        logs.read_to_string(&mut log)?;
+        assert_eq!(heard, "An internal server error occurred.");
+        assert!(log.contains("the task stopped"), "{log}");
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::small("https://paperless.example", true)]
+    #[case::mixed("Https://paperless.example", true)]
+    #[case::without_tls("HTTP://paperless.example", true)]
+    #[case::other_scheme("imap://mail.example", false)]
+    #[case::a_host("https.example", false)]
+    fn only_an_address_of_a_web_server_is_for_paperless(
+        #[case] entered: &str,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(paperless::is_address(entered), expected);
     }
 
     fn mailbox() -> anyhow::Result<MyAccount> {

@@ -706,6 +706,13 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     let changed = set_account("ask").await?;
     assert_eq!(changed["connected_account"]["assistant_access"], "ask");
     all_refused(&jwt, "ACCOUNT_NOT_ALLOWED").await?;
+    // To dismiss takes no account at all, so it does not send the assistant to ask for this one.
+    let dismiss = json!({ "action": "dismiss", "account_id": mailbox, "items": [item] });
+    let refused = env
+        .tool_err(&jwt, "manage_connected_account", dismiss, "INVALID_INPUT")
+        .await?;
+    let says = json_str(&refused["error"], "message")?;
+    assert!(says.contains("only accepts `items`"), "{says}");
     assert_eq!(
         account(&jwt).await?,
         json!({ "id": mailbox, "kind": "imap", "name": seen["name"], "access": "ask" })
