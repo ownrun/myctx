@@ -21,7 +21,7 @@ A person keeps a copy of the main key offline.
 | Way | In the config | After a crash or a restart | Protects |
 | --- | --- | --- | --- |
 | 1. Plain config. **The default** | Secrets as plain text | Runs again by itself | Nothing, if somebody reads the disk or the config |
-| 2. Encrypted, and the key is on the server | An encrypted part. `--main-key-file` names the key, for example from systemd | Runs again by itself | A copy of the config. With a TPM also a stolen disk, but not a stolen server |
+| 2. Encrypted, and the key is on the server | An encrypted part. `--main-key-file` names the key, for example from systemd | Runs again by itself | A copy of the config, but not the disk. Where there is a TPM, it can also protect the disk |
 | 3. Encrypted, and the key comes from outside | An encrypted part and `unlock_listen` | Waits until somebody sends the key again | A stolen disk and a stolen server |
 
 - **From 1 to 2 or 3,** in this order. The data does not change:
@@ -346,19 +346,38 @@ With a plain config, the disk also opens everything that is on it.
 
 <a name="rented"></a>
 
-**On a rented server, such as a VM in a public cloud,** the provider has the disk, the memory and the snapshots. So myctx has levels, and the first and the third work on every VM:
+**On a rented server, such as a VM in a public cloud,** the provider has the disk, the memory and the snapshots. myctx does not assume a TPM there, because [not every provider has one](https://docs.hetzner.com/cloud/servers/faq/). **So a second VM controls the start:** it has the main key, and sends it in the third way.
 
-| Level | What you do | After a restart | It also protects from |
-| --- | --- | --- | --- |
-| 1 | A plain config, as the default | Runs again by itself | Nothing more |
-| 2 | The second way, with the key in the TPM of the VM | Runs again by itself | Somebody with a copy of the disk or a snapshot of it. Not the provider, who runs this TPM |
-| 3 | The third way, with the key from another machine | Waits for the key | The same, on every VM, and the key is nowhere at the provider while myctx is off |
-| 4 | The third way on a confidential VM. The other machine first checks what the processor signs | Waits for the key | Also a provider who looks into the memory or changes the system |
+```mermaid
+flowchart LR
+    accTitle: Two VMs at two providers
+    accDescr: The server is a VM at the first provider. Its disk has the encrypted config, but not the main key. The second VM is at another provider. It has the main key, but not the config. It sends the main key at each start. So neither provider can open the secrets from the disk alone.
+    subgraph B["Second VM, provider B"]
+        MK["Main key"]
+    end
+    subgraph A["Server, provider A"]
+        C["Encrypted config,<br/>data"]
+    end
+    MK -- "at each start,<br/>over SSH" --> C
+    classDef key fill:#dbeafe,stroke:#1d4ed8,color:#111827
+    classDef data fill:#dcfce7,stroke:#15803d,color:#111827
+    class MK key
+    class C data
+```
 
-- **We recommend level 3 on a rented server.** Level 2 needs a TPM, and [not every provider has one](https://docs.hetzner.com/cloud/servers/faq/).
-- **Level 4 is not part of this decision.** It can come later, because only the other machine has to check more before it sends the key. Some clouds can do this check with [their own key service](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/nitrotpm-attestation.html).
-- **No level hides ordinary notes on the disk.** They are readable in the database. Whoever wants to protect them too encrypts the disk, and opens it at each start with a key from outside. The system does that, not myctx. An encrypted config then still protects the copies of the config and its backups.
-- **No level stops somebody with root while myctx runs.**
+| Somebody has | What they can open |
+| --- | --- |
+| The disk or a snapshot of the server | No secret of the config |
+| The disk or a snapshot of the second VM | Nothing. It has the main key, but no config |
+| Both, for example because both are in one account | All secrets |
+| The memory of the running server, as its provider can have | All secrets |
+
+- **The second VM is at another provider, or at least in another account.** It can be very small, and one can serve several servers. A computer at home works too.
+- **It can only ask for the status and send the key.** So it cannot read the config or the data of the server.
+- **If it is off, a running myctx goes on.** Only the next start has to wait, or a person sends the key. Two such VMs are possible.
+- **A TPM or a confidential VM can add more where there is one,** also against a provider who looks into the memory. Nothing here needs them, and they are not part of this decision.
+- **Ordinary notes stay readable on the disk of the server.** They are in the database. Whoever wants to protect them too encrypts the disk, and opens it at each start with a key from outside, which the second VM can also send. The system does that, not myctx. An encrypted config then still protects the copies of the config and its backups.
+- **Nothing here stops somebody with root while myctx runs.**
 
 <a name="beside"></a>
 

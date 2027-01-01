@@ -7,7 +7,8 @@ Here the secrets in `config.toml` are encrypted, and the main key is never on th
 **You need:**
 
 - The encrypted part in [`config.toml`](../decisions/0025-key-from-outside.md#config), and a copy of the main key that is not on either machine.
-- Another machine that is always on and in another place, such as a small computer at home. It has the main key, so nobody else uses it, and nobody can log in to it from the server.
+- Another machine that is always on, such as a small VM or a computer at home. **Put a VM at another provider, or at least in another account.** Then nobody has both the encrypted config and the main key. Use this machine for nothing else, and let nobody log in to it from the server.
+- No TPM and no special VM.
 - `age` 1.3.0 or newer on that machine, and `curl` on the server.
 
 ## How it works
