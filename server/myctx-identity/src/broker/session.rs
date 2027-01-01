@@ -112,6 +112,22 @@ impl WebSessionUser {
     }
 }
 
+/// A session that can only be signed out. It may need a new check of its groups, so it gives nobody a [`Caller`].
+#[derive(Debug, Clone)]
+pub struct SessionToEnd(Box<WebSessionUser>);
+
+impl SessionToEnd {
+    pub fn user_id(&self) -> UserId {
+        self.0.user_id
+    }
+}
+
+impl From<WebSessionUser> for SessionToEnd {
+    fn from(session: WebSessionUser) -> Self {
+        Self(Box::new(session))
+    }
+}
+
 /// Typed failure returned by `OAuthState::verify_web_session` so Console `/api/*` can distinguish
 /// normal unauthenticated requests from stale group-eligibility sessions requiring re-auth, and from a database that does
 /// not answer.
@@ -121,8 +137,7 @@ pub enum ConsoleSessionError {
     Unauthorized,
     #[error("Sign in again to confirm eligibility")]
     EligibilityRecheckRequired {
-        /// Only to sign out. Until the new check, the person may do nothing else with it.
-        session: Box<WebSessionUser>,
+        session: SessionToEnd,
         reauth_url: String,
     },
     /// The session may well be valid, so nobody has to sign in again.
@@ -330,7 +345,7 @@ impl OAuthState {
                 .unwrap_or(SignedDuration::MAX);
             if now.duration_since(session.eligibility_checked_at) > recheck_ttl {
                 return Err(ConsoleSessionError::EligibilityRecheckRequired {
-                    session: Box::new(user),
+                    session: user.into(),
                     reauth_url: format!("/login?provider={}", prov.options.id.as_str()),
                 });
             }
@@ -355,7 +370,10 @@ impl OAuthState {
 
     /// Revoke the current browser session, record `SessionLogout` audit, and optionally return an
     /// RP-Initiated Logout redirect URL if the session's provider enables `rp_initiated_logout`.
-    pub async fn logout_web_session(&self, session: &WebSessionUser) -> Result<Option<String>> {
+    pub async fn logout_web_session(
+        &self,
+        SessionToEnd(session): &SessionToEnd,
+    ) -> Result<Option<String>> {
         let provider = self.resolve_provider_by_issuer(&session.oidc_issuer);
         let event = NewAuthAuditEvent {
             user_id: Some(session.user_id),
@@ -368,7 +386,7 @@ impl OAuthState {
         // `false` means that somebody else ended it since the check, which is as good.
         revoke_my_web_session(&self.pools, &session.caller(), session.session_id, &event)
             .await
-            .context("failed revoking web session")?;
+            .with_context(|| format!("failed revoking web session {}", session.session_id))?;
 
         if let Some(prov) = provider
             && prov.options.rp_initiated_logout
