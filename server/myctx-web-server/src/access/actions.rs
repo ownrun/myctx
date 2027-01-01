@@ -9,8 +9,8 @@ use myctx_database::access::actions::{self, ActionsFilter};
 use myctx_database::connected_accounts::mail_changes::mails_of_calls;
 use myctx_types::CallAction;
 
-use super::views::action_view;
 use crate::ConsoleState;
+use crate::access::views::action_view;
 use crate::http::{ApiResult, ConsoleRouter, EndpointRouter as _, no_cache_json, parse_query};
 use crate::session::Session;
 

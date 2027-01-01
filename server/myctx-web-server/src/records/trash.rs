@@ -15,14 +15,14 @@ use myctx_database::records::trash;
 use myctx_identity::WebSessionUser;
 use myctx_types::{AssistantAction, AuditReason, Sha256Hex};
 
-use super::mutations::{parse_version, reason_or_default, records_to_change};
-use super::views::trash_view;
 use crate::ConsoleState;
 use crate::access::sharing::change;
 use crate::http::EndpointRouter as _;
 use crate::http::{
     ApiResult, ConsoleRouter, no_cache_json, parse_document_id, parse_json, parse_query,
 };
+use crate::records::mutations::{parse_version, reason_or_default, records_to_change};
+use crate::records::views::trash_view;
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {

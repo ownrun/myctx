@@ -7,7 +7,7 @@ use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordText, RecordUuid, Tex
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::files::{DownloadInfo, FileContentsInfo, FileLinkInfo, NoPicture};
+use crate::schema::records::files::{DownloadInfo, FileContentsInfo, FileLinkInfo, NoPicture};
 
 pub const DEFAULT_GET_TEXT_CHARS: u32 = 12_000;
 

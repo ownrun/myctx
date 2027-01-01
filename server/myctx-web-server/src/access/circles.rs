@@ -22,8 +22,8 @@ use myctx_types::{
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::sharing::change;
 use crate::ConsoleState;
+use crate::access::sharing::change;
 use crate::http::EndpointRouter as _;
 use crate::http::api_json;
 use crate::http::{ApiResult, ConsoleRouter, parse_json, parse_query};

@@ -9,7 +9,7 @@ use nutype::nutype;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::access::sharing::CannotSeeOutput;
+use crate::schema::access::sharing::CannotSeeOutput;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

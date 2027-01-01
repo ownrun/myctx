@@ -16,8 +16,8 @@ use myctx_types::{
     Sha256Hex, ShareWith,
 };
 
-use super::views::{access_changed_view, confirm_view};
 use crate::ConsoleState;
+use crate::access::views::{access_changed_view, confirm_view};
 use crate::http::{ApiErr, ApiResult, bad_request, no_cache_json, parse_json};
 use crate::http::{ConsoleRouter, EndpointRouter as _};
 use crate::records::mutations::{reason_or_default, records_to_change};
