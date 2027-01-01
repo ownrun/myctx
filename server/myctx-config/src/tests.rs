@@ -49,14 +49,6 @@ fn encrypted_stores(names: &[&StoreName]) -> BTreeMap<StoreName, ClassicalKeys> 
         .collect()
 }
 
-fn minimal_secrets() -> RuntimeSecrets {
-    RuntimeSecrets {
-        db_url: "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
-        main_key: None,
-        store_identities: HashMap::new(),
-    }
-}
-
 #[test]
 fn single_provider_shorthand_and_defaults_parse() -> Result<()> {
     let toml = r#"
@@ -72,7 +64,7 @@ scopes = ["openid", "profile", "email", "groups"]
 registration = "group"
 allowed_groups = ["myctx"]
 "#;
-    let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
+    let cfg = Config::from_toml_and_secrets(toml, RuntimeSecrets::default())?;
     assert_eq!(
         cfg.server.public_base_url_trimmed(),
         "https://ctx.example.com"
@@ -139,7 +131,7 @@ client_id = "myctx-console"
 internal_url = "http://rauthy:8085"
 forward_public_host = true
 "#;
-    let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
+    let cfg = Config::from_toml_and_secrets(toml, RuntimeSecrets::default())?;
     assert_eq!(
         cfg.server.canonical_allowed_origins(),
         &["https://app.example.com".to_string()]
@@ -239,7 +231,7 @@ client_id = "lc"
 
     legacy_cases.iter().enumerate().for_each(|(idx, toml)| {
         assert!(
-            Config::from_toml_and_secrets(toml, minimal_secrets()).is_err(),
+            Config::from_toml_and_secrets(toml, RuntimeSecrets::default()).is_err(),
             "legacy case #{idx} should have been rejected"
         );
     });
@@ -255,7 +247,7 @@ fn toml_with(client: &str, external: &str) -> String {
 
 fn auth_with(client: &str, external: &str) -> Result<AuthConfig> {
     let toml = toml_with(client, external);
-    Ok(Config::from_toml_and_secrets(&toml, minimal_secrets())?.auth)
+    Ok(Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())?.auth)
 }
 
 const INTROSPECT: &str = "introspect = true\nintrospection_client_id = \"rs\"\n";
@@ -359,7 +351,7 @@ client_id = "lc"
                 r#"registration = "group""#,
                 ""
             ),
-            minimal_secrets()
+            RuntimeSecrets::default()
         )
         .is_err()
     );
@@ -378,7 +370,7 @@ client_id = "lc"
         assert!(
             Config::from_toml_and_secrets(
                 &make(bad_issuer, r#"registration = "anyone""#, ""),
-                minimal_secrets()
+                RuntimeSecrets::default()
             )
             .is_err(),
             "expected {bad_issuer} to fail under registration = anyone"
@@ -397,7 +389,7 @@ scopes_supported = ["context:read", "console:full"]
 required_scopes = ["context:read"]
 "#
             ),
-            minimal_secrets()
+            RuntimeSecrets::default()
         )
         .is_err()
     );
@@ -414,7 +406,7 @@ scopes_supported = ["myctx"]
 required_scopes = ["myctx"]
 "#
             ),
-            minimal_secrets()
+            RuntimeSecrets::default()
         )
         .is_err()
     );
@@ -431,7 +423,7 @@ scopes_supported = ["context:read", "context:write"]
 required_scopes = ["context:write"]
 "#
             ),
-            minimal_secrets()
+            RuntimeSecrets::default()
         )
         .is_err()
     );
@@ -448,7 +440,7 @@ scopes_supported = ["context:read"]
 required_scopes = ["context:read", "context:write"]
 "#
             ),
-            minimal_secrets()
+            RuntimeSecrets::default()
         )
         .is_err()
     );
@@ -465,7 +457,7 @@ required_scopes = ["context:read", "context:write"]
         assert!(
             Config::from_toml_and_secrets(
                 &make("https://auth.example.com/auth/v1", "", bad_sessions),
-                minimal_secrets()
+                RuntimeSecrets::default()
             )
             .is_err(),
             "expected {bad_sessions} to fail"
@@ -498,7 +490,7 @@ provider = "rauthy"
 scopes_supported = ["openid", "profile", "email", "groups", "context:read", "context:write", "vault:read", "vault:write", "offline_access"]
 required_scopes = ["context:read", "context:write"]
 "#;
-    let cfg = Config::from_toml_and_secrets(multi, minimal_secrets())?;
+    let cfg = Config::from_toml_and_secrets(multi, RuntimeSecrets::default())?;
     assert_eq!(cfg.auth.providers.len(), 2);
     assert_eq!(cfg.auth.external_as_provider().id_str(), "rauthy");
     assert!(cfg.auth.external_as_provider().backchannel_logout);
@@ -570,7 +562,7 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
     let main_example_path = repo_root.join("self-hosting/config.toml");
     let main_toml = fs::read_to_string(&main_example_path)
         .with_context(|| format!("missing {}", main_example_path.display()))?;
-    let main_cfg = Config::from_toml_and_secrets(&main_toml, minimal_secrets())?;
+    let main_cfg = Config::from_toml_and_secrets(&main_toml, RuntimeSecrets::default())?;
     assert_eq!(main_cfg.auth.external_as.provider_id.as_str(), "rauthy");
     assert_eq!(
         main_cfg.auth.external_as.required_scopes,
@@ -587,10 +579,19 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
 
     // 2. Rauthy external-AS integration config + bootstrap JSON files must parse and cross-check.
     let rauthy_dir = repo_root.join("demo");
-    let rauthy_toml_path = rauthy_dir.join("myctx.toml");
-    let rauthy_toml = fs::read_to_string(&rauthy_toml_path)
-        .with_context(|| format!("missing {}", rauthy_toml_path.display()))?;
-    let rauthy_cfg = Config::from_toml_and_secrets(&rauthy_toml, minimal_secrets())?;
+    let compose = fs::read_to_string(rauthy_dir.join("docker-compose.yml"))?;
+    // The lines under this variable, without their indentation.
+    let (_, inline) = compose
+        .split_once("MYCTX_CONFIG_TOML: |\n")
+        .context("the demo has no settings")?;
+    let rauthy_toml: String = inline
+        .split_inclusive('\n')
+        .map_while(|line| {
+            line.strip_prefix("        ")
+                .or((line == "\n").then_some(line))
+        })
+        .collect();
+    let rauthy_cfg = Config::from_toml_and_secrets(&rauthy_toml, RuntimeSecrets::default())?;
     assert_eq!(
         rauthy_cfg.auth.external_as.required_scopes.join(" "),
         "context:read context:write"
@@ -627,7 +628,7 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
             if AuthScope::parse_external(supported).is_some() {
                 assert!(
                     scope_names.contains(&supported.as_str()),
-                    "myctx.toml scope {supported:?} missing from bootstrap/scopes.json"
+                    "scope {supported:?} of the demo is missing from bootstrap/scopes.json"
                 );
             }
         });
@@ -729,7 +730,7 @@ required_scopes = ["context:read"]
 
 /// Each of these stores is encrypted and has a private key.
 fn store_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
-    let mut secrets = minimal_secrets();
+    let mut secrets = RuntimeSecrets::default();
     stores.iter().try_for_each(|name| {
         let keys = test_identities()?;
         secrets
@@ -786,7 +787,7 @@ fn legacy_blob_dir_synthesizes_local_store_and_rejects_conflicts() -> anyhow::Re
 blob_dir = "/tmp/myctx-cfg-test-blobs"
 "#,
         ),
-        minimal_secrets(),
+        RuntimeSecrets::default(),
     )?;
     assert_eq!(cfg.files.default_store.as_str(), "local");
     assert_eq!(cfg.files.stores.len(), 1);
@@ -811,7 +812,7 @@ blob_dir = "/tmp/new"
 "#,
     );
     assert!(
-        Config::from_toml_and_secrets(&conflicting, minimal_secrets())
+        Config::from_toml_and_secrets(&conflicting, RuntimeSecrets::default())
             .err()
             .is_some_and(|e| e.to_string().contains("conflicting files configuration"))
     );
@@ -830,7 +831,7 @@ blob_dir = "/tmp/b"
 "#,
     );
     assert!(
-        Config::from_toml_and_secrets(&two_locals, minimal_secrets())
+        Config::from_toml_and_secrets(&two_locals, RuntimeSecrets::default())
             .err()
             .is_some_and(|e| e.to_string().contains("at most one plaintext local store"))
     );
@@ -1266,9 +1267,10 @@ fn a_store_has_its_own_private_keys_before_the_shared_ones() -> anyhow::Result<(
     ]);
     let lookup = |k: &str| env_map.get(k).map(|v| (*v).to_string());
 
-    let mut secrets = minimal_secrets();
-    secrets.store_identities =
-        find_all_store_identities(&encrypted_stores(&[&myb2, &my_r2]), &lookup)?;
+    let secrets = RuntimeSecrets {
+        store_identities: find_all_store_identities(&encrypted_stores(&[&myb2, &my_r2]), &lookup)?,
+        ..Default::default()
+    };
     assert_eq!(public_keys(secrets.store_identities(&myb2))?, [b2_public]);
     assert_eq!(
         public_keys(secrets.store_identities(&my_r2))?,
@@ -1276,10 +1278,27 @@ fn a_store_has_its_own_private_keys_before_the_shared_ones() -> anyhow::Result<(
     );
 
     let shown = format!("{secrets:?}");
-    assert!(shown.contains("myb2") && shown.contains("[REDACTED]"));
+    assert!(shown.contains("myb2"), "{shown}");
     [&b2_private, &shared_private]
         .into_iter()
         .for_each(|private| assert!(!shown.contains(private.as_ref().expose()), "{shown}"));
+    Ok(())
+}
+
+#[rstest]
+#[case::number("7341", "invalid server.db_url: must be a text in quotes")]
+#[case::empty("\"\"", "invalid server.db_url: it is empty")]
+fn a_wrong_address_of_the_database_is_refused(
+    #[case] entered: &str,
+    #[case] reason: &str,
+) -> Result<()> {
+    let error = test_config(
+        &format!("db_url = {entered}"),
+        "",
+        RuntimeSecrets::default(),
+    );
+    let shown = format!("{:#}", error.err().context("it was accepted")?);
+    assert!(shown.contains(reason) && !shown.contains("7341"), "{shown}");
     Ok(())
 }
 
@@ -1388,7 +1407,7 @@ blob_dir = "/tmp/lc-blobs"
     };
 
     // Defaults and byte-limit helpers at K = 64
-    let default_cfg = Config::from_toml_and_secrets(&base(""), minimal_secrets())?;
+    let default_cfg = Config::from_toml_and_secrets(&base(""), RuntimeSecrets::default())?;
     assert_eq!(
         default_cfg.files.multipart_session_ttl.into_inner(),
         Duration::from_secs(86_400)
@@ -1404,7 +1423,7 @@ blob_dir = "/tmp/lc-blobs"
         &base(
             "multipart_session_ttl = \"60s\"\nmultipart_strict_mime_allowlist = true\nmultipart_chunks_per_part = 5\nmax_proxied_chunks_per_part = 5119\n",
         ),
-        minimal_secrets(),
+        RuntimeSecrets::default(),
     )?;
     assert_eq!(
         custom_cfg.files.multipart_session_ttl.into_inner(),
@@ -1427,7 +1446,7 @@ blob_dir = "/tmp/lc-blobs"
     .into_iter()
     .for_each(|bad| {
         assert!(
-            Config::from_toml_and_secrets(&base(bad), minimal_secrets()).is_err(),
+            Config::from_toml_and_secrets(&base(bad), RuntimeSecrets::default()).is_err(),
             "expected config error for: {bad:?}"
         );
     });
@@ -1758,7 +1777,7 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
         (
             "missing age identities in strict mode",
             local_enc_toml("local_enc", "/tmp/lc-missing-id", &sid, &pq, "pq-required"),
-            minimal_secrets(),
+            RuntimeSecrets::default(),
             Some("missing age private identities"),
         ),
     ];
@@ -1942,24 +1961,12 @@ fn each_command_loads_only_the_private_keys_that_it_needs() -> anyhow::Result<()
     };
 
     // blobs CLI with require_identities=false (gc-blobs) succeeds without reading any identity files
-    let gc_cfg = Config::from_toml_for_blobs_cli_with_env(
-        &strict_toml,
-        "postgres://context@localhost/context".into(),
-        false,
-        None,
-        missing,
-    )?;
+    let gc_cfg = Config::from_toml_for_blobs_cli_with_env(&strict_toml, false, None, missing)?;
     assert!(gc_cfg.secrets.store_identities(&local_enc).is_none());
     assert!(gc_cfg.secrets.store_identities(&myb2).is_none());
 
     // blobs CLI with require_identities=true loads identities for BOTH local_enc and myb2
-    let verify_cfg = Config::from_toml_for_blobs_cli_with_env(
-        &strict_toml,
-        "postgres://context@localhost/context".into(),
-        true,
-        None,
-        lookup,
-    )?;
+    let verify_cfg = Config::from_toml_for_blobs_cli_with_env(&strict_toml, true, None, lookup)?;
     assert_eq!(
         public_keys(verify_cfg.secrets.store_identities(&local_enc))?,
         std::slice::from_ref(&local_public)
@@ -2086,7 +2093,7 @@ default_scopes = [
   "sources:write",
 ]
 "#;
-    let cfg = Config::from_toml_and_secrets(valid_toml, minimal_secrets())?;
+    let cfg = Config::from_toml_and_secrets(valid_toml, RuntimeSecrets::default())?;
     assert_eq!(
         cfg.auth.external_as.scopes_supported,
         vec!["openid", "email", "groups", "sources:read", "sources:write"]
@@ -2140,7 +2147,7 @@ required_scopes = ["openid"]
 "#
         );
         assert!(
-            Config::from_toml_and_secrets(&toml, minimal_secrets()).is_err(),
+            Config::from_toml_and_secrets(&toml, RuntimeSecrets::default()).is_err(),
             "expected config error for {bad}"
         );
     });
@@ -2228,7 +2235,7 @@ default_poll_interval = "10m"
 [worker]
 poll_interval = "5s"
 "#;
-    let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
+    let cfg = Config::from_toml_and_secrets(toml, RuntimeSecrets::default())?;
     assert_eq!(
         cfg.server.db_statement_timeout.into_inner(),
         Duration::from_millis(1500)
@@ -2284,7 +2291,7 @@ poll_interval = "5s"
     .into_iter()
     .for_each(|legacy| {
         assert!(
-            Config::from_toml_and_secrets(legacy, minimal_secrets()).is_err(),
+            Config::from_toml_and_secrets(legacy, RuntimeSecrets::default()).is_err(),
             "expected legacy key rejection for:\n{legacy}"
         );
     });
@@ -2313,7 +2320,7 @@ introspection_client_secret = "DEMO-introspect"
 scopes_supported = ["openid", "email", "groups"]
 required_scopes = ["openid"]
 "#;
-    let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
+    let cfg = Config::from_toml_and_secrets(toml, RuntimeSecrets::default())?;
 
     assert_eq!(
         cfg.server.public_base_url_trimmed(),
@@ -2341,7 +2348,7 @@ fn the_old_names_of_the_connected_account_settings_mean_the_new_ones() -> anyhow
         let toml = format!(
             "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n{connectors}"
         );
-        Config::from_toml_and_secrets(&toml, minimal_secrets())
+        Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())
     };
     let rest =
         "enabled = false\npoll_tick = \"45s\"\nallowed_private_hosts = [\"mail.example.com\"]\n";
@@ -2385,7 +2392,7 @@ fn the_old_names_of_the_connected_account_settings_mean_the_new_ones() -> anyhow
 
 #[test]
 fn an_error_of_toml_says_where_it_is() {
-    let error = Config::from_toml_and_secrets("[server]\n\n  wrong = 1", minimal_secrets())
+    let error = Config::from_toml_and_secrets("[server]\n\n  wrong = 1", RuntimeSecrets::default())
         .err()
         .map(|err| format!("{err:#}"))
         .unwrap_or_default();
@@ -2401,7 +2408,7 @@ fn an_allowed_private_host_that_is_none_is_refused_without_showing_it() -> anyho
         let toml = format!(
             "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[connectors]\nallowed_private_hosts = {hosts}"
         );
-        Config::from_toml_and_secrets(&toml, minimal_secrets())
+        Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())
     };
     let good = load(r#"[" Mail.Example ", "10.0.0.7", "[fd00::1]", "fd00::2"]"#)?;
     assert_eq!(good.connectors.allowed_private_hosts.len(), 4);
@@ -2474,7 +2481,7 @@ required_scopes = ["context:read"]
 
 /// What the administrator sees when the server does not start.
 fn refusal(sections: &str) -> Result<String> {
-    let refused = test_config("", sections, minimal_secrets()).err();
+    let refused = test_config("", sections, RuntimeSecrets::default()).err();
     let error = refused.with_context(|| format!("accepted: {sections}"))?;
     Ok(format!("{error:?}"))
 }
@@ -2516,7 +2523,7 @@ fn a_setting_has_a_limit(
 ) -> Result<()> {
     accepted.iter().try_for_each(|value| {
         let lines = format!("[{table}]\n{setting} = {value}");
-        test_config("", &lines, minimal_secrets()).map(drop)
+        test_config("", &lines, RuntimeSecrets::default()).map(drop)
     })?;
     refused.iter().try_for_each(|(value, text)| {
         let error = refusal(&format!("[{table}]\n{setting} = {value}"))?;
@@ -2536,7 +2543,13 @@ fn a_setting_of_the_database_has_a_limit(
     #[case] accepted: &[&str],
     #[case] refused: &[(&str, &str)],
 ) -> Result<()> {
-    let load = |value: &str| test_config(&format!("{setting} = {value}"), "", minimal_secrets());
+    let load = |value: &str| {
+        test_config(
+            &format!("{setting} = {value}"),
+            "",
+            RuntimeSecrets::default(),
+        )
+    };
     accepted
         .iter()
         .try_for_each(|value| load(value).map(drop))?;
@@ -2552,7 +2565,7 @@ fn a_setting_of_the_database_has_a_limit(
 fn both_pools_together_stay_below_the_limit_of_the_proxy() {
     let load = |main: u32, files: u32| {
         let server = format!("db_max_connections = {main}\ndb_file_pool_connections = {files}");
-        test_config(&server, "", minimal_secrets())
+        test_config(&server, "", RuntimeSecrets::default())
     };
     assert!(load(18, 2).is_ok());
     assert!(load(18, 3).is_err());
@@ -2640,38 +2653,22 @@ fn s3_store_changed(from: &str, to: &str) -> Result<Config> {
 
 #[cfg(unix)]
 #[rstest]
-#[case::main_key("MYCTX_MAIN_KEY_FILE", false)]
-#[case::store_keys("MYCTX_STORE_MYB2_IDENTITIES_FILE", false)]
-#[case::shared_store_keys("MYCTX_BLOBS_IDENTITIES_FILE", false)]
-// `prepare.py` writes this file with mode 0444, because the user in the container is not its owner.
-#[case::database("MYCTX_DB_URL_FILE", true)]
-fn a_secret_that_others_can_read_is_refused_at_the_start(
-    #[case] variable: &str,
-    #[case] may_be_open: bool,
-) -> Result<()> {
+#[case::main_key("MYCTX_MAIN_KEY_FILE")]
+#[case::store_keys("MYCTX_STORE_MYB2_IDENTITIES_FILE")]
+#[case::shared_store_keys("MYCTX_BLOBS_IDENTITIES_FILE")]
+fn a_secret_that_others_can_read_is_refused_at_the_start(#[case] variable: &str) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
     let dir = tempfile::tempdir()?;
     let (private, _public) = new_identity()?;
-    // Any text can be a password, but the keys are checked.
     let secret = private.as_ref().expose();
     let path = secret_file(&dir, "secret", secret)?;
     let encrypted = encrypted_stores(&[&StoreName::try_new("myb2")?]);
-    let load = || {
-        load_runtime_secrets_with(&encrypted, |name| match name {
-            name if name == variable => Some(path.clone()),
-            "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
-            _ => None,
-        })
-    };
+    let load =
+        || load_runtime_secrets_with(&encrypted, |name| (name == variable).then(|| path.clone()));
     load()?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
-    let loaded = load();
-    if may_be_open {
-        loaded?;
-        return Ok(());
-    }
-    let error = loaded
+    let error = load()
         .err()
         .context("a file that others can read was used")?;
     let shown = format!("{error:#}");
@@ -2702,9 +2699,8 @@ fn the_old_name_of_the_main_key_is_refused(#[case] old: &str, #[case] new: &str)
     let new_value = value("new", new_key.as_ref().expose())?;
     let load = |settings: &[(&str, &str)]| {
         load_runtime_secrets_with(&BTreeMap::new(), |asked| {
-            [("MYCTX_DB_URL", "postgres://127.0.0.1/context")]
+            settings
                 .iter()
-                .chain(settings)
                 .find(|(name, _)| *name == asked)
                 .map(|(_, value)| (*value).to_owned())
         })
@@ -2813,9 +2809,8 @@ fn a_wrong_private_key_is_refused_at_the_start(
     ));
     let config = Config::from_toml_and_secrets(&toml, store_test_secrets(&["local_enc"])?)?;
     let load = |name: &str, value: &str| {
-        load_runtime_secrets_with(&config.files.encrypted_stores(), |asked| match asked {
-            "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
-            asked => (asked == name).then(|| value.to_owned()),
+        load_runtime_secrets_with(&config.files.encrypted_stores(), |asked| {
+            (asked == name).then(|| value.to_owned())
         })
     };
     let dir = tempfile::tempdir()?;
@@ -2841,9 +2836,11 @@ fn a_wrong_private_key_is_refused_at_the_start(
     refused(&old)
 }
 
-/// The cases below add tables, and this one is always there.
+/// The cases below add tables, and these two are always there.
 #[test]
-fn the_secret_of_the_first_provider_counts() -> Result<()> {
+fn the_address_of_the_database_and_the_secret_of_the_first_provider_count() -> Result<()> {
+    let with_address = base_toml("").replace("[server]", "[server]\ndb_url = \"DEMO-address\"");
+    assert!(parse_toml::<RawConfig>(&with_address)?.has_secret());
     let has_secret =
         |client| anyhow::Ok(parse_toml::<RawConfig>(&toml_with(client, ""))?.has_secret());
     assert!(has_secret("client_secret = \"DEMO-secret\"")?);

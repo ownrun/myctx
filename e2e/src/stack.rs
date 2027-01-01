@@ -14,6 +14,9 @@ const SIGN_IN_DETAILS: &str = "http://localhost:18090/.well-known/oauth-protecte
 /// How many tests use the services now. The first starts them and the last removes them.
 static USERS: Mutex<usize> = Mutex::new(0);
 
+/// The settings of myctx, if a test has no others.
+pub const CONFIG: &str = include_str!("../setup/myctx.toml");
+
 /// Values for the variables of `compose.yaml`.
 pub type Settings = BTreeMap<&'static str, String>;
 
@@ -108,7 +111,8 @@ fn remove() -> Result<()> {
 pub fn compose(settings: &Settings, args: &str, input: &[u8]) -> Result<Vec<u8>> {
     let mut docker = Command::new("docker");
     docker.args(["compose", "-f", "compose.yaml"]);
-    run(docker.args(args.split_whitespace()).envs(settings), input)
+    let docker = docker.env("MYCTX_CONFIG_TOML", CONFIG).envs(settings);
+    run(docker.args(args.split_whitespace()), input)
 }
 
 /// Run a command that reads all of its input before it prints much. Returns its output.

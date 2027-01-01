@@ -65,6 +65,15 @@ blob_dir = "{}"
     )
 }
 
+/// Without an address for the commands of the database owner, which have one of their own.
+fn server_config(dir: &Path, database: &str) -> String {
+    let config = config(dir);
+    if database.is_empty() {
+        return config;
+    }
+    config.replacen("[server]", &format!("[server]\ndb_url = {database:?}"), 1)
+}
+
 /// Run a command until its log contains `ready`, check something, and stop it as a service manager would.
 pub async fn while_running(
     dir: &Path,
@@ -76,8 +85,7 @@ pub async fn while_running(
     let log = dir.join("log");
     let mut process = Command::new(env!("CARGO_BIN_EXE_myctx"))
         .env_clear()
-        .env("MYCTX_CONFIG_TOML", config(dir))
-        .env("MYCTX_DB_URL", database)
+        .env("MYCTX_CONFIG_TOML", server_config(dir, database))
         .current_dir(dir)
         .args(args)
         .stdout(File::create(&log)?)
@@ -248,8 +256,7 @@ async fn nothing_starts_without_the_main_key_of_the_database() -> Result<()> {
 
             let doctor = Command::new(env!("CARGO_BIN_EXE_myctx"))
                 .env_clear()
-                .env("MYCTX_CONFIG_TOML", config(dir.path()))
-                .env("MYCTX_DB_URL", &url)
+                .env("MYCTX_CONFIG_TOML", server_config(dir.path(), &url))
                 .current_dir(dir.path())
                 .arg("doctor")
                 .output()

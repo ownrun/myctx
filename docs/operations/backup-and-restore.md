@@ -88,7 +88,7 @@ Always restore as `context`, never as `postgres`. A backup can contain code that
 
 A restore brings back what was deleted after the backup. What was in the trash then goes for good again when its days are over.
 
-Use a clean checkout of the same release, without `pgdata`, `myctx_state` or `myctx_keys` volumes. In `self-hosting/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, with mode `0400` or `0600`. If `config.toml` has a secret, [give it to the right group](../server-installation.md#protect-config) again, because the group can have another number on this machine. If `.env` has no `MYCTX_MAIN_KEY`, make a [new main key](secrets.md#lost-server-key), put it there, and let it in with your restore key before step 4. If you never had a restore key, [remove the logins](secrets.md#main-key-is-missing) then, and people connect their accounts again.
+Use a clean checkout of the same release, without `pgdata`, `myctx_state` or `myctx_keys` volumes. In `self-hosting/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, with mode `0400` or `0600`. [Give `config.toml` to the right group](../server-installation.md#protect-config) again, because the group can have another number on this machine. If `.env` has no `MYCTX_MAIN_KEY`, make a [new main key](secrets.md#lost-server-key), put it there, and let it in with your restore key before step 4. If you never had a restore key, [remove the logins](secrets.md#main-key-is-missing) then, and people connect their accounts again.
 
 1. Start only PostgreSQL; do not migrate:
 

@@ -55,7 +55,7 @@ myctx needs its own PostgreSQL 18 database and three logins. Only the last one b
 | --- | --- | --- | --- |
 | Administrator, such as `postgres` | [`setup.sql`](../crates/myctx-schema/sql/setup.sql) or `myctx db bootstrap`, once | Superuser. Or it owns the empty database and has `CREATEROLE` and `CREATEDB` | The setup, before it changes anything |
 | `context` | `myctx db` and other administration commands, through `DATABASE_URL` | Owns the database. The setup arranges this. You set how it logs in | Each command |
-| `myctx_mcp` | The server, through `MYCTX_DB_URL` | Only what the setup and `myctx db migrate` grant. You set how it logs in | The server, at every start |
+| `myctx_mcp` | The server, through `db_url` in `[server]` of `config.toml` | Only what the setup and `myctx db migrate` grant. You set how it logs in | The server, at every start |
 
 All three need a direct connection or a pooler in session mode, because myctx uses prepared statements and session locks. The setup limits how many connections the server login may open. The [configuration](../server/myctx-config/src/) refuses pool sizes above that limit.
 
@@ -128,9 +128,10 @@ For a fresh installation, start in the repository root. Check `docker volume ls`
 cd self-hosting/docker
 docker compose version
 python3 prepare.py ctx.example.com https://id.example.com myctx-console
+sudo chgrp 65532 config.toml
 ```
 
-[`prepare.py`](../self-hosting/docker/prepare.py) writes `config.toml`, a private `.env`, `secrets/` and a sample `Caddyfile` without overwriting. Ignore the sample if you use another proxy. Review `registration`, `groups_claim`, `allowed_groups`, and `[auth.external_as]` scopes before first start. [`init-db.sh`](../self-hosting/docker/init-db.sh) sets role passwords only on an empty database.
+[`prepare.py`](../self-hosting/docker/prepare.py) writes `config.toml`, a private `.env`, `secrets/` and a sample `Caddyfile` without overwriting. `config.toml` has the password of the server for the database, so only you and the group of myctx may read it. With rootless Docker or Podman the group [has another number](#protect-config). Ignore the sample if you use another proxy. Review `registration`, `groups_claim`, `allowed_groups`, and `[auth.external_as]` scopes before first start. [`init-db.sh`](../self-hosting/docker/init-db.sh) sets role passwords only on an empty database.
 
 <a name="choose-an-image"></a>
 
@@ -329,7 +330,7 @@ sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx db check
 
 Install [`self-hosting/config.toml`](../self-hosting/config.toml) and the [systemd unit](../self-hosting/systemd/myctx.service). Set `server.public_base_url`, `[auth.provider]` (or `[[auth.providers]]`), and `[auth.external_as]`; confidential clients add `client_auth` and `client_secret`.
 
-The secrets of sign-in, the tokens of embeddings and the keys of S3 stores are in `config.toml`, so only its group may read it. Put the other secrets in `/etc/myctx/env` (mode `0600`) as variables or `*_FILE` paths, and uncomment `EnvironmentFile=-/etc/myctx/env` in the unit.
+`config.toml` has the address of the database in `server.db_url`, the secrets of sign-in, the tokens of embeddings and the keys of S3 stores, so only its group may read it. The address in the template fits the login without a password from above. Put the private keys in `/etc/myctx/env` (mode `0600`) as variables or `*_FILE` paths, and uncomment `EnvironmentFile=-/etc/myctx/env` in the unit.
 
 ```sh
 sudo install -D -m 0640 -g myctx_mcp self-hosting/config.toml /etc/myctx/config.toml
@@ -392,7 +393,7 @@ In the [configuration](../self-hosting/config.toml), uncomment both `[embeddings
 
 <a name="protect-config"></a>
 
-**Protect `config.toml` before you write a token, an S3 key or the secret of a sign-in client into it.** With a secret in the file, the server does not start if everybody on the machine can read it. Give it to the group of myctx:
+**Protect `config.toml`, because it has the address of the database and other secrets.** The server does not start if everybody on the machine can read the file, also if the address has no password. Give it to the group of myctx:
 
 ```sh
 # Docker Compose, from self-hosting/docker. The user in the image has the group 65532.

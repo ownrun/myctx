@@ -46,8 +46,10 @@ def main():
         if os.path.lexists(name):
             parser.error(f"{name} already exists. Use this helper only on a fresh install.")
 
+    admin, owner, runtime = (secrets.token_hex(32) for _ in range(3))
     config = Path("../config.toml").read_text(encoding="utf-8")
     for key, value in {
+        "db_url": f"postgresql://myctx_mcp:{runtime}@postgres:5432/context",
         "bind_addr": "0.0.0.0:8090",
         "public_base_url": f"https://{args.host}",
         "issuer": args.issuer,
@@ -60,21 +62,23 @@ def main():
         if count != 1:
             parser.error(f"expected one {key} in the configuration template")
     proxy = Path("../caddy/Caddyfile").read_text(encoding="utf-8")
-    admin, owner, runtime = (secrets.token_hex(32) for _ in range(3))
     os.umask(0o077)
     # Compose bind-mounts each file individually. Only the operator can enter
     # this directory on the host. The non-root container must read its mount.
     Path("secrets").mkdir(mode=0o700)
-    write_new(Path("secrets/db_url"), f"postgresql://myctx_mcp:{runtime}@postgres:5432/context\n", 0o444)
     write_new(Path("secrets/owner_url"), f"postgresql://context:{owner}@postgres:5432/context\n", 0o444)
     write_new(Path(".env"), (
         f"POSTGRES_PASSWORD={admin}\n"
         f"CONTEXT_OWNER_PASSWORD={owner}\n"
         f"MYCTX_MCP_PASSWORD={runtime}\n"
     ), 0o600)
-    write_new(Path("config.toml"), config, 0o644)
+    # It has a password, so the server refuses it if everybody can read it.
+    write_new(Path("config.toml"), config, 0o640)
     write_new(Path("Caddyfile"), proxy.replace("ctx.example.com", args.host), 0o644)
-    print(f"Prepared https://{args.host}. Set MYCTX_IMAGE in .env, then run docker compose config -q.")
+    print(
+        f"Prepared https://{args.host}. Let the server read its settings: sudo chgrp 65532 config.toml\n"
+        "Then set MYCTX_IMAGE in .env and run docker compose config -q."
+    )
 
 
 if __name__ == "__main__":

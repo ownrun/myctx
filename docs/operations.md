@@ -25,7 +25,6 @@ sudo -u myctx_mcp /usr/local/bin/myctx healthcheck
 sudo systemd-run --quiet --pipe --wait \
   -p User=myctx_mcp -p EnvironmentFile=-/etc/myctx/env \
   -E MYCTX_CONFIG=/etc/myctx/config.toml \
-  -E MYCTX_DB_URL='postgresql:///context?host=/run/postgresql' \
   /usr/local/bin/myctx doctor
 ```
 
@@ -212,7 +211,7 @@ Going back to v0.1.9 or earlier only works from [the backup](operations/backup-a
 1. Find the last migration that `myctx db status` showed as applied before the upgrade. If the upgrade added none, continue at step 4.
 2. As the database owner, run `myctx db revert --to VERSION --dry-run` with the new version, because the old one cannot undo newer migrations. Without `--to`, only the newest migration is reverted.
 3. Repeat it with `--yes` instead of `--dry-run`.
-4. Install the old version and restore the `config.toml` that it used. Older versions do not know newer settings.
+4. Install the old version and restore the `config.toml`, the Compose file or systemd units and the other setup files that it used. Older versions do not know newer settings.
 5. Run `myctx db migrate` with the old version. It loads its own access rules. Until then only the database owner has access.
 
 If a migration cannot be undone, go back to the backup from before the upgrade.
