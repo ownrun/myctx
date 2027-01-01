@@ -3,7 +3,7 @@ use myctx_console_api::Timestamp;
 use myctx_console_api::connected_accounts::{
     EmailFeedHitView, EmailImportStatusWire, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
 };
-use myctx_types::RecordKind;
+use myctx_types::{RecordKind, format_bytes};
 
 use super::model::format_thread_member_date;
 use super::state::FeedState;
@@ -13,7 +13,7 @@ use crate::systems::sender_name;
 use crate::ui::{
     DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
     FlushRadioRow, Icon, IconName, IconSize, MarkdownBodyView, NotEncryptedHint, QuietCheckbox,
-    SectionHead, date_text, format_bytes, format_email_date_ts, format_place, format_ts_iso,
+    SectionHead, date_text, format_email_date_ts, format_place, format_ts_iso,
 };
 
 #[component]

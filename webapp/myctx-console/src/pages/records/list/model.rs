@@ -3,10 +3,9 @@ use std::time::Duration;
 
 use myctx_console_api::Timestamp;
 use myctx_console_api::search::{ContentDocumentSummary, RecordsQuery};
-use myctx_types::{ArchivedFilter, DocumentSortOrder, RecordKind, RecordUuid, Tag};
+use myctx_types::{ArchivedFilter, DocumentSortOrder, RecordKind, RecordUuid, Tag, format_bytes};
 
 use crate::routes::ListFilter;
-use crate::ui::format_bytes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum UploadTargetMode {

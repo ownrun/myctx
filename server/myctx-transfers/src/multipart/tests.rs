@@ -62,7 +62,7 @@ async fn in_process_lock_prevents_concurrent_same_upload_and_releases_cleanly() 
 async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Result<()> {
     let fixture = crate::test_support::local_files()?;
     let svc = &fixture.transfers;
-    assert!(!svc.is_s3_default_store());
+    assert!(!svc.accepts_uploads_in_parts());
     assert_eq!(
         svc.default_upload_cutoff_bytes(),
         test_options().upload_cutoff_bytes

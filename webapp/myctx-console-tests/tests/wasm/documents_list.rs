@@ -750,7 +750,6 @@ async fn documents_capability_empty_state_reflects_connected_accounts_enabled() 
     // Empty documents with connectors_enabled=false shows AI-only subtitle and primary MCP setup button.
     let uploads = UploadCapabilitiesView {
         multipart_enabled: false,
-        single_shot_enabled: true,
         upload_cutoff_bytes: 4,
         max_blob_bytes: 1024,
     };

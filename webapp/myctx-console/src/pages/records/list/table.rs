@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use myctx_console_api::search::ContentDocumentSummary;
 use myctx_types::{
     DocumentSortOrder, MAX_BULK_ARCHIVE_IDS, RecordKind, RecordPrefix, RecordUuid, SpaceName,
+    format_bytes,
 };
 
 use super::bulk::BulkSelectState;
@@ -10,8 +11,8 @@ use crate::api::transfers::build_file_download_url;
 use crate::components::RouteLink;
 use crate::routes::{ConsoleRoute, FlashMessage, ListFilter};
 use crate::ui::{
-    Icon, IconName, IconSize, PreviewTarget, QuietCheckbox, format_bytes, format_file_type_label,
-    format_place, format_relative_past_ts, format_ts_iso, preview_line,
+    Icon, IconName, IconSize, PreviewTarget, QuietCheckbox, format_file_type_label, format_place,
+    format_relative_past_ts, format_ts_iso, preview_line,
 };
 
 /// What a click in a row does.

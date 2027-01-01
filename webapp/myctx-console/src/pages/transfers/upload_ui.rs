@@ -1,7 +1,7 @@
 use leptos::ev;
 use leptos::prelude::*;
 use myctx_console_api::records::ContentFileView;
-use myctx_types::SpaceName;
+use myctx_types::{SpaceName, format_bytes};
 use wasm_bindgen::JsCast;
 
 use super::engine::UploadController;
@@ -9,7 +9,7 @@ use crate::api::transfers::upload::{
     PendingInitAction, UploadPhase, calculate_upload_progress, remove_stored_session,
 };
 use crate::components::{NewFileFields, PlacePicker};
-use crate::ui::{Icon, IconName, IconSize, SensitiveFileOption, format_bytes};
+use crate::ui::{Icon, IconName, IconSize, SensitiveFileOption};
 
 #[component]
 pub(crate) fn UploadHeaderSection(

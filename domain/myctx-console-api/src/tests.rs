@@ -130,7 +130,6 @@ fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
         oidc_display_name: "Dex".to_string(),
         uploads: UploadCapabilitiesView {
             multipart_enabled: false,
-            single_shot_enabled: true,
             upload_cutoff_bytes: 1024,
             max_blob_bytes: 4096,
         },
@@ -678,7 +677,6 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
         "upload_id": id,
         "version_id": id,
         "document_id": id,
-        "store_name": "r2",
         "filename": "scan.pdf",
         "status": "object_committed",
         "total_size_bytes": 100,
@@ -688,8 +686,6 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
         "uploaded_bytes": 100,
         "in_flight_part": null,
         "complete_ready": false,
-        "created_at": "2026-12-20T00:00:00Z",
-        "updated_at": "2026-12-20T00:00:00Z",
         "expires_at": "2026-12-21T00:00:00Z"
     }))?;
     assert_eq!(status.status, MultipartUploadStatus::ObjectCommitted);
@@ -698,7 +694,6 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
             "upload_id": id,
             "version_id": id,
             "document_id": id,
-            "store_name": "r2",
             "filename": "scan.pdf",
             "status": "cancelled",
             "total_size_bytes": 100,
@@ -708,8 +703,6 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
             "uploaded_bytes": 0,
             "in_flight_part": null,
             "complete_ready": false,
-            "created_at": "2026-12-20T00:00:00Z",
-            "updated_at": "2026-12-20T00:00:00Z",
             "expires_at": "2026-12-21T00:00:00Z"
         }))
         .is_err()
@@ -738,48 +731,15 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
 }
 
 #[test]
-fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
-    use crate::transfers::{MultipartInitResponse, MultipartStatusResponse};
+fn an_upload_answer_needs_a_valid_checksum() -> TestResult {
+    use crate::transfers::MultipartStatusResponse;
 
     let id = Uuid::now_v7();
     let digest = "a".repeat(64);
-    let init: MultipartInitResponse = serde_json::from_value(serde_json::json!({
-        "upload_id": id,
-        "version_id": id,
-        "document_id": id,
-        "store_name": "primary_r2",
-        "filename": "scan.pdf",
-        "total_size_bytes": 100,
-        "part_size_bytes": 100,
-        "total_parts": 1,
-        "chunks_per_part": 1,
-        "next_part_number": 1,
-        "expires_at": "2026-12-21T00:00:00Z"
-    }))?;
-    assert_eq!(init.store_name.as_str(), "primary_r2");
-
-    assert!(
-        serde_json::from_value::<MultipartInitResponse>(serde_json::json!({
-            "upload_id": id,
-            "version_id": id,
-            "document_id": id,
-            "store_name": "bad-hyphen",
-            "filename": "scan.pdf",
-            "total_size_bytes": 100,
-            "part_size_bytes": 100,
-            "total_parts": 1,
-            "chunks_per_part": 1,
-            "next_part_number": 1,
-            "expires_at": "2026-12-21T00:00:00Z"
-        }))
-        .is_err()
-    );
-
     let status: MultipartStatusResponse = serde_json::from_value(serde_json::json!({
         "upload_id": id,
         "version_id": id,
         "document_id": id,
-        "store_name": "primary_r2",
         "filename": "scan.pdf",
         "status": "open",
         "total_size_bytes": 100,
@@ -790,8 +750,6 @@ fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
         "in_flight_part": null,
         "complete_ready": true,
         "computed_sha256": digest,
-        "created_at": "2026-12-20T00:00:00Z",
-        "updated_at": "2026-12-20T00:00:00Z",
         "expires_at": "2026-12-21T00:00:00Z"
     }))?;
     assert_eq!(
@@ -807,7 +765,6 @@ fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
             "upload_id": id,
             "version_id": id,
             "document_id": id,
-            "store_name": "primary_r2",
             "filename": "scan.pdf",
             "status": "open",
             "total_size_bytes": 100,
@@ -818,8 +775,6 @@ fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
             "in_flight_part": null,
             "complete_ready": true,
             "computed_sha256": "not-valid-sha256",
-            "created_at": "2026-12-20T00:00:00Z",
-            "updated_at": "2026-12-20T00:00:00Z",
             "expires_at": "2026-12-21T00:00:00Z"
         }))
         .is_err()
@@ -953,7 +908,6 @@ fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
         "oidc_display_name": "Dex",
         "uploads": {
             "multipart_enabled": false,
-            "single_shot_enabled": false,
             "upload_cutoff_bytes": 0,
             "max_blob_bytes": 0
         },
@@ -990,23 +944,23 @@ fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
     [
         serde_json::json!({
             "upload_id": nil, "version_id": valid, "document_id": valid,
-            "store_name": "primary_r2", "filename": "a.pdf",
+            "filename": "a.pdf",
             "total_size_bytes": 100, "part_size_bytes": 100, "total_parts": 1,
-            "chunks_per_part": 1, "next_part_number": 1,
+            "next_part_number": 1,
             "expires_at": "2026-12-21T00:00:00Z"
         }),
         serde_json::json!({
             "upload_id": valid, "version_id": nil, "document_id": valid,
-            "store_name": "primary_r2", "filename": "a.pdf",
+            "filename": "a.pdf",
             "total_size_bytes": 100, "part_size_bytes": 100, "total_parts": 1,
-            "chunks_per_part": 1, "next_part_number": 1,
+            "next_part_number": 1,
             "expires_at": "2026-12-21T00:00:00Z"
         }),
         serde_json::json!({
             "upload_id": valid, "version_id": valid, "document_id": nil,
-            "store_name": "primary_r2", "filename": "a.pdf",
+            "filename": "a.pdf",
             "total_size_bytes": 100, "part_size_bytes": 100, "total_parts": 1,
-            "chunks_per_part": 1, "next_part_number": 1,
+            "next_part_number": 1,
             "expires_at": "2026-12-21T00:00:00Z"
         }),
     ]

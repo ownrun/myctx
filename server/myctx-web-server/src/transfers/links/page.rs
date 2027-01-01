@@ -5,7 +5,8 @@ use jiff::{SignedDuration, Timestamp};
 use myctx_caller::ServiceError;
 use myctx_database::records::files::place::{UploadPlace, UploadReaders};
 use myctx_secret::SecretText;
-use myctx_transfers::{UploadState, UploadToken, format_bytes};
+use myctx_transfers::{UploadState, UploadToken};
+use myctx_types::format_bytes;
 
 use crate::error::HttpError as _;
 use crate::http_util::escape_html;
@@ -149,7 +150,7 @@ pub async fn get_upload_page(
     let max_bytes = transfers.options().max_blob_bytes;
     let max_label = format_bytes(max_bytes);
     let remaining = cap.expires_at.duration_since(Timestamp::now());
-    let multipart_enabled = transfers.is_s3_default_store();
+    let multipart_enabled = transfers.accepts_uploads_in_parts();
     let upload_cutoff_bytes = transfers.default_upload_cutoff_bytes();
     let strict_mime = transfers.options().multipart_strict_mime_allowlist;
 

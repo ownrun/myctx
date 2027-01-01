@@ -11,7 +11,7 @@ use leptos::prelude::*;
 use myctx_console_api::access::RecordRef;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::ContentFileView;
-use myctx_types::{RecordUuid, SpaceName, UserId};
+use myctx_types::{RecordUuid, SpaceName, UserId, format_bytes};
 
 pub(crate) use self::also::{AlsoFiles, Look, shown};
 use self::attach::{AttachExisting, AttachPage, Detach, DetachDialog};
@@ -25,7 +25,7 @@ use crate::pages::records::sensitive::SensitiveDialog;
 use crate::pages::transfers::engine::{UploadController, UploadInputs};
 use crate::pages::transfers::upload_ui::{UploadHeaderSection, UploadStagingAndProgress};
 use crate::routes::FlashMessage;
-use crate::ui::{AliveGuard, FileDropTracker, PreviewTarget, format_bytes};
+use crate::ui::{AliveGuard, FileDropTracker, PreviewTarget};
 
 #[component]
 pub fn AttachmentsPanel(

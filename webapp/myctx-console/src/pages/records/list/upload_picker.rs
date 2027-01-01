@@ -5,7 +5,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::search::{ContentDocumentSummary, RecordsQuery};
-use myctx_types::{RecordKind, RecordUuid, SpaceName};
+use myctx_types::{RecordKind, RecordUuid, SpaceName, format_bytes};
 use wasm_bindgen::JsCast;
 
 use super::model::{UploadTargetMode, validate_staged_file_size};
@@ -15,7 +15,7 @@ use crate::pages::transfers::upload_ui::UploadStagingAndProgress;
 use crate::routes::FlashMessage;
 use crate::ui::{
     DocPickerOption, DocumentSearchPicker, GenCounter, Icon, IconName, IconSize,
-    SensitiveFileOption, TimerSlot, format_bytes,
+    SensitiveFileOption, TimerSlot,
 };
 
 /// The document that the new file will be attached to.

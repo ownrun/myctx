@@ -7,11 +7,10 @@ use myctx_console_api::transfers::NewFileDetails;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::records::quotas::UploadBudget;
 use myctx_transfers::{
-    FileStore, Staged, extract_and_validate_filename, format_bytes,
-    resolve_and_enforce_upload_policy,
+    FileStore, Staged, extract_and_validate_filename, resolve_and_enforce_upload_policy,
 };
 use myctx_types::mime::sniff_mime;
-use myctx_types::{AuditReason, RecordText, UploadFilename};
+use myctx_types::{AuditReason, RecordText, UploadFilename, format_bytes};
 use tokio_util::io::StreamReader;
 
 use super::upload::file_details;

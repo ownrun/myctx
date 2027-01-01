@@ -175,8 +175,7 @@ async fn load_activity(
 
 fn build_upload_capabilities(state: &ConsoleState) -> UploadCapabilitiesView {
     UploadCapabilitiesView {
-        multipart_enabled: state.transfers.is_s3_default_store(),
-        single_shot_enabled: state.options.accepts_files,
+        multipart_enabled: state.transfers.accepts_uploads_in_parts(),
         upload_cutoff_bytes: state.transfers.default_upload_cutoff_bytes(),
         max_blob_bytes: state.transfers.options().max_blob_bytes,
     }

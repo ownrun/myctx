@@ -11,12 +11,12 @@ use myctx_console_api::transfers::{
     MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse, MultipartUploadStatus,
 };
 use myctx_console_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, api_error_with_code, asks_first, changed, content_file_view,
-    document_detail, empty_circles_response, empty_overview, empty_relations_response,
-    owner_member, shared_household_doc, signed_in_me, signed_in_me_builder, uploaded_file,
+    api_error, api_error_with_code, asks_first, changed, content_file_view, document_detail,
+    empty_circles_response, empty_overview, empty_relations_response, owner_member,
+    shared_household_doc, signed_in_me, signed_in_me_builder, uploaded_file,
 };
 use myctx_console_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{RecordUuid, Sha256Hex, StoreName, UploadUuid, VersionUuid};
+use myctx_types::{RecordUuid, Sha256Hex, UploadUuid, VersionUuid};
 use tokio::sync::{Mutex, Notify, watch};
 
 fn make_file(idx: usize) -> Result<ContentFileView> {
@@ -73,7 +73,6 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
     let me = signed_in_me_builder()
         .with_uploads(UploadCapabilitiesView {
             multipart_enabled: false,
-            single_shot_enabled: true,
             upload_cutoff_bytes: 5 * 1024 * 1024,
             max_blob_bytes: 5 * 1024 * 1024,
         })
@@ -434,7 +433,6 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
     let me_multipart = signed_in_me_builder()
         .with_uploads(UploadCapabilitiesView {
             multipart_enabled: true,
-            single_shot_enabled: false,
             upload_cutoff_bytes: 4,
             max_blob_bytes: 26_214_400,
         })
@@ -447,13 +445,11 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
 
     let files_doc_route = Arc::clone(&files);
     let complete_attempts_route = Arc::clone(&complete_attempts);
-    let primary_store = StoreName::parse_strict("primary")?;
     page.route(
         format!("**/api/content/{{records/{doc_id},files}}*"),
         move |req| {
             let files_doc_route = Arc::clone(&files_doc_route);
             let complete_attempts_route = Arc::clone(&complete_attempts_route);
-            let primary_store = primary_store.clone();
             async move {
                 let Ok(parsed) = req.parsed_url() else {
                     return RouteAction::Continue;
@@ -484,12 +480,10 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                         upload_id,
                         version_id: VersionUuid::now_v7(),
                         document_id: Some(doc_id),
-                        store_name: primary_store,
                         filename: "chunked.txt".to_string(),
                         total_size_bytes: 10,
                         part_size_bytes: 6,
                         total_parts: 2,
-                        chunks_per_part: 1,
                         next_part_number: 1,
                         expires_at: myctx_console_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
                     });
@@ -511,8 +505,6 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                         part_number: part,
                         next_part_number: part + 1,
                         total_parts: 2,
-                        plaintext_bytes: if part == 1 { 6 } else { 4 },
-                        ciphertext_bytes: if part == 1 { 6 } else { 4 },
                         uploaded_bytes: if part == 1 { 6 } else { 10 },
                         total_size_bytes: 10,
                         complete_ready: part == 2,
@@ -645,7 +637,6 @@ async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_br
     let me = signed_in_me_builder()
         .with_uploads(UploadCapabilitiesView {
             multipart_enabled: true,
-            single_shot_enabled: false,
             upload_cutoff_bytes: 4,
             max_blob_bytes: 26_214_400,
         })
@@ -664,12 +655,10 @@ async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_br
         upload_id,
         version_id: VersionUuid::now_v7(),
         document_id: Some(doc_id),
-        store_name: StoreName::parse_strict("primary")?,
         filename: "safe.txt".to_string(),
         total_size_bytes: 10,
         part_size_bytes: 10,
         total_parts: 1,
-        chunks_per_part: 1,
         next_part_number: 1,
         expires_at: myctx_console_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
     };
@@ -687,7 +676,6 @@ async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_br
             upload_id,
             version_id: VersionUuid::now_v7(),
             document_id: Some(doc_id),
-            store_name: StoreName::parse_strict("primary")?,
             filename: "safe.txt".to_string(),
             status: MultipartUploadStatus::Open,
             total_size_bytes: 10,
@@ -699,8 +687,6 @@ async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_br
             complete_ready: false,
             resolved_mime_type: None,
             computed_sha256: None,
-            created_at: DEFAULT_TIMESTAMP,
-            updated_at: DEFAULT_TIMESTAMP,
             expires_at: myctx_console_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
         },
     )

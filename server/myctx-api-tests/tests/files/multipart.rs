@@ -563,7 +563,6 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     assert_eq!(stored_description.as_ref().expose(), full_description);
     assert_eq!(init_12m["part_size_bytes"], PART_PLAINTEXT_BYTES as u64);
     assert_eq!(init_12m["total_parts"], 3);
-    assert_eq!(init_12m["chunks_per_part"], PART_CHUNKS);
     assert_eq!(init_12m["next_part_number"], 1);
 
     // Nobody else can see the upload.
@@ -581,7 +580,6 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         .await?;
     assert_eq!(status_for_bob.status(), StatusCode::NOT_FOUND);
 
-    let mut non_final_ct_sizes = Vec::new();
     for part_num in 1u32..=3 {
         let start = ((part_num - 1) as usize) * PART_PLAINTEXT_BYTES;
         let end = (start + PART_PLAINTEXT_BYTES).min(payload_12m.len());
@@ -601,25 +599,18 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         assert_eq!(resp.status(), StatusCode::OK);
         let body: Value = resp.json().await?;
         assert_eq!(body["next_part_number"], part_num + 1);
-        if part_num < 3 {
-            non_final_ct_sizes.push(body["ciphertext_bytes"].as_u64().context("ct bytes")?);
-        } else {
-            assert_eq!(body["complete_ready"], true);
-            assert_eq!(
-                body["ciphertext_bytes"],
-                2 * LCB2_FULL_RECORD_BYTES + 160,
-                "final 2 MiB part must carry 2 records + 160B EOF footer"
-            );
-        }
+        assert_eq!(body["complete_ready"], part_num == 3);
     }
-    assert_eq!(
-        non_final_ct_sizes,
-        vec![
-            u64::from(PART_CHUNKS) * LCB2_FULL_RECORD_BYTES,
-            u64::from(PART_CHUNKS) * LCB2_FULL_RECORD_BYTES
-        ],
-        "R2 requires strictly identical non-final ciphertext part lengths"
-    );
+    let encrypted_sizes: Vec<i64> = sqlx::query_scalar(
+        "SELECT ciphertext_bytes FROM mcp.blob_upload_parts WHERE upload_id=$1 ORDER BY part_number",
+    )
+    .bind(up_12m)
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    // R2 wants the same size for all parts but the last, which has two records and the end of the file.
+    let full = i64::try_from(u64::from(PART_CHUNKS) * LCB2_FULL_RECORD_BYTES)?;
+    let last = i64::try_from(2 * LCB2_FULL_RECORD_BYTES + 160)?;
+    assert_eq!(encrypted_sizes, [full, full, last]);
     let comp_12m_resp = env
         .http
         .post(format!(
@@ -3483,6 +3474,10 @@ async fn finish_after_a_final_answer_of_s3(env: &TestServer, fixture: UploadFixt
         let key = prepare(asked).await?;
         let refused = alice.complete(asked, status).await?;
         assert_eq!(refused["code"], code, "{refused}");
+        if answer == "absent" {
+            let text = "The storage no longer has this upload. Start a new one. If you used a link, ask for a new link.";
+            assert_eq!(refused["error"]["message"], text, "{refused}");
+        }
         check(asked, &key).await?;
 
         // The sweeper cleans up an upload with `abort_requested` in the same pass.
@@ -3616,7 +3611,7 @@ async fn finish_under_another_prefix(env: &TestServer, fixture: UploadFixture) -
     move_key(away).await?;
     let refused = alice.complete(upload, StatusCode::CONFLICT).await?;
     assert_eq!(refused["error"]["code"], "GENERATION_REVOKED", "{refused}");
-    let message = "The storage settings of the server changed, so this upload cannot go on. Start it again, or ask your administrator.";
+    let message = "The storage settings of the server changed, so this upload cannot go on. Start a new one, or ask your administrator. If you used a link, ask for a new link.";
     assert_eq!(refused["error"]["message"], message);
     let is_published: bool = sqlx::query_scalar(
         "SELECT mcp.check_file_published(file_id) FROM mcp.blob_uploads WHERE id = $1",

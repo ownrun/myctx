@@ -102,7 +102,6 @@ pub fn test_options(oauth: &OAuthOptions) -> HttpOptions {
         max_save_request_bytes: 100_000,
         file_request_timeout: Duration::from_secs(20),
         trash_days: 3,
-        accepts_files: true,
         connected_account_defaults: ConnectedAccountDefaults {
             max_initial_messages: 40,
             poll_interval: Duration::from_mins(7),

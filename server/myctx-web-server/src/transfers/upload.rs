@@ -450,13 +450,6 @@ async fn post_api_content_file_upload(
         Ok(place) => place,
         Err(err) => return Ok(console_multipart_err(err)),
     };
-    if !state.options.accepts_files {
-        return Ok(console_multipart_err(ServiceError::NotAllowed(
-            "Attachment uploads are disabled because the default blob store is read-only."
-                .to_string(),
-        )));
-    }
-
     let caller = session.caller();
     let place = match resolve_place(&state, &session, place).await {
         Ok(place) => place,

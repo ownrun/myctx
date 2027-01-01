@@ -3,9 +3,9 @@ use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
 use myctx_database::records::files::place::PlaceRequest;
 use myctx_database::records::quotas::check_upload;
 use myctx_database::transfers::publish::publish_upload;
-use myctx_types::{AuditReason, RecordText, UploadFilename};
+use myctx_types::{AuditReason, RecordText, UploadFilename, format_bytes};
 
-use crate::file_type::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
+use crate::file_type::{extract_and_validate_filename, resolve_upload_mime};
 use crate::{FileTransfers, Staged};
 
 /// A file for the MCP `upload_file` tool, with its contents in memory. No `Debug`, because they can be private.

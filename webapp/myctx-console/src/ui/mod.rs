@@ -35,10 +35,10 @@ pub(crate) use flash_alert::{FlashError, PhoneWords};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use format::{SHORT_MONTHS, start_of_today_ms};
 pub(crate) use format::{
-    format_bytes, format_day_time, format_day_time_ts, format_email_date_ts,
-    format_file_type_label, format_opt_relative_past_ts, format_person, format_place,
-    format_relative_future_ts, format_relative_past, format_relative_past_ts, format_secret,
-    format_short_date_ts, format_ts_iso, middle_truncate_filename, record_level_label,
+    format_day_time, format_day_time_ts, format_email_date_ts, format_file_type_label,
+    format_opt_relative_past_ts, format_person, format_place, format_relative_future_ts,
+    format_relative_past, format_relative_past_ts, format_secret, format_short_date_ts,
+    format_ts_iso, middle_truncate_filename, record_level_label,
 };
 pub(crate) use hooks::{
     AliveGuard, FileDropTracker, GenCounter, TimerSlot, active_element, capture_active_element,

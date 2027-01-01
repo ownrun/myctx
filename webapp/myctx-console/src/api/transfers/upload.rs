@@ -20,7 +20,6 @@ pub const COMPLETION_ABORT_CONFLICT_WARNING: &str = "Upload finalization is alre
 pub enum AttachmentUploadMode {
     Multipart,
     SingleShot,
-    None,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,23 +207,12 @@ pub enum LeasePollErrorClass {
     Transient,
 }
 
-pub fn resolve_attachment_upload_mode(
-    uploads: Option<&UploadCapabilitiesView>,
-) -> AttachmentUploadMode {
-    let Some(caps) = uploads else {
-        return AttachmentUploadMode::None;
-    };
-    if caps.multipart_enabled {
+pub fn resolve_attachment_upload_mode(uploads: &UploadCapabilitiesView) -> AttachmentUploadMode {
+    if uploads.multipart_enabled {
         AttachmentUploadMode::Multipart
-    } else if caps.single_shot_enabled {
-        AttachmentUploadMode::SingleShot
     } else {
-        AttachmentUploadMode::None
+        AttachmentUploadMode::SingleShot
     }
-}
-
-pub fn can_upload_attachment(can_write: bool, uploads: Option<&UploadCapabilitiesView>) -> bool {
-    can_write && resolve_attachment_upload_mode(uploads) != AttachmentUploadMode::None
 }
 
 pub fn is_retryable_http_status(status: u16) -> bool {
@@ -499,15 +487,6 @@ pub fn list_stored_sessions_for_record(
 mod tests {
     use super::*;
 
-    fn sample_caps(multipart_enabled: bool, single_shot_enabled: bool) -> UploadCapabilitiesView {
-        UploadCapabilitiesView {
-            multipart_enabled,
-            single_shot_enabled,
-            upload_cutoff_bytes: 5 * 1024 * 1024,
-            max_blob_bytes: 100 * 1024 * 1024,
-        }
-    }
-
     fn attached(document: RecordUuid, sensitive: bool) -> anyhow::Result<UploadTarget> {
         Ok(UploadTarget::New {
             filename: None,
@@ -540,26 +519,6 @@ mod tests {
             part_size_bytes: 5 * 1024 * 1024,
             total_parts: 2,
         })
-    }
-
-    #[test]
-    fn resolves_upload_modes_capabilities_and_chunk_threshold() {
-        assert_eq!(
-            resolve_attachment_upload_mode(None),
-            AttachmentUploadMode::None
-        );
-        let both = sample_caps(true, true);
-        assert!(can_upload_attachment(true, Some(&both)));
-        assert!(!can_upload_attachment(false, Some(&both)));
-
-        let multipart_only = sample_caps(true, false);
-        assert!(can_upload_attachment(true, Some(&multipart_only)));
-
-        let single_only = sample_caps(false, true);
-        assert_eq!(
-            resolve_attachment_upload_mode(Some(&single_only)),
-            AttachmentUploadMode::SingleShot
-        );
     }
 
     #[test]

@@ -165,7 +165,6 @@ pub fn signed_in_me_builder() -> SignedInMeBuilder {
         oidc_display_name: "Demo".to_string(),
         uploads: UploadCapabilitiesView {
             multipart_enabled: false,
-            single_shot_enabled: false,
             upload_cutoff_bytes: 0,
             max_blob_bytes: 0,
         },
@@ -517,7 +516,6 @@ pub fn uploaded_file(
         size_bytes,
         checksum: Sha256Hex::try_new("a".repeat(64)).context("build fixture Sha256Hex")?,
         storage: FileStorageKind::Blob,
-        external_uri: None,
         cannot_see: None,
         created_by: "alice".to_string(),
         created_at: DEFAULT_TIMESTAMP,

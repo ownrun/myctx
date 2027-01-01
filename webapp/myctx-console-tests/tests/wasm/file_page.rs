@@ -248,7 +248,6 @@ async fn open(page: &Page, file: ContentDocumentDetailResponse) -> Result<Shared
     let me = signed_in_me_builder()
         .with_uploads(UploadCapabilitiesView {
             multipart_enabled: false,
-            single_shot_enabled: true,
             upload_cutoff_bytes: 26_214_400,
             max_blob_bytes: 26_214_400,
         })

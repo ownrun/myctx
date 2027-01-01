@@ -981,7 +981,6 @@ async fn a_file_for_a_sensitive_document_starts_sensitive_and_is_offered_to_its_
         signed_in_me_builder()
             .with_uploads(UploadCapabilitiesView {
                 multipart_enabled: false,
-                single_shot_enabled: true,
                 upload_cutoff_bytes: 1_000_000,
                 max_blob_bytes: 1_000_000,
             })

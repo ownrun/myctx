@@ -1,9 +1,8 @@
 use myctx_console_api::records::{ContentDocumentDetailResponse, ContentVersionSummary};
-use myctx_types::RecordKind;
+use myctx_types::{RecordKind, format_bytes};
 
 use crate::diff::MetadataChange;
 pub use crate::routes::HistoryMode;
-use crate::ui::format_bytes;
 
 #[derive(Debug, Clone)]
 pub(super) enum BaseVersionState {

@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::records::ContentDocumentDetailResponse;
 use myctx_markdown::HeadingLevel;
-use myctx_types::{RecordKind, RecordUuid, SpaceName};
+use myctx_types::{RecordKind, RecordUuid, SpaceName, format_bytes};
 
 use super::email::ParsedEmailBody;
 use super::model::{
@@ -18,7 +18,7 @@ use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{ConsoleRoute, ListFilter};
 use crate::ui::{
     AliveGuard, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell, PreviewTarget,
-    format_bytes, format_relative_past_ts, format_short_date_ts, format_ts_iso, read_markdown,
+    format_relative_past_ts, format_short_date_ts, format_ts_iso, read_markdown,
 };
 
 #[derive(Clone, Copy)]

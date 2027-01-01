@@ -94,9 +94,9 @@ code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}
   }
   function showErr(msg){ err.textContent = msg; err.style.display = msg ? 'block' : 'none'; }
   function fmtBytes(n){
-    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GiB';
-    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MiB';
-    if (n >= 1024) return (n / 1024).toFixed(1) + ' KiB';
+    if (n >= 1073741824) return (n / 1073741824).toFixed(1) + ' GB';
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
     return n + ' B';
   }
   function setProgress(uploaded, total, label){

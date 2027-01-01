@@ -107,19 +107,6 @@ pub fn resolve_and_enforce_upload_policy(
     )
 }
 
-/// Format a byte count into a short human-readable string for mobile HTML UIs.
-pub fn format_bytes(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = 1024.0 * 1024.0;
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / MIB)
-    } else if bytes >= 1024 {
-        format!("{:.1} KB", bytes as f64 / KIB)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
