@@ -1,14 +1,14 @@
 //! A system that is neither a mailbox nor Paperless works too, so nothing outside a connector knows a single system.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use myctx_connector_api::{
     Asked, Connection, Connector, ConnectorError, Content, Draft, DraftFile, DraftMessage,
     FindsNew, Found, ItemRef, Items, ListedItem, Login, NewItem, News, Page, Preview, Query,
-    Settings, Tested, Wish, Wording,
+    Reason, Settings, Tested, Wish, Wording,
 };
 use myctx_connector_host::accounts::{
     ConnectedAccountChange, ConnectedAccountRecord, LoginChange, get_user_connected_account,
@@ -40,6 +40,8 @@ struct Notebooks {
     stuck: AtomicU32,
     /// The notebooks at `SCHOOL` are not there at the moment.
     school_is_closed: AtomicBool,
+    /// How often somebody tried to log in at `WRONG_LOGIN`.
+    wrong_logins: AtomicUsize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -66,6 +68,8 @@ const KIND: ConnectorKind = ConnectorKind::Imap;
 const SCHOOL: &str = "school.example.com";
 /// It never lists anything.
 const SLOW: &str = "slow.example.com";
+/// Refuses each login.
+const WRONG_LOGIN: &str = "wrong-login.example.com";
 
 fn note_key(
     connected_account: ConnectedAccountUuid,
@@ -207,6 +211,13 @@ impl Items for Notebooks {
             }
             if settings.address == SCHOOL && self.school_is_closed.load(Ordering::SeqCst) {
                 return Err(anyhow::anyhow!("the school is closed").into());
+            }
+            if settings.address == WRONG_LOGIN {
+                self.wrong_logins.fetch_add(1, Ordering::SeqCst);
+                return Err(ConnectorError::unavailable(
+                    Reason::LoginRefused,
+                    "wrong login",
+                ));
             }
             let written = match &query.after {
                 None => written,
@@ -414,6 +425,7 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
         written: AtomicU32::new(3),
         stuck: AtomicU32::new(0),
         school_is_closed: AtomicBool::new(true),
+        wrong_logins: AtomicUsize::new(0),
     });
     let connected_accounts = Connectors::new([notebooks.clone() as Arc<dyn Connector>]);
     let database = Database::new(
@@ -595,6 +607,13 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
         anyhow::ensure!(pages < 10, "the pages do not end");
     }
     assert_eq!(found, notes(&connected_account, &[3, 2, 1]));
+
+    // One that refused the login is not asked again, because each try sends the wrong password.
+    connect(&engine, &connections, auth, ("Wrong login", WRONG_LOGIN)).await?;
+    let (_, next) = page(None, None, 8).await?;
+    assert_eq!(notebooks.wrong_logins.load(Ordering::SeqCst), 1);
+    page(None, Some(next.context("no second page")?), 8).await?;
+    assert_eq!(notebooks.wrong_logins.load(Ordering::SeqCst), 1);
 
     // Each on its own: one that never answers, one that fails and one that is gone cost only their own part, also if there
     // are more than it asks at once.
