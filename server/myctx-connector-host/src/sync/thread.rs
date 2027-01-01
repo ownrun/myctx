@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_caller::AuthUser;
 use myctx_types::ConnectedAccountItem;
 
-use crate::error::service_error;
+use crate::error::ConnectedAccountError;
 use crate::sync::ConnectedAccountSyncEngine;
 use crate::sync::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};
 use crate::sync::item::{name_item, open_item};
@@ -21,18 +21,17 @@ impl ConnectedAccountSyncEngine {
         item: &ConnectedAccountItem,
         max_chars: usize,
         time: Duration,
-    ) -> Result<ThreadOutcome, ServiceError> {
+    ) -> Result<ThreadOutcome, ConnectedAccountError> {
         let (connected_account_id, item) = open_item(item)?;
         let (connected_account, system, login) = self
             .open_connected_account(auth, connected_account_id)
             .await?;
-        let threads = system.threads().ok_or_else(|| {
-            ServiceError::tool(ErrorCode::InvalidInput, "Only a mail has a `thread`.")
-        })?;
+        let threads = system
+            .threads()
+            .ok_or_else(|| ConnectedAccountError::invalid("Only a mail has a `thread`."))?;
         let mut thread = threads
             .thread(&self.connection(&connected_account, &login), &item, time)
-            .await
-            .map_err(service_error)?;
+            .await?;
 
         let saved_keys = thread
             .messages
@@ -71,7 +70,7 @@ impl ConnectedAccountSyncEngine {
                     import_status,
                 })
             })
-            .collect::<Result<_, ServiceError>>()?;
+            .collect::<Result<_, ConnectedAccountError>>()?;
         Ok(ThreadOutcome {
             connected_account_id: connected_account.id,
             connected_account_name: connected_account.name,

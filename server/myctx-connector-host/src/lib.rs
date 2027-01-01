@@ -14,8 +14,7 @@ pub mod sync;
 
 pub use accounts::{ConnectedAccountRecord, LoginChange};
 pub use connectors::Connectors;
-pub use error::service_error;
-use myctx_caller::ServiceError;
+pub use error::ConnectedAccountError;
 use myctx_connector_api::{Connector, Items};
 pub use myctx_connector_api::{
     DocumentDetails, Login, PasswordItemKind, Preview, RevealedSecret, Settings,
@@ -71,18 +70,16 @@ impl Connections {
         &self,
         kind: ConnectorKind,
         entered: Value,
-    ) -> Result<Settings, ServiceError> {
-        self.systems
-            .get(kind)?
-            .check_settings(entered)
-            .map_err(service_error)
+    ) -> Result<Settings, ConnectedAccountError> {
+        Ok(self.systems.get(kind)?.check_settings(entered)?)
     }
 
     /// Check a login that somebody entered, before it is encrypted.
-    pub fn check_login(&self, kind: ConnectorKind, entered: &Login) -> Result<Login, ServiceError> {
-        self.systems
-            .get(kind)?
-            .check_login(entered)
-            .map_err(service_error)
+    pub fn check_login(
+        &self,
+        kind: ConnectorKind,
+        entered: &Login,
+    ) -> Result<Login, ConnectedAccountError> {
+        Ok(self.systems.get(kind)?.check_login(entered)?)
     }
 }

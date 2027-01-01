@@ -19,7 +19,7 @@ use myctx_types::{
 use rmcp::model::CallToolResult;
 
 use super::connected_accounts::{
-    account_group, account_request, closed_group, place_of, visible_accounts,
+    account_group, account_request, closed_group, place_of, service_error, visible_accounts,
 };
 use super::{ToolDeps, json_success, reject_if, require_field, require_read, require_scopes};
 use crate::schema::access::sharing::{CircleMemberSummary, CircleSummary};
@@ -229,7 +229,9 @@ async fn account_summaries(
     auth: &AuthUser,
     accounts: Vec<MyAccount>,
 ) -> Result<Vec<OrientConnectedAccountSummary>, ServiceError> {
-    let records = list_user_connected_accounts(&deps.connections, &auth.caller).await?;
+    let records = list_user_connected_accounts(&deps.connections, &auth.caller)
+        .await
+        .map_err(service_error)?;
     // Nobody can import from a password manager.
     let account_ids: Vec<ConnectedAccountUuid> = records
         .iter()
@@ -467,7 +469,11 @@ pub async fn search(
             match &deps.connected_accounts {
                 Some(enabled) => {
                     let time = deps.options.slow_search_time;
-                    enabled.sync.search_each(auth, requests, time).await
+                    enabled
+                        .sync
+                        .search_each(auth, requests, time)
+                        .await
+                        .map_err(service_error)
                 }
                 None => Ok(Vec::new()),
             }

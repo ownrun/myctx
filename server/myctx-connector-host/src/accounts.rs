@@ -1,6 +1,6 @@
 //! The connected accounts of people, with what only a connector can read in them: the settings and the login.
 
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::Caller;
 use myctx_connector_api::{Connector, Login, Settings};
 use myctx_database::connected_accounts::accounts;
 use myctx_database::connected_accounts::audit::{ConnectedAccountAuditMeta, ConnectedAccountOwner};
@@ -12,7 +12,7 @@ use myctx_sealing::Keys;
 use myctx_types::{AccountAccess, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind};
 
 use crate::Connections;
-use crate::error::service_error;
+use crate::error::ConnectedAccountError;
 
 pub type ConnectedAccountRecord = record::ConnectedAccountRecord<Settings>;
 
@@ -39,14 +39,14 @@ pub enum LoginChange {
 pub fn open_login(
     connected_account: &ConnectedAccountRecord,
     keys: &Keys,
-) -> Result<Login, ServiceError> {
-    connected_account.open_login(keys).map(Login::from_json)
+) -> Result<Login, ConnectedAccountError> {
+    Ok(Login::from_json(connected_account.open_login(keys)?))
 }
 
 /// The settings as the next one reads them. What the connector cannot read is never saved, because then nobody could list
 /// the accounts of this person.
-fn as_saved(system: &dyn Connector, settings: Settings) -> Result<Settings, ServiceError> {
-    system.read_settings(settings.saved).map_err(service_error)
+fn as_saved(system: &dyn Connector, settings: Settings) -> Result<Settings, ConnectedAccountError> {
+    Ok(system.read_settings(settings.saved)?)
 }
 
 fn checked(settings: &Settings) -> CheckedSettings<'_> {
@@ -61,7 +61,7 @@ fn checked(settings: &Settings) -> CheckedSettings<'_> {
 pub async fn list_user_connected_accounts(
     connections: &Connections,
     caller: &Caller,
-) -> Result<Vec<ConnectedAccountRecord>, ServiceError> {
+) -> Result<Vec<ConnectedAccountRecord>, ConnectedAccountError> {
     accounts::list_user_connected_accounts(&connections.database, caller)
         .await?
         .into_iter()
@@ -73,7 +73,7 @@ pub async fn get_user_connected_account(
     connections: &Connections,
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
-) -> Result<Option<ConnectedAccountRecord>, ServiceError> {
+) -> Result<Option<ConnectedAccountRecord>, ConnectedAccountError> {
     accounts::get_user_connected_account(&connections.database, caller, connected_account_id)
         .await?
         .map(|saved| connections.systems.read_account(saved))
@@ -93,7 +93,7 @@ pub async fn create_connected_account_with_limit(
     max_connected_accounts_per_user: usize,
     change: ConnectedAccountChange,
     audit_meta: ConnectedAccountAuditMeta<'_>,
-) -> Result<(ConnectedAccountRecord, Option<String>), ServiceError> {
+) -> Result<(ConnectedAccountRecord, Option<String>), ConnectedAccountError> {
     let ConnectedAccountChange {
         name,
         kind,
@@ -103,13 +103,13 @@ pub async fn create_connected_account_with_limit(
         assistant_access,
     } = change;
     let LoginChange::New(login) = login else {
-        return Err(ServiceError::Invalid(
+        return Err(ConnectedAccountError::Invalid(
             "New connected accounts require credentials matching the kind of connected account."
                 .into(),
         ));
     };
     let system = systems.get(kind)?;
-    let login = system.check_login(&login).map_err(service_error)?;
+    let login = system.check_login(&login)?;
     let username = username_of(system, &login)?;
     let settings = as_saved(system, settings)?;
     let new = NewConnectedAccount {
@@ -132,7 +132,8 @@ pub async fn create_connected_account_with_limit(
         audit_meta,
     )
     .await?;
-    Ok((created.with_settings(|_, _| Ok(settings))?, username))
+    let created = created.with_settings(|_, _| Ok::<_, ConnectedAccountError>(settings))?;
+    Ok((created, username))
 }
 
 /// Returns the same as [`create_connected_account_with_limit`], or `None` if the caller has no such connected account.
@@ -148,7 +149,7 @@ pub async fn update_connected_account_tx(
     connected_account_id: ConnectedAccountUuid,
     change: ConnectedAccountChange,
     audit_meta: ConnectedAccountAuditMeta<'_>,
-) -> Result<Option<(ConnectedAccountRecord, Option<String>)>, ServiceError> {
+) -> Result<Option<(ConnectedAccountRecord, Option<String>)>, ConnectedAccountError> {
     let ConnectedAccountChange {
         name,
         kind,
@@ -158,7 +159,7 @@ pub async fn update_connected_account_tx(
         assistant_access,
     } = change;
     if assistant_access.is_some() {
-        return Err(ServiceError::Invalid(
+        return Err(ConnectedAccountError::Invalid(
             "What assistants may do with a saved connected account has a request of its own."
                 .into(),
         ));
@@ -172,7 +173,7 @@ pub async fn update_connected_account_tx(
         enabled,
     };
     let mut username = None;
-    let updated = accounts::update_connected_account(
+    let updated = accounts::update_connected_account::<ConnectedAccountError>(
         pools,
         keys,
         caller,
@@ -190,7 +191,10 @@ pub async fn update_connected_account_tx(
     )
     .await?;
     updated
-        .map(|updated| Ok((updated.with_settings(|_, _| Ok(settings))?, username)))
+        .map(|updated| {
+            let updated = updated.with_settings(|_, _| Ok::<_, ConnectedAccountError>(settings))?;
+            Ok((updated, username))
+        })
         .transpose()
 }
 
@@ -201,7 +205,7 @@ fn decide_login(
     saved: &LockedAccount<'_>,
     settings: &Settings,
     change: LoginChange,
-) -> Result<(Login, DecidedLogin), ServiceError> {
+) -> Result<(Login, DecidedLogin), ConnectedAccountError> {
     let previous = match system.read_settings(saved.settings.clone()) {
         Ok(previous) => Some(previous),
         Err(error) => {
@@ -212,10 +216,10 @@ fn decide_login(
     let endpoint_changed = previous.is_none_or(|previous| previous.endpoint != settings.endpoint);
     let login_changed = matches!(change, LoginChange::New(_));
     let login = match change {
-        LoginChange::New(login) => system.check_login(&login).map_err(service_error)?,
+        LoginChange::New(login) => system.check_login(&login)?,
         // Otherwise a new address could send the saved login to somebody else.
         LoginChange::Keep { .. } if endpoint_changed => {
-            return Err(ServiceError::Invalid(
+            return Err(ConnectedAccountError::Invalid(
                 system.wording().login_for_other_server.to_string(),
             ));
         }
@@ -235,12 +239,11 @@ fn decide_login(
 pub(crate) fn username_of(
     system: &dyn Connector,
     login: &Login,
-) -> Result<Option<String>, ServiceError> {
-    system
+) -> Result<Option<String>, ConnectedAccountError> {
+    Ok(system
         .usernames()
         .map(|usernames| usernames.name(login))
-        .transpose()
-        .map_err(service_error)
+        .transpose()?)
 }
 
 /// The saved login with the username that somebody entered. A login without a username stays as it is.
@@ -249,25 +252,25 @@ fn kept_login(
     connected_account_id: ConnectedAccountUuid,
     saved: &LockedAccount<'_>,
     username: Option<&str>,
-) -> Result<Login, ServiceError> {
+) -> Result<Login, ConnectedAccountError> {
     let username = system
         .usernames()
         .map(|usernames| (usernames, username.unwrap_or_default().trim()));
     if username.as_ref().is_some_and(|(_, name)| name.is_empty()) {
-        return Err(ServiceError::Invalid(
+        return Err(ConnectedAccountError::Invalid(
             "Username must not be empty.".to_string(),
         ));
     }
     let login = saved
         .open_login()
-        .map(Login::from_json)
-        .and_then(|login| system.check_login(&login).map_err(service_error))
+        .map_err(ConnectedAccountError::from)
+        .and_then(|login| Ok(system.check_login(&Login::from_json(login))?))
         .map_err(|err| {
             tracing::warn!(%connected_account_id, error = ?err, "failed to open the saved login");
-            ServiceError::Invalid(system.wording().login_lost.to_string())
+            ConnectedAccountError::Invalid(system.wording().login_lost.to_string())
         })?;
     match username {
-        Some((usernames, name)) => usernames.rename(&login, name).map_err(service_error),
+        Some((usernames, name)) => Ok(usernames.rename(&login, name)?),
         None => Ok(login),
     }
 }

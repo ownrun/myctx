@@ -119,7 +119,6 @@ fn stored_contents_are_only_deleted_after_a_final_answer() {
     let cause = || anyhow::anyhow!("test");
     let waits = [
         ServiceError::LimitReached(text()),
-        ServiceError::ConnectedAccountFailed(text()),
         ServiceError::Unavailable(text()),
         ServiceError::Database("test".into()),
         ServiceError::Io(std::io::Error::other("test")),

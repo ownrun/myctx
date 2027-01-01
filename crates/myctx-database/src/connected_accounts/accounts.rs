@@ -220,7 +220,7 @@ pub async fn create_connected_account(
 ///
 /// The settings are checked as in [`create_connected_account`]. `decide` gets the saved state and says which login the
 /// connected account has from now on. The saved login opens for it only if the settings still name the same server.
-pub async fn update_connected_account(
+pub async fn update_connected_account<E: From<ServiceError>>(
     pools: &DbPools,
     keys: &Keys,
     caller: &Caller,
@@ -230,8 +230,8 @@ pub async fn update_connected_account(
         fields,
     }: ChangedConnectedAccount<'_>,
     audit_meta: ConnectedAccountAuditMeta<'_>,
-    decide: impl FnOnce(LockedAccount<'_>) -> Result<DecidedLogin, ServiceError>,
-) -> Result<Option<ConnectedAccountRecord<Value>>, ServiceError> {
+    decide: impl FnOnce(LockedAccount<'_>) -> Result<DecidedLogin, E>,
+) -> Result<Option<ConnectedAccountRecord<Value>>, E> {
     let AccountFields {
         name,
         kind,
@@ -259,7 +259,8 @@ pub async fn update_connected_account(
     if existing_kind != kind {
         return Err(ServiceError::Invalid(
             "Cannot change the kind of a connected account.".to_string(),
-        ));
+        )
+        .into());
     }
 
     let existing_login = existing_row.sealed("login")?;

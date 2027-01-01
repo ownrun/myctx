@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_caller::AuthUser;
 use myctx_connector_api::{ConnectorError, ItemRef, MailToFind, MailToMove, Moved, PlannedMove};
 use myctx_database::connected_accounts::mail_changes::{
     ArchivedMail, MailChange, MovedMail, archived_mails, begin_mail_changes, check_mail_change,
@@ -18,7 +18,7 @@ use myctx_types::{
 use tokio::time::Instant;
 use tracing::Instrument as _;
 
-use crate::error::{original_error, service_error};
+use crate::error::ConnectedAccountError;
 use crate::sync::item::{name_item, open_items_of_one_account};
 use crate::sync::{ConnectedAccountSyncEngine, items_of};
 
@@ -30,7 +30,7 @@ pub struct ChangedMail {
     pub state: MailChangeState,
     /// Its new place, if the mail server says it.
     pub new_item: Option<ConnectedAccountItem>,
-    pub error: Option<ServiceError>,
+    pub error: Option<ConnectedAccountError>,
 }
 
 impl From<ConnectorError> for ChangedMail {
@@ -38,7 +38,7 @@ impl From<ConnectorError> for ChangedMail {
         Self {
             state: MailChangeState::Failed,
             new_item: None,
-            error: Some(service_error(error)),
+            error: Some(error.into()),
         }
     }
 }
@@ -52,13 +52,13 @@ impl ConnectedAccountSyncEngine {
         action: MoveAction,
         items: &[ConnectedAccountItem],
         time: Duration,
-    ) -> Result<Vec<ChangedMail>, ServiceError> {
+    ) -> Result<Vec<ChangedMail>, ConnectedAccountError> {
         let (engine, auth, items) = (Arc::clone(self), auth.clone(), items.to_vec());
         // It goes on if the caller goes away, so that no mail stays halfway and each result is saved.
         let work = async move { engine.change(&auth, action, &items, time).await };
         tokio::spawn(work.in_current_span())
             .await
-            .map_err(|stopped| ServiceError::Internal(stopped.into()))?
+            .map_err(|stopped| ConnectedAccountError::Internal(stopped.into()))?
     }
 
     async fn change(
@@ -67,32 +67,28 @@ impl ConnectedAccountSyncEngine {
         action: MoveAction,
         items: &[ConnectedAccountItem],
         time: Duration,
-    ) -> Result<Vec<ChangedMail>, ServiceError> {
+    ) -> Result<Vec<ChangedMail>, ConnectedAccountError> {
         let deadline = Instant::now() + time;
         if MailAction::from(action).asks_first() && !auth.caller.scopes().is_console_full() {
-            return Err(ServiceError::person_required());
+            return Err(ConnectedAccountError::PersonRequired);
         }
         let (id, places) = open_items_of_one_account(items, MAX_CHANGED_MAILS)?;
         let twice = |(at, item)| places.iter().skip(at + 1).any(|other| other == item);
         if places.iter().enumerate().any(twice) {
-            return Err(ServiceError::tool(
-                ErrorCode::InvalidInput,
+            return Err(ConnectedAccountError::invalid(
                 "An item is in `items` twice.",
             ));
         }
         let (account, system, login) = self.open_connected_account(auth, id).await?;
         let moves = system.moves().ok_or_else(|| {
-            ServiceError::tool(
-                ErrorCode::InvalidInput,
-                "Only mails can move to the archive and back.",
-            )
+            ConnectedAccountError::invalid("Only mails can move to the archive and back.")
         })?;
         check_mail_change(&self.database, &auth.caller, id).await?;
 
         let system = items_of(system)?;
         let keys = places
             .iter()
-            .map(|item| system.key(id, item).map_err(service_error))
+            .map(|item| system.key(id, item))
             .collect::<Result<Vec<_>, _>>()?;
         let mut archived = match action {
             MoveAction::Archive => Vec::new(),
@@ -111,7 +107,7 @@ impl ConnectedAccountSyncEngine {
         let find = async |mails: &[MailToFind]| {
             let left = deadline.saturating_duration_since(Instant::now());
             let found = moves.find_to_move(&connection, action, mails, left / 2);
-            found.await.map_err(service_error)
+            found.await.map_err(ConnectedAccountError::from)
         };
         let mut found = find(&mails).await?;
         // An item from a list has no key if the mail has no ID.
@@ -172,7 +168,7 @@ impl ConnectedAccountSyncEngine {
                     Ok(mail) => Ok(planned(mail, undoes)),
                 })
             })
-            .collect::<Result<Vec<_>, ServiceError>>()?;
+            .collect::<Result<Vec<_>, ConnectedAccountError>>()?;
         let mut to_do = Vec::new();
         let results: Vec<_> = checked
             .into_iter()
@@ -197,14 +193,14 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         call_id: CallUuid,
         time: Duration,
-    ) -> Result<Vec<ChangedMail>, ServiceError> {
+    ) -> Result<Vec<ChangedMail>, ConnectedAccountError> {
         let items = mails_to_move_back(&self.pools, &self.keys, &auth.caller, call_id)
             .await?
             .iter()
             .map(|(id, item)| name_item(*id, item))
             .collect::<Result<Vec<_>, _>>()?;
         if items.is_empty() {
-            return Err(ServiceError::NotFound(
+            return Err(ConnectedAccountError::NotFound(
                 "There is no mail to move back.".to_owned(),
             ));
         }
@@ -219,16 +215,14 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         found: &[Result<MailToMove, ConnectorError>],
         named: &[Option<ExternalKey>],
-    ) -> Result<HashSet<String>, ServiceError> {
+    ) -> Result<HashSet<String>, ConnectedAccountError> {
         let mails: Vec<Vec<String>> = found
             .iter()
             .flatten()
             .map(|mail| mail.preview.saved_keys.clone())
             .collect();
         let named: Vec<String> = named.iter().flatten().map(ToString::to_string).collect();
-        require_originals(&self.database, &auth.caller, &mails, &named)
-            .await
-            .map_err(original_error)
+        Ok(require_originals(&self.database, &auth.caller, &mails, &named).await?)
     }
 
     /// Save the rows, then move the mails, then save the results.
@@ -240,7 +234,7 @@ impl ConnectedAccountSyncEngine {
         to_do: Vec<(PlannedMove, MailChange<MovedMail<ItemRef>>)>,
         deadline: Instant,
         move_mails: impl AsyncFnOnce(&[PlannedMove]) -> Vec<Moved>,
-    ) -> Result<Vec<ChangedMail>, ServiceError> {
+    ) -> Result<Vec<ChangedMail>, ConnectedAccountError> {
         if to_do.is_empty() {
             return Ok(Vec::new());
         }
@@ -305,7 +299,7 @@ fn result_of(
         Moved::Unknown => ChangedMail {
             state: MailChangeState::Unknown,
             new_item: None,
-            error: Some(ServiceError::ConnectedAccountFailed(
+            error: Some(ConnectedAccountError::Failed(
                 "The mail server did not say if this mail moved. Look for it before you try again."
                     .to_owned(),
             )),

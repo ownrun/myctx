@@ -8,8 +8,8 @@ use myctx_connector_host::sync::{
     account_of_item,
 };
 use myctx_connector_host::{
-    ConnectedAccountRecord, ConnectedAccountsHandle, EmailFeedHit, EmailFeedOutcome,
-    EmailFeedRequest, SyncAuditContext,
+    ConnectedAccountError, ConnectedAccountRecord, ConnectedAccountsHandle, EmailFeedHit,
+    EmailFeedOutcome, EmailFeedRequest, SyncAuditContext,
 };
 use myctx_database::connected_accounts::assistants::{MyAccount, SeesNoAccounts, my_accounts};
 use myctx_database::connected_accounts::audit::{
@@ -96,7 +96,7 @@ impl Closed {
     fn check_items(&self, items: &[ConnectedAccountItem]) -> Result<(), ServiceError> {
         items
             .iter()
-            .try_for_each(|item| self.check(account_of_item(item)?))
+            .try_for_each(|item| self.check(account_of_item(item).map_err(service_error)?))
     }
 
     /// Those that a search left out, of the kinds that it is about.
@@ -147,6 +147,23 @@ pub(super) fn account_refused(account: &MyAccount) -> ServiceError {
             "access": account.access,
         }),
     )
+}
+
+/// What an assistant hears if the work with a connected account failed.
+pub(super) fn service_error(err: ConnectedAccountError) -> ServiceError {
+    match err {
+        ConnectedAccountError::Database(err) => err,
+        ConnectedAccountError::Invalid(text) => ServiceError::Invalid(text),
+        ConnectedAccountError::NotFound(text) => ServiceError::NotFound(text),
+        ConnectedAccountError::Changed(text) => ServiceError::Conflict(text),
+        ConnectedAccountError::TooLarge(text) => ServiceError::TooLarge(text),
+        ConnectedAccountError::WrongFile(text) => ServiceError::Unusable(text),
+        ConnectedAccountError::Failed(text) => {
+            ServiceError::tool(ErrorCode::ConnectedAccountFailed, text)
+        }
+        ConnectedAccountError::PersonRequired => ServiceError::person_required(),
+        ConnectedAccountError::Internal(err) => ServiceError::Internal(err),
+    }
 }
 
 fn parse_items(items: Vec<String>) -> Result<Vec<ConnectedAccountItem>, ServiceError> {
@@ -277,7 +294,7 @@ pub async fn get_connected_item(
 ) -> Result<CallToolResult, ServiceError> {
     let (enabled, closed) = may_use(deps, auth, &[AuthScope::ContextRead]).await?;
     let item = ConnectedAccountItem::try_new(input.item)?;
-    closed.check(account_of_item(&item)?)?;
+    closed.check(account_of_item(&item).map_err(service_error)?)?;
     let whole_thread = input.thread == Some(true);
     let max_text_chars = input.max_text_chars.unwrap_or(match whole_thread {
         true => MAX_GET_TEXT_CHARS,
@@ -295,13 +312,15 @@ pub async fn get_connected_item(
         let thread = enabled
             .sync
             .read_thread(auth, &item, max_text_chars as usize, time)
-            .await?;
+            .await
+            .map_err(service_error)?;
         return json_success(&mail::thread(thread));
     }
     let outcome = enabled
         .sync
         .preview_item(auth, &item, max_text_chars as usize)
-        .await?;
+        .await
+        .map_err(service_error)?;
     let mut preview = outcome.preview;
     json_success(&GetConnectedItemOutput {
         account_id: outcome.connected_account_id,
@@ -379,7 +398,8 @@ pub async fn import_connected_items(
             },
             audit_ctx,
         )
-        .await?;
+        .await
+        .map_err(service_error)?;
     json_success(&map_import(outcome))
 }
 
@@ -420,7 +440,8 @@ pub async fn manage_mail(
     let changed = enabled
         .sync
         .change_mails(&auth, input.action, &items, deps.options.slow_search_time)
-        .await?;
+        .await
+        .map_err(service_error)?;
     json_success(&ManageMailOutput {
         results: items
             .into_iter()
@@ -429,7 +450,9 @@ pub async fn manage_mail(
                 item,
                 result: one.state,
                 new_item: one.new_item,
-                error: one.error.as_ref().map(text_for_assistant),
+                error: one
+                    .error
+                    .map(|error| text_for_assistant(&service_error(error))),
             })
             .collect(),
     })
@@ -449,7 +472,7 @@ pub async fn save_mail_draft(
             DraftFor::Account(id)
         }
         (None, Some(item)) => {
-            closed.check(account_of_item(&item)?)?;
+            closed.check(account_of_item(&item).map_err(service_error)?)?;
             DraftFor::AnswerTo(item)
         }
         _ => {
@@ -478,7 +501,8 @@ pub async fn save_mail_draft(
     let saved = enabled
         .sync
         .save_draft(&auth, draft, deps.options.slow_search_time)
-        .await?;
+        .await
+        .map_err(service_error)?;
     json_success(&SaveMailDraftOutput {
         account_name: saved.account_name,
         folder: saved.folder,
@@ -487,7 +511,9 @@ pub async fn save_mail_draft(
         cc: saved.cc,
         subject: saved.subject,
         result: saved.state,
-        error: saved.error.as_ref().map(text_for_assistant),
+        error: saved
+            .error
+            .map(|error| text_for_assistant(&service_error(error))),
     })
 }
 
@@ -660,7 +686,8 @@ async fn with_items(
     account_id: ConnectedAccountUuid,
 ) -> Result<ConnectedAccountRecord, ServiceError> {
     let connected_account = get_user_connected_account(&deps.connections, &auth.caller, account_id)
-        .await?
+        .await
+        .map_err(service_error)?
         .ok_or_else(|| {
             ServiceError::tool(
                 ErrorCode::NotFound,
@@ -806,7 +833,7 @@ async fn manage_connected_account_test(
         // The answer of the other server does not belong in a chat.
         .map_err(|TestFailure { error, short }| {
             tracing::warn!(%account_id, error = %format!("{error:#}"), "testing a connected account failed");
-            ServiceError::ConnectedAccountFailed(short.to_owned())
+            ServiceError::tool(ErrorCode::ConnectedAccountFailed, short)
         })?;
     json_success(&ManageConnectedAccountTestOutput {
         action: input.action.as_str(),
@@ -853,7 +880,8 @@ async fn manage_connected_account_triage(
             input.action == ManageConnectedAccountAction::Dismiss,
             audit_meta,
         )
-        .await?;
+        .await
+        .map_err(service_error)?;
     json_success(&ManageConnectedAccountTriageOutput {
         action,
         import_statuses,
@@ -865,6 +893,59 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[test]
+    fn an_assistant_hears_why_the_work_with_an_account_failed() {
+        let text = || "test".to_owned();
+        let of_database = ServiceError::LimitReached(text());
+        [
+            (
+                ConnectedAccountError::Database(of_database),
+                "too_many_requests",
+                "test",
+            ),
+            (
+                ConnectedAccountError::Invalid(text()),
+                "invalid_input",
+                "test",
+            ),
+            (ConnectedAccountError::NotFound(text()), "not_found", "test"),
+            (ConnectedAccountError::Changed(text()), "conflict", "test"),
+            (
+                ConnectedAccountError::TooLarge(text()),
+                "invalid_input",
+                "test",
+            ),
+            (
+                ConnectedAccountError::WrongFile(text()),
+                "invalid_input",
+                "test",
+            ),
+            (
+                ConnectedAccountError::Failed(text()),
+                "connected_account_failed",
+                "test",
+            ),
+            (
+                ConnectedAccountError::PersonRequired,
+                "person_required",
+                "Only the person can do this, in the console.",
+            ),
+            (
+                ConnectedAccountError::Internal(anyhow::anyhow!("a secret cause")),
+                "internal_error",
+                "An internal server error occurred.",
+            ),
+        ]
+        .into_iter()
+        .for_each(|(err, code, heard)| {
+            let err = service_error(err);
+            assert_eq!(
+                (err.code().slug(), text_for_assistant(&err).as_str()),
+                (code, heard)
+            );
+        });
+    }
 
     fn mailbox() -> anyhow::Result<MyAccount> {
         Ok(MyAccount {

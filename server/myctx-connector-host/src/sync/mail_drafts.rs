@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_caller::AuthUser;
 use myctx_connector_api::{SavedDraft, WrittenMail};
 use myctx_database::connected_accounts::mail_changes::{
     MailChange, ShownMail, begin_mail_changes, check_mail_change, end_mail_changes,
@@ -14,7 +14,7 @@ use myctx_types::{
 };
 use tokio::time::Instant;
 
-use crate::error::{original_error, service_error};
+use crate::error::ConnectedAccountError;
 use crate::sync::item::open_item;
 use crate::sync::{ConnectedAccountSyncEngine, items_of};
 
@@ -46,7 +46,7 @@ pub struct DraftOutcome {
     pub cc: Vec<MailAddress>,
     pub subject: Option<MailSubject>,
     pub state: MailChangeState,
-    pub error: Option<ServiceError>,
+    pub error: Option<ConnectedAccountError>,
 }
 
 impl ConnectedAccountSyncEngine {
@@ -56,12 +56,12 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         draft: NewDraft,
         time: Duration,
-    ) -> Result<DraftOutcome, ServiceError> {
+    ) -> Result<DraftOutcome, ConnectedAccountError> {
         let deadline = Instant::now() + time;
         if MailAction::Draft.asks_first() && !auth.caller.scopes().is_console_full() {
-            return Err(ServiceError::person_required());
+            return Err(ConnectedAccountError::PersonRequired);
         }
-        let invalid = |text: &str| ServiceError::tool(ErrorCode::InvalidInput, text);
+        let invalid = |text: &str| ConnectedAccountError::invalid(text);
         let (id, answers) = match draft.is_for {
             DraftFor::Account(_) if draft.to.is_empty() => {
                 return Err(invalid("A new mail needs `to`."));
@@ -84,14 +84,12 @@ impl ConnectedAccountSyncEngine {
         check_mail_change(&self.database, &auth.caller, id).await?;
         let key = answers
             .as_ref()
-            .map(|item| items_of(system)?.key(id, item).map_err(service_error))
+            .map(|item| Ok::<_, ConnectedAccountError>(items_of(system)?.key(id, item)?))
             .transpose()?
             .flatten();
         if let Some(key) = key {
             // Any other reason below would say that the mail is there.
-            refuse_deleted(&self.database, &auth.caller, &[key.to_string()])
-                .await
-                .map_err(original_error)?;
+            refuse_deleted(&self.database, &auth.caller, &[key.to_string()]).await?;
         }
 
         let connection = self.connection(&account, &login);
@@ -102,16 +100,13 @@ impl ConnectedAccountSyncEngine {
             text: draft.text,
             answers,
         };
-        let prepared = drafts
-            .prepare_draft(&connection, &mail, time / 2)
-            .await
-            .map_err(service_error)?;
+        let prepared = drafts.prepare_draft(&connection, &mail, time / 2).await?;
         if mail.answers.is_some() {
             self.require_original(auth, id, prepared.answered_keys, false)
                 .await?;
         }
         // Both can say something about the other mail, so they come after the question about it.
-        let ready = prepared.mail.map_err(service_error)?;
+        let ready = prepared.mail?;
         check_count(&ready.to, &ready.cc)?;
 
         let change = MailChange {
@@ -146,10 +141,10 @@ impl ConnectedAccountSyncEngine {
         let left = deadline.saturating_duration_since(Instant::now());
         let (state, error) = match drafts.save_draft(&connection, &ready, left).await {
             SavedDraft::Done => (MailChangeState::Done, None),
-            SavedDraft::Failed(error) => (MailChangeState::Failed, Some(service_error(error))),
+            SavedDraft::Failed(error) => (MailChangeState::Failed, Some(error.into())),
             SavedDraft::Unknown => (
                 MailChangeState::Unknown,
-                Some(ServiceError::ConnectedAccountFailed(
+                Some(ConnectedAccountError::Failed(
                     "The mail server did not say if it saved the draft. Ask the person to look into the drafts before you try again."
                         .to_owned(),
                 )),

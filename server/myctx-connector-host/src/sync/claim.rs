@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use myctx_caller::ServiceError;
 use myctx_connector_api::FIND_NEW_TIMEOUT;
 use myctx_database::connected_accounts::syncs::{
     AccountRevision, SyncTicket, claim_sync, release_sync,
@@ -9,6 +8,8 @@ use myctx_database::db::DbPools;
 use myctx_types::{ConnectedAccountUuid, UserId};
 use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
+
+use crate::error::ConnectedAccountError;
 
 /// Longer than a connector has for one part, so that what it found until then still gets saved.
 pub(super) const SYNC_TIMEOUT: Duration = Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
@@ -47,7 +48,7 @@ impl SyncClaims {
     pub(super) async fn take(
         &self,
         account: Option<ConnectedAccountUuid>,
-    ) -> Result<Option<SyncClaim>, ServiceError> {
+    ) -> Result<Option<SyncClaim>, ConnectedAccountError> {
         let claims = self.clone();
         // A task of its own, because PostgreSQL can save the claim while the caller is dropped.
         let taking = self
@@ -55,13 +56,13 @@ impl SyncClaims {
             .spawn(async move { claims.take_now(account).await });
         taking
             .await
-            .map_err(|err| ServiceError::Internal(err.into()))?
+            .map_err(|err| ConnectedAccountError::Internal(err.into()))?
     }
 
     async fn take_now(
         self,
         account: Option<ConnectedAccountUuid>,
-    ) -> Result<Option<SyncClaim>, ServiceError> {
+    ) -> Result<Option<SyncClaim>, ConnectedAccountError> {
         let claimed = claim_sync(&self.pools, account, CLAIM_TIME).await?;
         Ok(claimed.map(|claimed| SyncClaim {
             ticket: Some(claimed.ticket),

@@ -2,7 +2,7 @@
 //! that the server reads something.
 
 use jiff::Timestamp;
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_caller::AuthUser;
 use myctx_connector_api::{
     Answer, Login, PasswordItem, PasswordList, Passwords, Revealed, SignIn, WantedSecret,
 };
@@ -17,7 +17,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::accounts::{ConnectedAccountRecord, get_user_connected_account};
-use crate::error::service_error;
+use crate::error::ConnectedAccountError;
 use crate::sync::ConnectedAccountSyncEngine;
 
 /// What the console shows while the phone asks.
@@ -115,15 +115,12 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         connected_account_id: ConnectedAccountUuid,
-    ) -> Result<(ConnectedAccountRecord, &dyn Passwords, Login), ServiceError> {
+    ) -> Result<(ConnectedAccountRecord, &dyn Passwords, Login), ConnectedAccountError> {
         let (connected_account, system, login) = self
             .open_connected_account(auth, connected_account_id)
             .await?;
         let passwords = system.passwords().ok_or_else(|| {
-            ServiceError::tool(
-                ErrorCode::InvalidInput,
-                "This connected account is not a password manager.",
-            )
+            ConnectedAccountError::invalid("This connected account is not a password manager.")
         })?;
         Ok((connected_account, passwords, login))
     }
@@ -133,7 +130,7 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         connected_account_id: ConnectedAccountUuid,
-    ) -> Result<Option<SavedPasswordList>, ServiceError> {
+    ) -> Result<Option<SavedPasswordList>, ConnectedAccountError> {
         let connected_account = self
             .connected_account_of_item(auth, connected_account_id)
             .await?;
@@ -144,7 +141,7 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         connected_account: &ConnectedAccountRecord,
-    ) -> Result<Option<SavedPasswordList>, ServiceError> {
+    ) -> Result<Option<SavedPasswordList>, ConnectedAccountError> {
         saved_list(&self.database, &auth.caller, connected_account.id)
             .await?
             .map(|list| self.open_list(connected_account, &list))
@@ -158,7 +155,7 @@ impl ConnectedAccountSyncEngine {
         connected_account_id: ConnectedAccountUuid,
         item_id: Uuid,
         key: &str,
-    ) -> Result<Option<ListedSecret>, ServiceError> {
+    ) -> Result<Option<ListedSecret>, ConnectedAccountError> {
         let Some(connected_account) =
             get_user_connected_account(&self.connections, &auth.caller, connected_account_id)
                 .await?
@@ -182,7 +179,7 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         asked: &AskedSecret,
-    ) -> Result<Option<ListedSecret>, ServiceError> {
+    ) -> Result<Option<ListedSecret>, ConnectedAccountError> {
         let listed = self
             .listed_secret(auth, asked.connected_account_id, asked.item_id, &asked.key)
             .await?;
@@ -193,10 +190,10 @@ impl ConnectedAccountSyncEngine {
         &self,
         connected_account: &ConnectedAccountRecord,
         saved: &SealedList,
-    ) -> Result<SavedPasswordList, ServiceError> {
+    ) -> Result<SavedPasswordList, ConnectedAccountError> {
         let list = saved.open(&self.keys, &connected_account.login_binding())?;
         Ok(SavedPasswordList {
-            list: PasswordList::from_bytes(&list).map_err(service_error)?,
+            list: PasswordList::from_bytes(&list)?,
             read_at: saved.read_at,
         })
     }
@@ -207,7 +204,7 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         query: &str,
-    ) -> Result<FoundPasswords, ServiceError> {
+    ) -> Result<FoundPasswords, ConnectedAccountError> {
         let accounts = accounts_with_lists(&self.database, &auth.caller).await?;
         let words: Vec<String> = query.split_whitespace().map(fold).collect();
         let (mut lists, mut found) = (Vec::new(), Vec::new());
@@ -229,7 +226,7 @@ impl ConnectedAccountSyncEngine {
             found.extend(
                 items.filter_map(|item| Some((rank(&item, &words)?, connected_account.id, item))),
             );
-            Ok::<_, ServiceError>(())
+            Ok::<_, ConnectedAccountError>(())
         })?;
         found.sort_by(|(one, ..), (other, ..)| one.cmp(other));
         Ok(FoundPasswords {
@@ -243,7 +240,7 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         connected_account_id: ConnectedAccountUuid,
-    ) -> Result<PasswordRequest, ServiceError> {
+    ) -> Result<PasswordRequest, ConnectedAccountError> {
         self.ask_phone(auth, connected_account_id, None, None).await
     }
 
@@ -253,9 +250,9 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         request: QuestionUuid,
         asked: AskedSecret,
-    ) -> Result<PasswordRequest, ServiceError> {
+    ) -> Result<PasswordRequest, ConnectedAccountError> {
         if self.asked_secret(auth, &asked).await?.is_none() {
-            return Err(ServiceError::Conflict(ITEM_CHANGED.into()));
+            return Err(ConnectedAccountError::Changed(ITEM_CHANGED.into()));
         }
         let wanted = WantedSecret {
             item: asked.item_id,
@@ -277,14 +274,13 @@ impl ConnectedAccountSyncEngine {
         connected_account_id: ConnectedAccountUuid,
         request: Option<QuestionUuid>,
         wanted: Option<WantedSecret>,
-    ) -> Result<PasswordRequest, ServiceError> {
+    ) -> Result<PasswordRequest, ConnectedAccountError> {
         let (connected_account, passwords, login) = self
             .open_password_manager(auth, connected_account_id)
             .await?;
         let started = passwords
             .start(&self.connection(&connected_account, &login), wanted)
-            .await
-            .map_err(service_error)?;
+            .await?;
         let sign_in = SealedSignIn::seal(
             &self.keys,
             &connected_account.login_binding(),
@@ -306,7 +302,7 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         connected_account_id: ConnectedAccountUuid,
         audit: ConnectedAccountAuditMeta<'_>,
-    ) -> Result<PasswordAnswer, ServiceError> {
+    ) -> Result<PasswordAnswer, ConnectedAccountError> {
         let (connected_account, passwords, login) = self
             .open_password_manager(auth, connected_account_id)
             .await?;
@@ -320,11 +316,7 @@ impl ConnectedAccountSyncEngine {
         };
         let sign_in = saved.open(&self.keys, &connected_account.login_binding())?;
         let sign_in = SignIn::new(sign_in);
-        let approval = match passwords
-            .poll(&connection, &sign_in)
-            .await
-            .map_err(service_error)?
-        {
+        let approval = match passwords.poll(&connection, &sign_in).await? {
             Answer::Waiting => return Ok(PasswordAnswer::Waiting),
             Answer::Approved(approval) => approval,
             Answer::Denied => {
@@ -340,10 +332,7 @@ impl ConnectedAccountSyncEngine {
         let Some(read_at) = end_request(&self.pools, &auth.caller, account, &saved).await? else {
             return Ok(PasswordAnswer::Gone);
         };
-        let list = passwords
-            .list(&connection, sign_in, approval)
-            .await
-            .map_err(service_error)?;
+        let list = passwords.list(&connection, sign_in, approval).await?;
         if self
             .save_password_list(auth, connected_account, &list, read_at, audit)
             .await?
@@ -361,7 +350,7 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         request: QuestionUuid,
-    ) -> Result<PasswordForAssistant, ServiceError> {
+    ) -> Result<PasswordForAssistant, ConnectedAccountError> {
         let polled = poll_for_assistant(&self.pools, &auth.caller, request).await?;
         let Some(AssistantPoll {
             asked,
@@ -387,10 +376,7 @@ impl ConnectedAccountSyncEngine {
         let connection = self.connection(&connected_account, &login);
         let sign_in = saved.open(&self.keys, &connected_account.login_binding())?;
         let sign_in = SignIn::new(sign_in);
-        let answer = passwords
-            .poll(&connection, &sign_in)
-            .await
-            .map_err(service_error)?;
+        let answer = passwords.poll(&connection, &sign_in).await?;
         let end = async |answer| end_for_assistant(&self.pools, &auth.caller, &saved, answer).await;
         let approval = match answer {
             Answer::Waiting => return Ok(PasswordForAssistant::Waiting),
@@ -406,10 +392,7 @@ impl ConnectedAccountSyncEngine {
             // The answer came too late, or was for a request to the phone that something else replaced or ended.
             _ => return Ok(PasswordForAssistant::LookAgain),
         };
-        let revealed = passwords
-            .reveal(&connection, sign_in, approval)
-            .await
-            .map_err(service_error)?;
+        let revealed = passwords.reveal(&connection, sign_in, approval).await?;
         Ok(PasswordForAssistant::Revealed(revealed))
     }
 
@@ -421,17 +404,17 @@ impl ConnectedAccountSyncEngine {
         list: &PasswordList,
         read_at: Timestamp,
         audit: ConnectedAccountAuditMeta<'_>,
-    ) -> Result<bool, ServiceError> {
+    ) -> Result<bool, ConnectedAccountError> {
         // Not the names: the log is not encrypted.
         let details = json!({ "items": list.items.len(), "unreadable": list.unreadable });
         let list = SealedList::seal(
             &self.keys,
             &connected_account.login_binding(),
-            &list.to_bytes().map_err(service_error)?,
+            &list.to_bytes()?,
             read_at,
         )?;
         let account = connected_account.revision();
-        save_list(&self.pools, auth, account, &list, details, audit).await
+        Ok(save_list(&self.pools, auth, account, &list, details, audit).await?)
     }
 }
 

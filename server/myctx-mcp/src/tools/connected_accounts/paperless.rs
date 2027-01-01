@@ -4,7 +4,7 @@ use myctx_connector_host::{Connections, DocumentDetails, Preview};
 use myctx_types::{ConnectorKind, SyncMode};
 use serde_json::json;
 
-use super::{CheckedAddress, Entered};
+use super::{CheckedAddress, Entered, service_error};
 use crate::schema::connected_accounts::{ScanHit, ScanItem};
 use crate::tools::reject_if;
 
@@ -57,7 +57,8 @@ pub(super) fn check(
         .map(|address| {
             connections.check_settings(ConnectorKind::Paperless, json!({ "base_url": address }))
         })
-        .transpose()?
+        .transpose()
+        .map_err(service_error)?
         .and_then(|settings| settings.saved["base_url"].as_str().map(str::to_owned));
     reject_if(
         entered.username.is_some(),

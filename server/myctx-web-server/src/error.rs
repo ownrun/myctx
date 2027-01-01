@@ -4,6 +4,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use myctx_caller::{ErrorCode, ServiceError};
+use myctx_connector_host::ConnectedAccountError;
 use myctx_transfers::{UploadError, UploadErrorKind};
 use serde::Serialize;
 use serde_json::Value;
@@ -74,7 +75,6 @@ impl HttpError for ServiceError {
             Self::WrongFileType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Unusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::LimitReached(_) => StatusCode::TOO_MANY_REQUESTS,
-            Self::ConnectedAccountFailed(_) => StatusCode::BAD_GATEWAY,
             Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
@@ -139,6 +139,23 @@ impl HttpError for UploadError {
             }
             Self::App(err) => err.into_response(),
         }
+    }
+}
+
+/// The answer if the work with a connected account failed.
+pub fn of_connected_account(err: ConnectedAccountError) -> ServiceError {
+    match err {
+        ConnectedAccountError::Database(err) => err,
+        ConnectedAccountError::Invalid(text) => ServiceError::Invalid(text),
+        ConnectedAccountError::NotFound(text) => ServiceError::NotFound(text),
+        ConnectedAccountError::Changed(text) => ServiceError::Conflict(text),
+        ConnectedAccountError::TooLarge(text) => ServiceError::TooLarge(text),
+        ConnectedAccountError::WrongFile(text) => ServiceError::Unusable(text),
+        ConnectedAccountError::Failed(text) => {
+            ServiceError::tool(ErrorCode::ConnectedAccountFailed, text)
+        }
+        ConnectedAccountError::PersonRequired => ServiceError::person_required(),
+        ConnectedAccountError::Internal(err) => ServiceError::Internal(err),
     }
 }
 
@@ -466,6 +483,55 @@ mod tests {
         );
         let refused = ServiceError::NotAllowed("test".into());
         assert!(matches!(hide_reason::<()>(Err(refused)), Ok(None)));
+    }
+
+    #[test]
+    fn each_failure_of_a_connected_account_has_its_status_and_code() {
+        let text = || "test".to_owned();
+        let of_database = ServiceError::LimitReached(text());
+        [
+            (
+                ConnectedAccountError::Database(of_database),
+                429,
+                "too_many_requests",
+            ),
+            (ConnectedAccountError::Invalid(text()), 400, "invalid_input"),
+            (ConnectedAccountError::NotFound(text()), 404, "not_found"),
+            (ConnectedAccountError::Changed(text()), 409, "conflict"),
+            (
+                ConnectedAccountError::TooLarge(text()),
+                413,
+                "invalid_input",
+            ),
+            (
+                ConnectedAccountError::WrongFile(text()),
+                422,
+                "invalid_input",
+            ),
+            (
+                ConnectedAccountError::Failed(text()),
+                502,
+                "connected_account_failed",
+            ),
+            (
+                ConnectedAccountError::PersonRequired,
+                409,
+                "person_required",
+            ),
+            (
+                ConnectedAccountError::Internal(anyhow::anyhow!("test")),
+                500,
+                "internal_error",
+            ),
+        ]
+        .into_iter()
+        .for_each(|(err, status, code)| {
+            let err = of_connected_account(err);
+            assert_eq!(
+                (err.status_code().as_u16(), err.code().slug()),
+                (status, code)
+            );
+        });
     }
 
     #[test]

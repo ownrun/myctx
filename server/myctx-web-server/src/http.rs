@@ -8,7 +8,8 @@ use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, on};
 use axum::{Json, Router};
-use myctx_caller::ServiceError;
+use myctx_caller::{ErrorCode, ServiceError};
+use myctx_connector_host::ConnectedAccountError;
 use myctx_console_api::auth::ConsoleFlashError;
 use myctx_console_api::endpoint::{Endpoint, Method};
 use myctx_console_api::{ApiErrorBody, ApiErrorEnvelope};
@@ -19,7 +20,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 
 use crate::ConsoleState;
-use crate::error::HttpError as _;
+use crate::error::{HttpError as _, of_connected_account};
 use crate::http_util::{apply_json_security_headers, redirect_with_status};
 
 pub type ConsoleRouter = Router<Arc<ConsoleState>>;
@@ -108,6 +109,12 @@ impl From<Response> for ApiErr {
 impl From<ServiceError> for ApiErr {
     fn from(err: ServiceError) -> Self {
         Self(app_error_response(err))
+    }
+}
+
+impl From<ConnectedAccountError> for ApiErr {
+    fn from(err: ConnectedAccountError) -> Self {
+        Self::from(of_connected_account(err))
     }
 }
 
@@ -235,7 +242,7 @@ pub fn app_error_response(err: ServiceError) -> Response {
     let code = Some(err.code().slug().to_string());
     let message = err.public_message().into_owned();
     let details = err.details().cloned();
-    if matches!(err, ServiceError::ConnectedAccountFailed(_)) {
+    if err.code() == ErrorCode::ConnectedAccountFailed {
         tracing::warn!(error = %err, "request to the server of a connected account failed");
     } else if matches!(err, ServiceError::Io(_) | ServiceError::Internal(_)) {
         err.log_hidden_cause();
@@ -298,7 +305,6 @@ mod tests {
     use axum::body::Body;
     use axum::extract::Request;
     use axum::routing::get;
-    use myctx_caller::ErrorCode;
     use tokio::sync::Notify;
     use tower::ServiceExt as _;
 
@@ -331,7 +337,10 @@ mod tests {
                 "Space denied",
             ),
             (
-                ServiceError::ConnectedAccountFailed("Remote connection timed out".into()),
+                ServiceError::tool(
+                    ErrorCode::ConnectedAccountFailed,
+                    "Remote connection timed out",
+                ),
                 StatusCode::BAD_GATEWAY,
                 "Remote connection timed out",
             ),

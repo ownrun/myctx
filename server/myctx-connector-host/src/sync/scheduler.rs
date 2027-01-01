@@ -24,6 +24,7 @@ use serde_json::Value;
 use tokio::sync::{Mutex, watch};
 
 use crate::accounts::{ConnectedAccountRecord, get_user_connected_account, open_login};
+use crate::error::ConnectedAccountError;
 use crate::sync::claim::{SYNC_TIMEOUT, SyncClaim};
 use crate::sync::types::{SyncAuditContext, SyncOutcome};
 use crate::sync::{ConnectedAccountSyncEngine, SYNC_ACTOR};
@@ -536,6 +537,7 @@ impl ConnectedAccountSyncEngine {
             &staged.to_save(),
         )
         .await
+        .map_err(ConnectedAccountError::from)
         .and_then(|synced| match synced {
             SyncedItem::Added { files } => Ok(Some(u32::try_from(files).unwrap_or(u32::MAX))),
             SyncedItem::Known => Ok(None),
@@ -551,20 +553,43 @@ impl ConnectedAccountSyncEngine {
     }
 }
 
-fn connected_account_changed() -> ServiceError {
-    ServiceError::Conflict("The connected account changed during sync.".into())
+fn connected_account_changed() -> ConnectedAccountError {
+    ConnectedAccountError::Changed("The connected account changed during sync.".into())
 }
 
 fn is_conflict(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<ServiceError>(),
-        Some(ServiceError::Conflict(_))
-    )
+    // `myctx-database` says it too, if the account changed before the result was saved.
+    let of_database = match error.downcast_ref() {
+        Some(ConnectedAccountError::Changed(_)) => return true,
+        Some(ConnectedAccountError::Database(err)) => Some(err),
+        _ => error.downcast_ref(),
+    };
+    matches!(of_database, Some(ServiceError::Conflict(_)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_of_the_account_is_found_in_each_error() {
+        let changed = || ServiceError::Conflict("test".into());
+        let other = || ServiceError::Unavailable("test".into());
+        [
+            (connected_account_changed().into(), true),
+            (changed().into(), true),
+            (ConnectedAccountError::from(changed()).into(), true),
+            (anyhow::Error::from(changed()).context("saving"), true),
+            (other().into(), false),
+            (ConnectedAccountError::from(other()).into(), false),
+            (ConnectedAccountError::Failed("test".into()).into(), false),
+            (anyhow::anyhow!("test"), false),
+        ]
+        .into_iter()
+        .for_each(|(error, expected): (anyhow::Error, bool)| {
+            assert_eq!(is_conflict(&error), expected, "{error:?}");
+        });
+    }
 
     #[test]
     fn background_sync_has_only_document_and_file_access() -> Result<()> {
