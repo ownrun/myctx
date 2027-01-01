@@ -6,7 +6,8 @@ use myctx_types::{BlobRef, GenerationId, Sha256Hex, StoreId, StoreName};
 use serde::Serialize;
 use sqlx::PgPool;
 
-use super::migrate::record_file_sizes;
+use crate::blobs::drain::count_open_uploads;
+use crate::blobs::migrate::record_file_sizes;
 use crate::owner::assert_owner;
 
 /// Default bounded concurrent row workers for `keys rotate-gen --from <X> --to <Y>`.
@@ -134,18 +135,9 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
     let store_id = store.store_id();
 
     // Barrier Step 2 guard: zero non-terminal uploads may remain pinned to `(store_id, from_gen)`.
-    let non_terminal_uploads: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)
-         FROM mcp.blob_uploads
-         WHERE store_id = $1
-           AND gen_id = $2
-           AND status NOT IN ('published', 'aborted')",
-    )
-    .bind(store_id.as_uuid())
-    .bind(i64::from(opts.from_gen.get()))
-    .fetch_one(pool)
-    .await
-    .context("failed checking non-terminal mcp.blob_uploads for rotate-gen Barrier Step 2")?;
+    let non_terminal_uploads = count_open_uploads(pool, store_id, Some(opts.from_gen))
+        .await
+        .context("failed checking rotate-gen Barrier Step 2")?;
     if non_terminal_uploads > 0 {
         anyhow::bail!(
             "Barrier Step 2 guard: {non_terminal_uploads} non-terminal upload session(s) remain pinned to store {store_name:?} generation {}; run `myctx keys --store {store_name} drain-uploads --gen {}` first",

@@ -12,7 +12,7 @@ use myctx_test_stores::{local_enc_store_toml_block, test_s3_credentials};
 use myctx_types::{GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId};
 use uuid::Uuid;
 
-use super::verify::validate_referenced_store_uris;
+use crate::blobs::verify::validate_referenced_store_uris;
 
 pub(super) fn test_s3_store_cfg(
     endpoint: String,

@@ -52,33 +52,19 @@ pub async fn run_keys_drain_uploads(
     )
     .with_context(|| format!("failed opening store {store_name:?}"))?;
 
-    let rows = if let Some(gen_id) = gen_filter {
-        sqlx::query(
-            "SELECT id, file_id
-             FROM mcp.blob_uploads
-             WHERE store_id = $1
-               AND gen_id = $2
-               AND status NOT IN ('published', 'aborted')
-             ORDER BY created_at ASC, id ASC",
-        )
-        .bind(store_id.as_uuid())
-        .bind(i64::from(gen_id.get()))
-        .fetch_all(pool)
-        .await
-        .context("failed querying non-terminal mcp.blob_uploads rows for drain-uploads")?
-    } else {
-        sqlx::query(
-            "SELECT id, file_id
-             FROM mcp.blob_uploads
-             WHERE store_id = $1
-               AND status NOT IN ('published', 'aborted')
-             ORDER BY created_at ASC, id ASC",
-        )
-        .bind(store_id.as_uuid())
-        .fetch_all(pool)
-        .await
-        .context("failed querying non-terminal mcp.blob_uploads rows for drain-uploads")?
-    };
+    let rows = sqlx::query(
+        "SELECT id, file_id
+         FROM mcp.blob_uploads
+         WHERE store_id = $1
+           AND ($2::bigint IS NULL OR gen_id = $2)
+           AND status NOT IN ('published', 'aborted')
+         ORDER BY created_at ASC, id ASC",
+    )
+    .bind(store_id.as_uuid())
+    .bind(gen_filter.map(|gen_id| i64::from(gen_id.get())))
+    .fetch_all(pool)
+    .await
+    .context("failed querying non-terminal mcp.blob_uploads rows for drain-uploads")?;
 
     let mut inspected = 0u64;
     let mut reconciled_published = 0u64;
@@ -146,38 +132,32 @@ pub async fn run_keys_drain_uploads(
                         .fetch_one(&mut *tx)
                         .await
                         .context("failed calling mcp.check_file_published during drain-uploads")?;
+                let now = if is_published {
+                    MultipartUploadStatus::Published
+                } else {
+                    MultipartUploadStatus::Aborted
+                };
+                sqlx::query(
+                    "UPDATE mcp.blob_uploads
+                     SET status = $2,
+                         encrypted_dek = NULL,
+                         in_flight_part = NULL,
+                         in_flight_attempt_id = NULL,
+                         in_flight_until = NULL,
+                         updated_at = now()
+                     WHERE id = $1",
+                )
+                .bind(upload_id.as_uuid())
+                .bind(now.as_str())
+                .execute(&mut *tx)
+                .await
+                .with_context(|| {
+                    format!("failed marking upload {upload_id} as {}", now.as_str())
+                })?;
                 if is_published {
-                    sqlx::query(
-                        "UPDATE mcp.blob_uploads
-                         SET status = 'published',
-                             encrypted_dek = NULL,
-                             in_flight_part = NULL,
-                             in_flight_attempt_id = NULL,
-                             in_flight_until = NULL,
-                             updated_at = now()
-                         WHERE id = $1",
-                    )
-                    .bind(upload_id.as_uuid())
-                    .execute(&mut *tx)
-                    .await
-                    .context("failed marking reconciled upload as published")?;
                     reconciled_published = reconciled_published.saturating_add(1);
                     (None, false)
                 } else {
-                    sqlx::query(
-                        "UPDATE mcp.blob_uploads
-                         SET status = 'aborted',
-                             encrypted_dek = NULL,
-                             in_flight_part = NULL,
-                             in_flight_attempt_id = NULL,
-                             in_flight_until = NULL,
-                             updated_at = now()
-                         WHERE id = $1",
-                    )
-                    .bind(upload_id.as_uuid())
-                    .execute(&mut *tx)
-                    .await
-                    .context("failed marking unpublished upload as aborted")?;
                     aborted = aborted.saturating_add(1);
                     // S3 no longer knows an upload whose parts it surely joined.
                     let unfinished =
@@ -221,31 +201,7 @@ pub async fn run_keys_drain_uploads(
         }
     }
 
-    let remaining_i64: i64 = if let Some(gen_id) = gen_filter {
-        sqlx::query_scalar(
-            "SELECT COUNT(*)
-             FROM mcp.blob_uploads
-             WHERE store_id = $1
-               AND gen_id = $2
-               AND status NOT IN ('published', 'aborted')",
-        )
-        .bind(store_id.as_uuid())
-        .bind(i64::from(gen_id.get()))
-        .fetch_one(pool)
-        .await
-        .context("failed re-counting remaining non-terminal uploads")?
-    } else {
-        sqlx::query_scalar(
-            "SELECT COUNT(*)
-             FROM mcp.blob_uploads
-             WHERE store_id = $1
-               AND status NOT IN ('published', 'aborted')",
-        )
-        .bind(store_id.as_uuid())
-        .fetch_one(pool)
-        .await
-        .context("failed re-counting remaining non-terminal uploads")?
-    };
+    let remaining_non_terminal = count_open_uploads(pool, store_id, gen_filter).await?;
 
     Ok(DrainUploadsReport {
         store_name: store_name.clone(),
@@ -258,6 +214,27 @@ pub async fn run_keys_drain_uploads(
         s3_aborted_mpus,
         s3_deleted_objects,
         s3_cleanup_errors,
-        remaining_non_terminal: remaining_i64.max(0) as u64,
+        remaining_non_terminal,
     })
+}
+
+/// How many uploads to this store are neither published nor aborted, in all generations or in one.
+pub(crate) async fn count_open_uploads(
+    pool: &PgPool,
+    store_id: StoreId,
+    gen_filter: Option<GenerationId>,
+) -> Result<u64> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM mcp.blob_uploads
+         WHERE store_id = $1
+           AND ($2::bigint IS NULL OR gen_id = $2)
+           AND status NOT IN ('published', 'aborted')",
+    )
+    .bind(store_id.as_uuid())
+    .bind(gen_filter.map(|gen_id| i64::from(gen_id.get())))
+    .fetch_one(pool)
+    .await
+    .context("failed counting non-terminal mcp.blob_uploads rows")?;
+    Ok(u64::try_from(count)?)
 }

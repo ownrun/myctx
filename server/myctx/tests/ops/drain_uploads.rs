@@ -94,9 +94,11 @@ allow_insecure_http = true
         )
     }
 
-    async fn drain(&self) -> Result<Drained> {
+    /// `gens` is the option that says which generations.
+    async fn drain(&self, gens: &[&str]) -> Result<Drained> {
         let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
-            .args(["keys", "--store", "myb2", "drain-uploads", "--all-gens"])
+            .args(["keys", "--store", "myb2", "drain-uploads"])
+            .args(gens)
             .env_clear()
             .env("DATABASE_URL", &self.db.owner_url)
             .env("MYCTX_CONFIG_TOML", &self.toml)
@@ -135,7 +137,7 @@ async fn a_failed_abort_does_not_stop_the_delete_but_fails_the_command() -> Resu
             succeeded,
             report,
             stderr,
-        } = uploads.drain().await?;
+        } = uploads.drain(&["--all-gens"]).await?;
         assert!(!succeeded, "{stderr}");
         assert!(
             stderr.contains("failed 1 S3 cleanup request(s)"),
@@ -155,7 +157,8 @@ async fn a_failed_abort_does_not_stop_the_delete_but_fails_the_command() -> Resu
     .await
 }
 
-/// S3 joined the parts and then answered with an error, so the upload is open again.
+/// S3 joined the parts and then answered with an error, so the upload is open again. Draining another generation leaves
+/// it alone.
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
 async fn an_open_upload_leaves_no_object() -> Result<()> {
@@ -163,7 +166,12 @@ async fn an_open_upload_leaves_no_object() -> Result<()> {
         let uploads = Uploads::new(db).await?;
         let key = "prod/blobs/00/03/01890000-0000-7000-8000-000000000003";
         let open = uploads.add(key, "open").await?;
-        let drained = uploads.drain().await?;
+        let other = uploads.drain(&["--gen", "2"]).await?;
+        assert!(other.succeeded, "{}", other.stderr);
+        assert_eq!(other.report["inspected"], 0);
+        assert_eq!(other.report["remaining_non_terminal"], 0);
+        assert_eq!(uploads.status(open).await?, "open");
+        let drained = uploads.drain(&["--all-gens"]).await?;
         assert!(drained.succeeded, "{}", drained.stderr);
         assert_eq!(drained.report["s3_deleted_objects"], 1);
         assert!(uploads.s3.get_raw_object(key).is_none());
