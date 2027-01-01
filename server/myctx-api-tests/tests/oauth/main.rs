@@ -957,26 +957,27 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
 
     // Unlink second identity -> succeeds, and again -> 404; attempting to unlink last identity -> 400!
     let p2_id = encode_identity_id(&srv.idp.issuer2, "sub-carol-p2");
-    let unlink_second = || {
+    let unlink = |id: &str| {
         srv.http
-            .delete(format!("{}/api/auth/identities/{p2_id}", srv.server_url))
+            .delete(format!("{}/api/auth/identities/{id}", srv.server_url))
             .header(header::ORIGIN, &srv.server_url)
             .header(header::COOKIE, &fresh_cookie)
             .header("x-csrf-token", &fresh_csrf)
             .send()
     };
-    assert_eq!(unlink_second().await?.status(), StatusCode::OK);
-    assert_eq!(unlink_second().await?.status(), StatusCode::NOT_FOUND);
+    assert_eq!(unlink(&p2_id).await?.status(), StatusCode::OK);
+    assert_eq!(unlink(&p2_id).await?.status(), StatusCode::NOT_FOUND);
+
+    let wrong_id = unlink("no-id").await?;
+    assert_eq!(wrong_id.status(), StatusCode::BAD_REQUEST);
+    let wrong_id: Value = wrong_id.json().await?;
+    assert_eq!(
+        wrong_id["error"],
+        json!({ "code": "invalid_input", "message": "Invalid identity identifier." })
+    );
 
     let p1_id = encode_identity_id(&srv.idp.issuer1, "sub-carol");
-    let unlink_last = srv
-        .http
-        .delete(format!("{}/api/auth/identities/{p1_id}", srv.server_url))
-        .header(header::ORIGIN, &srv.server_url)
-        .header(header::COOKIE, &fresh_cookie)
-        .header("x-csrf-token", &fresh_csrf)
-        .send()
-        .await?;
+    let unlink_last = unlink(&p1_id).await?;
     assert_eq!(unlink_last.status(), StatusCode::BAD_REQUEST);
     let unlink_last: Value = unlink_last.json().await?;
     assert_eq!(unlink_last["error"]["code"], "last_identity_protected");

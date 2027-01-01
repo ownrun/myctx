@@ -9,6 +9,7 @@ use myctx_console_api::OkResponse;
 use myctx_console_api::auth::LinkIdentityResponse;
 use myctx_console_api::endpoints;
 use myctx_database::auth::sign_ins::ReturnTo;
+use myctx_identity::UnlinkError;
 
 use crate::ConsoleState;
 use crate::auth::{
@@ -113,6 +114,13 @@ async fn delete_api_auth_identity(
 ) -> ApiResult {
     require_fresh_auth(&state, &session)?;
 
-    state.oauth.unlink_identity(&session, &identity_id).await?;
+    state
+        .oauth
+        .unlink_identity(&session, &identity_id)
+        .await
+        .map_err(|err| match err {
+            UnlinkError::Database(err) => err,
+            UnlinkError::WrongId => ServiceError::Invalid(err.to_string()),
+        })?;
     Ok(api_json(StatusCode::OK, &OkResponse::OK))
 }
