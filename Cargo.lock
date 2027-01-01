@@ -2879,7 +2879,6 @@ dependencies = [
  "myctx-test-database",
  "myctx-test-server",
  "myctx-test-stores",
- "myctx-transfers",
  "myctx-types",
  "nutype",
  "pbkdf2",

@@ -68,7 +68,7 @@ pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), Servi
 
 /// Add contents as a new file or as a new version of one, if the caller may. `version` is the ID that the version
 /// gets. The same transaction must have called [`add_blob`] before, because it locks the contents before any record.
-pub async fn add_contents(
+pub(crate) async fn add_contents(
     tx: &mut UserTx,
     new: NewContents,
     version: VersionUuid,

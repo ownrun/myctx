@@ -72,7 +72,7 @@ use crate::error::{UploadError, UploadErrorCode};
 use crate::multipart::types::UploadSessionRow;
 pub use crate::multipart::types::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
-    MultipartStatusResponse, MultipartSweepStats, upload_lock,
+    MultipartStatusResponse, MultipartSweepStats,
 };
 
 impl FileTransfers {

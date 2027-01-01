@@ -285,11 +285,6 @@ pub fn parse_place(row: &sqlx::postgres::PgRow) -> Result<UploadPlace, ServiceEr
     })
 }
 
-/// The name of the lock for publishing or removing what an upload stored. `myctx-admin` takes it too.
-pub fn upload_lock(file_id: VersionUuid) -> String {
-    format!("myctx:blob_upload:{file_id}")
-}
-
 pub async fn load_completed_parts<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     upload_id: UploadUuid,
@@ -340,7 +335,7 @@ pub fn storage_part_error(upload_gone: bool) -> UploadError {
     }
 }
 
-/// Classify whether a `commit_multipart_upload` error is a definite business rejection
+/// Classify whether an error while publishing is a definite business rejection
 /// (safe to transition `object_committed -> abort_requested` under advisory lock after verifying
 /// `mcp.check_file_published == false`) vs an uncertain/transient DB error (MUST preserve
 /// `object_committed` and NEVER delete the S3 object!). An approval that ended is not definite: the person can give

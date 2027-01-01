@@ -13,6 +13,8 @@ use myctx_database::records::files::contents::{
 };
 use myctx_database::records::files::place::{NewFileDetails, UploadPlace};
 use myctx_database::records::quotas::check_upload;
+use myctx_database::transfers::links::{LinkAttempt, spend_multipart_link};
+use myctx_database::transfers::publish::{publish_multipart_upload, upload_lock};
 use myctx_database::{
     BrokenRule, RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, from_sqlx,
 };
@@ -25,7 +27,6 @@ use sqlx::Row as _;
 use sqlx::types::Json;
 use subtle::ConstantTimeEq as _;
 use tracing::Instrument as _;
-use uuid::Uuid;
 
 use crate::capability::UploadToken;
 use crate::error::{UploadError, UploadErrorCode};
@@ -34,10 +35,9 @@ use crate::multipart::UploadCompletion;
 use crate::multipart::types::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartStatusResponse,
     SessionAccessRow, UploadSessionRow, is_definite_business_rejection, load_completed_parts,
-    parse_place, parse_session_row, plan_multipart_upload, upload_lock,
+    parse_place, parse_session_row, plan_multipart_upload,
 };
 use crate::security::extract_and_validate_filename;
-use crate::upload::commit_multipart_upload;
 
 /// The answer to the person does not depend on it, and the sweeper looks at the upload again.
 fn log_unsaved(upload_id: UploadUuid, saved: Result<u64, sqlx::Error>) {
@@ -239,7 +239,7 @@ impl FileTransfers {
         &self,
         caller: &MultipartCaller,
         input: MultipartInitInput,
-        claim: Option<(Uuid, [u8; 32])>,
+        claim: Option<(LinkAttempt, [u8; 32])>,
     ) -> Result<MultipartInitResponse, UploadError> {
         if caller.is_capability_link() != claim.is_some() {
             return Err(
@@ -468,16 +468,12 @@ impl FileTransfers {
         // A lost COMMIT response must not abort an upload that actually opened.
         let opening = async {
             let mut tx = self.pools.begin_system_tx().await?;
-            let owned = if let Some((ticket, _)) = claim {
-                sqlx::query_scalar::<_, Option<bool>>("SELECT mcp.spend_multipart_link($1,$2,$3)")
-                    .bind(caller.capability_token_hash.map(TokenHash::to_bytes))
-                    .bind(ticket)
-                    .bind(upload_id.as_uuid())
-                    .fetch_one(&mut *tx)
-                    .await?
-                    == Some(true)
-            } else {
-                true
+            let owned = match (claim, caller.capability_token_hash) {
+                (Some((attempt, _)), Some(link)) => {
+                    spend_multipart_link(&mut tx, link, attempt, upload_id).await?
+                }
+                (Some(_), None) => false,
+                (None, _) => true,
             };
             let opened = owned
                 && sqlx::query(
@@ -1111,7 +1107,7 @@ impl FileTransfers {
         let description = session
             .description
             .open(|sealed| self.keys.open_upload(session.file_id, sealed))?;
-        let commit_res = commit_multipart_upload(
+        let published = publish_multipart_upload(
             &self.pools,
             &self.keys,
             &publisher,
@@ -1133,8 +1129,16 @@ impl FileTransfers {
             session.file_id,
         )
         .await;
+        let published = match published {
+            Ok(Some(uploaded)) => Ok(uploaded),
+            Ok(None) => Err(UploadError::coded(
+                UploadErrorCode::UploadAborted,
+                "Upload session is no longer publishable.",
+            )),
+            Err(err) => Err(UploadError::App(err)),
+        };
 
-        match commit_res {
+        match published {
             Ok(uploaded) => {
                 if let Err(err) = sqlx::query(
                     "UPDATE mcp.blob_uploads

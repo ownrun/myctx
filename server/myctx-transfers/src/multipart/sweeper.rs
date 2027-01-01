@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use myctx_blobs::multipart_uploads::FinishUploadOutcome;
 use myctx_caller::ServiceError;
+use myctx_database::transfers::publish::upload_lock;
 use myctx_database::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{MultipartUploadStatus, UploadUuid};
 use sqlx::Row as _;
@@ -10,7 +11,7 @@ use sqlx::Row as _;
 use crate::FileTransfers;
 use crate::error::UploadError;
 use crate::multipart::types::{
-    MultipartSweepStats, UploadSessionRow, load_completed_parts, parse_session_row, upload_lock,
+    MultipartSweepStats, UploadSessionRow, load_completed_parts, parse_session_row,
 };
 
 /// How many uploads of each kind one pass looks at.
