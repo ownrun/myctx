@@ -4,7 +4,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use jiff::{SignedDuration, Timestamp};
 use myctx_connector_api::{self as api, Answer, Approval, Started};
-use myctx_net_guard::Host;
+use myctx_net_guard::{Host, ServerAddress};
 use myctx_secret::{SecretBytes, SecretText};
 use nutype::nutype;
 use rand::distr::{Alphanumeric, SampleString as _};
@@ -143,7 +143,8 @@ pub(crate) struct SignIn(Saved);
 /// Apart from [`SignIn`], so that only [`SignIn::to_bytes`] can write it.
 #[derive(Debug, Serialize, Deserialize, ZeroizeOnDrop)]
 struct Saved {
-    server: String,
+    #[zeroize(skip)]
+    server: ServerAddress,
     email: String,
     #[zeroize(skip)]
     request: Uuid,

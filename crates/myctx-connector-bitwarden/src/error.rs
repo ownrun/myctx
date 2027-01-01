@@ -1,4 +1,4 @@
-use myctx_net_guard::ConnectError;
+use myctx_net_guard::{AddressError, ConnectError};
 
 use crate::crypto::CryptoError;
 use crate::totp::TotpError;
@@ -6,10 +6,8 @@ use crate::totp::TotpError;
 /// No error quotes an answer of the server or an address with its query, because both can hold secrets.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    #[error(
-        "the address of the server must be a plain https address with a valid host name, without a user name or query"
-    )]
-    InvalidAddress,
+    #[error(transparent)]
+    InvalidAddress(#[from] AddressError),
     #[error("the email address is not valid")]
     InvalidEmail,
     #[error("this is not the personal API key of an account")]

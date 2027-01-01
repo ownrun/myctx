@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use myctx_connector_api::{ConnectorError, MAX_TAGS, Settings};
+use myctx_net_guard::ServerAddress;
 use myctx_types::{ConnectedAccountEndpoint, ConnectorKind, PaperlessSettings, Tag};
 use serde_json::Map;
 
-use crate::address::Address;
+use crate::server::wrong_address;
 
 /// What everybody else needs to know of the settings.
 pub fn settings_of(server: &PaperlessSettings) -> Result<Settings, ConnectorError> {
@@ -27,7 +28,8 @@ pub fn settings_of(server: &PaperlessSettings) -> Result<Settings, ConnectorErro
 }
 
 pub fn validate_and_normalize(server: &mut PaperlessSettings) -> Result<(), ConnectorError> {
-    server.base_url = server.base_url.parse::<Address>()?.saved().to_owned();
+    let address: ServerAddress = server.base_url.parse().map_err(wrong_address)?;
+    server.base_url = address.as_str().to_owned();
 
     server.default_tags = Tag::merge_list(
         server

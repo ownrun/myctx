@@ -19,7 +19,7 @@ async fn an_approval_fits_only_its_purpose_and_login() -> anyhow::Result<()> {
     let Answer::Approved(key) = copy.poll(&fake.allowed).await? else {
         anyhow::bail!("not approved");
     };
-    let bob = login(&fake.login.server, "bob@example.com")?;
+    let bob = login(fake.login.server.as_str(), "bob@example.com")?;
     let other = reveal(&bob, copy, key, &fake.allowed).await;
     assert!(matches!(other, Err(Error::OtherApproval)));
     Ok(())
@@ -85,6 +85,18 @@ async fn refuses_answers_that_do_not_fit_the_request(#[case] answer: Value) -> a
 }
 
 #[tokio::test]
+async fn a_saved_request_for_a_wrong_address_does_not_open() -> anyhow::Result<()> {
+    let fake = Fake::new().await?;
+    let sign_in = fake.ask(None).await?;
+    let mut saved: Value = serde_json::from_slice(sign_in.to_bytes()?.expose())?;
+    assert_eq!(saved["server"], fake.login.server.as_str());
+    saved["server"] = json!("http://127.0.0.1:1/\tb");
+    let refused = SignIn::from_bytes(&saved.to_string().into_bytes().into());
+    assert!(matches!(refused, Err(Error::InvalidSavedData)));
+    Ok(())
+}
+
+#[tokio::test]
 async fn errors_do_not_quote_secrets() -> anyhow::Result<()> {
     let fake = Fake::new().await?;
     let sign_in = fake.ask(None).await?;
@@ -140,7 +152,7 @@ async fn refuses_other_answers_to_the_api_key(
 #[tokio::test]
 async fn asks_nobody_if_the_email_address_belongs_to_another_account() -> anyhow::Result<()> {
     let fake = Fake::new().await?;
-    let bob = login(&fake.login.server, "bob@example.com")?;
+    let bob = login(fake.login.server.as_str(), "bob@example.com")?;
     let refused = check_login(&bob, &fake.allowed).await;
     assert!(matches!(refused, Err(Error::LoginRefused)));
     let refused = start(&bob, None, &fake.allowed).await;

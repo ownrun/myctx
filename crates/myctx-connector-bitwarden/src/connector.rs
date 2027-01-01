@@ -4,7 +4,7 @@ use myctx_connector_api::{
     self as api, Approval, Connection, Connector, ConnectorError, Failure, Login as SavedLogin,
     PasswordList, Passwords, Reason, Revealed, Settings, Tested, Usernames, WantedSecret, Wording,
 };
-use myctx_net_guard::{ConnectError, Host};
+use myctx_net_guard::{ConnectError, Host, ServerAddress};
 use myctx_types::{
     BitwardenSettings, BoxFuture, ConnectedAccountEndpoint, ConnectorKind, SyncMode,
 };
@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::Error;
 use crate::items::list_items;
-use crate::login::{ApiKey, Login, normalize};
+use crate::login::{ApiKey, Login};
 use crate::reveal::{Target, reveal};
 use crate::sign_in::{SignIn, check_login, start};
 
@@ -63,8 +63,9 @@ impl Connector for BitwardenConnector {
         let entered: BitwardenSettings = serde_json::from_value(entered).map_err(|err| {
             ConnectorError::Invalid(format!("Invalid Bitwarden settings: {err}."))
         })?;
+        let address: ServerAddress = entered.base_url.parse().map_err(Error::from)?;
         Ok(settings_of(&BitwardenSettings {
-            base_url: normalize(&entered.base_url)?,
+            base_url: address.as_str().to_owned(),
         }))
     }
 
@@ -199,7 +200,7 @@ impl From<Error> for ConnectorError {
     fn from(error: Error) -> Self {
         let text = format!("Bitwarden: {error}.");
         let reason = match &error {
-            Error::InvalidAddress
+            Error::InvalidAddress(_)
             | Error::Address(ConnectError::NotHttps)
             | Error::InvalidEmail
             | Error::InvalidApiKey => return Self::Invalid(text),
@@ -233,6 +234,7 @@ impl From<Error> for ConnectorError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake_server;
 
     #[test]
     fn the_settings_keep_a_plain_address() -> anyhow::Result<()> {
@@ -262,6 +264,8 @@ mod tests {
         // An address that nobody can look up was saved before. It still opens, so that the person can correct it.
         let wrong = json!({"base_url": "https://vault..example.com", "sync_mode": "manual"});
         BitwardenConnector.read_settings(wrong)?;
+        let login = fake_server::login("https://vault..example.com", "alice@example.com");
+        assert!(matches!(login, Err(Error::InvalidAddress(_))));
         let refused = BitwardenConnector.check_settings(json!({"base_url": "vault"}));
         assert!(matches!(refused, Err(ConnectorError::Invalid(_))));
         Ok(())

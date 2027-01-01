@@ -1,17 +1,17 @@
 //! The connection to the server.
 
-use myctx_net_guard::{Host, http_client_builder};
+use myctx_net_guard::{Host, ServerAddress, http_client_builder};
 use myctx_secret::SecretText;
 use nutype::nutype;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, RequestBuilder, Response};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use url::{Url, form_urlencoded};
+use url::form_urlencoded;
 use zeroize::Zeroizing;
 
 use crate::error::Error;
-use crate::login::{Login, normalize};
+use crate::login::Login;
 
 /// For every answer except the whole vault.
 pub(crate) const MAX_ANSWER_BYTES: usize = 2 * 1024 * 1024;
@@ -28,21 +28,24 @@ const CLIENT_VERSION: &str = "2026.10.0";
 struct AccessToken(SecretText);
 
 pub(crate) struct Connection {
-    server: String,
+    server: ServerAddress,
     client: Client,
 }
 
 impl Connection {
-    pub(crate) async fn open(server: &str, allowed_private_hosts: &[Host]) -> Result<Self, Error> {
-        // Again, because it can come from saved data.
-        let server = normalize(server)?;
-        let url = Url::parse(&server).map_err(|_not_an_address| Error::InvalidAddress)?;
-        let client = http_client_builder(&url, allowed_private_hosts)
+    pub(crate) async fn open(
+        server: &ServerAddress,
+        allowed_private_hosts: &[Host],
+    ) -> Result<Self, Error> {
+        let client = http_client_builder(server.as_ref(), allowed_private_hosts)
             .await?
             .default_headers(headers())
             .user_agent("myctx")
             .build()?;
-        Ok(Self { server, client })
+        Ok(Self {
+            server: server.clone(),
+            client,
+        })
     }
 
     /// The person made the API key for this. It gives everything the server has, but all of it is encrypted.
@@ -106,7 +109,7 @@ impl Connection {
     // Every server has its API below its own address, also those of Bitwarden. So we do not have to ask the
     // server where to send the API key.
     fn address(&self, path: &str) -> String {
-        format!("{}{path}", self.server)
+        format!("{}{path}", self.server.as_str())
     }
 }
 
@@ -198,18 +201,8 @@ mod tests {
             .iter()
             .map(|host| host.parse())
             .collect::<Result<Vec<_>, _>>()?;
-        let refused = Connection::open(server, &allowed).await;
+        let refused = Connection::open(&server.parse()?, &allowed).await;
         assert!(matches!(refused, Err(Error::Address(_))));
-        Ok(())
-    }
-
-    #[rstest]
-    #[case("http://127.0.0.1:1?a=b")]
-    #[case("http://alice:secret@127.0.0.1:1")]
-    #[tokio::test]
-    async fn checks_the_address_again_when_it_connects(#[case] saved: &str) -> anyhow::Result<()> {
-        let refused = Connection::open(saved, &["127.0.0.1".parse()?]).await;
-        assert!(matches!(refused, Err(Error::InvalidAddress)));
         Ok(())
     }
 }
