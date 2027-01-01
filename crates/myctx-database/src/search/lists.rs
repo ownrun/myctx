@@ -296,7 +296,7 @@ fn read_cursor(cursor: &str, inputs: u64) -> Option<Start> {
     }
 }
 
-/// One page of documents and files. It does not look at the words of the plan: see [`Plan::search`].
+/// One page of documents and files. It does not look at the words of the plan: see [`Plan::search_query`].
 pub async fn browse(
     Database { pools, .. }: &Database,
     caller: &Caller,
