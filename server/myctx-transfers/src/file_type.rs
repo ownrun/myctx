@@ -59,7 +59,7 @@ pub fn extract_and_validate_filename(raw: &str) -> Result<UploadFilename, Transf
 /// Apply upload MIME & canonical filename extension policy to an ALREADY-validated filename:
 /// 1. Resolve MIME via [`resolve_upload_mime`] (`is_text = false`).
 /// 2. When `strict_mime_allowlist` is `true`, require magic-byte sniff match AND
-///    [`is_inline_preview_allowed`] (failing closed with `415 Unsupported Media Type`).
+///    [`is_inline_preview_allowed`] (otherwise [`TransferError::WrongFileType`]).
 /// 3. Enforce the canonical file extension via [`UploadFilename::try_with_mime`].
 ///
 /// Use this when the filename was already sanitized by [`extract_and_validate_filename`] (e.g.,
@@ -67,7 +67,7 @@ pub fn extract_and_validate_filename(raw: &str) -> Result<UploadFilename, Transf
 /// does not run twice.
 ///
 /// Returns `(adjusted_filename, resolved_mime)`.
-pub fn enforce_upload_mime_policy(
+pub(crate) fn enforce_upload_mime_policy(
     sanitized_filename: &str,
     declared_mime: Option<&str>,
     prefix: &[u8],

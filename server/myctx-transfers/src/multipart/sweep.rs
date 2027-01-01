@@ -319,7 +319,7 @@ impl FileTransfers {
         }
     }
 
-    /// Background sweeper loop for `myctx worker` (runs `run_sweeper_once` on `interval`
+    /// Call `run_sweeper_once` on `interval`
     /// until `shutdown_rx` signals `true`).
     pub async fn run_background_sweeper(
         self: Arc<Self>,

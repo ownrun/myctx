@@ -41,7 +41,7 @@ impl UploadToken {
     }
 }
 
-/// A short-lived link to one version of a file (`/f/raw`).
+/// A short-lived link to one version of a file.
 #[derive(Debug, Clone)]
 pub struct DownloadLink {
     pub file_id: VersionUuid,
