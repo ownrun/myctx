@@ -83,7 +83,7 @@ The [Railway definition and draft guide](providers/railway/README.md) are for ma
 
 ## 6. First access and recovery
 
-Run commands inside the deployment directory. Check `docker compose ps -a` and `docker compose logs bootstrap`. The [database setup job](../../docs/server-installation.md#database-bootstrap) runs once before the restricted app starts. The app reads its public configuration inline. Anyone with Docker or platform environment access can inspect credentials. Protect that access and keep `.env` private.
+Run commands inside the deployment directory. Check `docker compose ps -a` and `docker compose logs bootstrap`. The [database setup job](../../docs/server-installation.md#database-bootstrap) runs once before the restricted app starts. The app reads its configuration inline, with the password of its database login. Anyone with Docker or platform environment access can inspect credentials. Protect that access and keep `.env` private.
 
 For bundled sign-in, retrieve the initial password privately from `RAUTHY_ADMIN_PASSWORD` in `.env`. Visit `https://auth.example.com/auth/v1/account` and enroll a passkey. Open `https://auth.example.com/auth/v1/admin`, change the initial password and assign the `myctx` group to the account you will use. The login site includes the admin UI. Keep admin MFA enabled. Configure mail delivery before relying on email recovery. No demo users are created.
 
@@ -97,7 +97,7 @@ If startup was interrupted, fix the cause and run `docker compose up -d --wait` 
 
 ## 7. Template maintenance
 
-From the repository root, edit the [Compose template](templates/compose.template) or [public settings](templates/config.toml.in). Regenerate the standalone and provider files with Python 3.11 or newer and commit them together.
+From the repository root, edit the [Compose template](templates/compose.template) or the [settings](templates/config.toml.in). Regenerate the standalone and provider files with Python 3.11 or newer and commit them together.
 
 ```sh
 python3 self-hosting/installer/templates/render.py

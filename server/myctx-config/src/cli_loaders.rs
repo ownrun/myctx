@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use myctx_secret::SecretText;
 use myctx_types::StoreName;
 use serde::Deserialize;
 
@@ -313,20 +312,19 @@ impl Config {
 
     /// Load configuration + store secrets for offline blob administration CLIs (`gc-blobs`,
     /// `migrate-blobs`, `verify-blobs --all-stores`) without requiring OAuth signing keys or
-    /// `MYCTX_DB_URL`.
+    /// `server.db_url`.
     ///
     /// - When `require_identities == false` (`gc-blobs`), `age` private identities are NOT
     ///   required (preserving least-privilege identity-free orphan sweeping).
     /// - When `target_store` is `Some(name)`, only the private keys of that store are read
     ///   (while full `[files.stores]` namespace validation still runs across all configured stores).
     pub fn load_for_blobs_cli(
-        db_url: SecretText,
         require_identities: bool,
         target_store: Option<&StoreName>,
     ) -> Result<Self> {
         refuse_old_variables()?;
         let raw = Self::read_raw()?;
-        Self::for_blobs_cli(raw, db_url, require_identities, target_store, |k| {
+        Self::for_blobs_cli(raw, require_identities, target_store, |k| {
             std::env::var(k).ok()
         })
     }
@@ -334,18 +332,16 @@ impl Config {
     /// Pure/testable loader for offline blob administration CLIs (no OAuth signing key required).
     pub fn from_toml_for_blobs_cli_with_env(
         toml_str: &str,
-        db_url: SecretText,
         require_identities: bool,
         target_store: Option<&StoreName>,
         lookup_var: impl Fn(&str) -> Option<String>,
     ) -> Result<Self> {
         let raw = crate::parse_toml(toml_str).context("failed to parse config.toml")?;
-        Self::for_blobs_cli(raw, db_url, require_identities, target_store, lookup_var)
+        Self::for_blobs_cli(raw, require_identities, target_store, lookup_var)
     }
 
     fn for_blobs_cli(
         raw: RawConfig,
-        db_url: SecretText,
         require_identities: bool,
         target_store: Option<&StoreName>,
         lookup_var: impl Fn(&str) -> Option<String>,
@@ -353,7 +349,7 @@ impl Config {
         let server = resolve_raw_server(raw.server)?;
         let auth = resolve_raw_auth(raw.auth)?;
         let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
-        let mut secrets = RuntimeSecrets::empty_for_db_url(db_url);
+        let mut secrets = RuntimeSecrets::default();
         // `gc` runs without the private keys, so nobody has to give it the right to read them.
         if require_identities {
             let mut stores = files.encrypted_stores();
