@@ -19,7 +19,7 @@ use serde_json::{Map, Value};
 use tokio::time::Instant;
 
 use crate::client::ImapTransport;
-use crate::conversation::{FoundConversation, FoundMail};
+use crate::conversation::FoundConversation;
 use crate::drafts::{DraftPlace, write};
 use crate::email::{
     EmailSource, Files, Mail, compute_external_key, keys_of_message, list_files,
@@ -30,6 +30,7 @@ use crate::group::{Listed, MailItem, group_into_conversations};
 use crate::login::validate;
 use crate::moves::{FindToMove, MailMove, MailMoved, MovableMail, WantedMail};
 use crate::search::ImapSearchRequest;
+use crate::session::FoundMail;
 use crate::settings::{ImapCursor, settings_of, validate_and_normalize};
 
 static WORDING: Wording = Wording {

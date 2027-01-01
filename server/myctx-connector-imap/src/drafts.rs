@@ -13,10 +13,11 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
-use crate::conversation::{Failed, FolderUse, FoundMail, can_name_use, list_folders};
 use crate::fetch::{SEARCH_FIELDS, verify_uidvalidity};
 use crate::library_error::without_answer;
-use crate::moves::{MAX_HEADER_BYTES, fetch, say_goodbye};
+use crate::session::{
+    Failed, FolderUse, FoundMail, MAX_HEADER_BYTES, can_name_use, fetch, list_folders, say_goodbye,
+};
 
 /// A line of a mail has at most 998 bytes, and each ID can have its own.
 const MAX_ID_BYTES: usize = 900;

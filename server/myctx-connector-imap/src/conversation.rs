@@ -4,11 +4,8 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fmt;
 
-use async_imap::error::Error as ImapError;
-use async_imap::imap_proto::{
-    AttributeValue, MailboxDatum, NameAttribute, Response, Status as AnswerStatus,
-};
-use async_imap::types::{Capabilities, Flag};
+use async_imap::imap_proto::{AttributeValue, MailboxDatum, Response};
+use async_imap::types::Flag;
 use myctx_connector_api::{ConnectorError, Reason};
 use myctx_email::Headers;
 use myctx_types::{
@@ -22,8 +19,8 @@ use crate::fetch::{
     MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS, format_uid_seq_set, uid_fetch_bounded, verify_uidvalidity,
 };
 use crate::group::conversation_ids;
-use crate::library_error::without_answer;
 use crate::search::encode_imap_search_string;
+use crate::session::{Failed, FolderUse, FoundMail, can_name_use, list_folders, run};
 
 const MAX_MAILS: usize = 100;
 /// As many as one import takes.
@@ -43,14 +40,6 @@ pub(crate) struct ConversationRequest<'a> {
     pub folders: &'a [ImapFolder],
     pub max_message_bytes: usize,
     pub deadline: Instant,
-}
-
-#[derive(Debug, Clone)]
-pub struct FoundMail {
-    pub place: ImapMessageFetchRef,
-    pub raw_headers: Vec<u8>,
-    /// The whole mail. Only the newest ones and the one that somebody asked for have it, and none that is too big.
-    pub raw: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,33 +72,6 @@ impl Candidate {
 struct OpenFolder {
     folder: ImapFolder,
     uidvalidity: ImapUidValidity,
-}
-
-/// Why a step brought nothing.
-pub(crate) enum Failed {
-    /// The server said no. The session still works.
-    Refused(String),
-    /// The session is of no more use.
-    Broken(anyhow::Error),
-}
-
-impl Failed {
-    /// For an error of the library.
-    pub(crate) fn at<E: Into<ImapError>>(step: &str) -> impl FnOnce(E) -> Self {
-        move |error| match without_answer(step)(error) {
-            ImapError::No(why) | ImapError::Bad(why) => Self::Refused(why),
-            error => Self::Broken(error.into()),
-        }
-    }
-}
-
-impl From<Failed> for ConnectorError {
-    fn from(failed: Failed) -> Self {
-        match failed {
-            Failed::Refused(why) => Self::Refused(format!("The mail server refused: {why}")),
-            Failed::Broken(error) => Self::unavailable(Reason::Other, error.to_string()),
-        }
-    }
 }
 
 /// Fails only if it does not find the mail itself. If the time is over or the connection breaks later, it returns what it
@@ -531,31 +493,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FolderUse {
-    All,
-    Archive,
-    Sent,
-    /// Trash, spam and drafts.
-    LeftOut,
-    Drafts,
-}
-
-impl FolderUse {
-    fn of(attribute: &NameAttribute<'_>) -> Option<Self> {
-        match attribute {
-            NameAttribute::All => Some(Self::All),
-            NameAttribute::Archive => Some(Self::Archive),
-            NameAttribute::Sent => Some(Self::Sent),
-            NameAttribute::Trash
-            | NameAttribute::Junk
-            | NameAttribute::Drafts
-            | NameAttribute::NoSelect => Some(Self::LeftOut),
-            _ => None,
-        }
-    }
-}
-
 struct Folders {
     names: Vec<ImapFolder>,
     /// The only folder is the one of Gmail with all mails except trash and spam.
@@ -629,76 +566,6 @@ fn any_of(terms: impl AsRef<[String]>) -> String {
     joined
         .reduce(|all, one| format!("OR ({all}) ({one})"))
         .unwrap_or_default()
-}
-
-/// RFC 6154: only then does a server have to know what to return.
-pub(crate) fn can_name_use(capabilities: &Capabilities) -> bool {
-    capabilities.has_str("SPECIAL-USE") && capabilities.has_str("LIST-EXTENDED")
-}
-
-/// All folders, and what the server says about each.
-pub(crate) async fn list_folders<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
-    session: &mut async_imap::Session<S>,
-    can_name_use: bool,
-) -> Result<Vec<(String, Vec<FolderUse>)>, Failed> {
-    let command = match can_name_use {
-        true => r#"LIST "" "*" RETURN (SPECIAL-USE)"#,
-        false => r#"LIST "" "*""#,
-    };
-    run(session, command, |answer| match answer {
-        Response::MailboxData(MailboxDatum::List(folder)) => {
-            let attributes = &folder.name_attributes;
-            let drafts = attributes.contains(&NameAttribute::Drafts);
-            let uses = attributes.iter().filter_map(FolderUse::of);
-            let uses = uses.chain(drafts.then_some(FolderUse::Drafts));
-            Some((folder.name.to_string(), uses.collect()))
-        }
-        _ => None,
-    })
-    .await
-}
-
-/// `async-imap` does not say if the server refuses a search or a list. Then it looks as if there was nothing. `pick` also
-/// sees the last answer, because it can say where a moved mail is.
-pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug, T>(
-    session: &mut async_imap::Session<S>,
-    command: &str,
-    pick: impl Fn(&Response<'_>) -> Option<T>,
-) -> Result<Vec<T>, Failed> {
-    let step = command.strip_prefix("UID ").unwrap_or(command);
-    let step = step.split(' ').next().unwrap_or_default();
-    let tag = session
-        .run_command(command)
-        .await
-        .map_err(Failed::at(step))?;
-    let mut picked = Vec::new();
-    loop {
-        let answer = session
-            .read_response()
-            .await
-            .map_err(Failed::at(step))?
-            .ok_or_else(|| Failed::Broken(ImapError::ConnectionLost.into()))?;
-        match answer.parsed() {
-            last @ Response::Done {
-                tag: done,
-                status,
-                outcome,
-            } if *done == tag => {
-                return match status {
-                    AnswerStatus::Ok => {
-                        picked.extend(pick(last));
-                        Ok(picked)
-                    }
-                    _ => {
-                        // Its text can name a folder.
-                        tracing::info!(code = ?outcome.code, "a mail server refused a command");
-                        Err(Failed::Refused(format!("{outcome:?}")))
-                    }
-                };
-            }
-            other => picked.extend(pick(other)),
-        }
-    }
 }
 
 #[cfg(test)]

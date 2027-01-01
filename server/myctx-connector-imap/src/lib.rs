@@ -22,15 +22,17 @@ mod library_error;
 mod login;
 mod moves;
 mod search;
+mod session;
 mod settings;
 
 pub use client::{ImapTransport, LiveImapTransport};
 pub use connector::MailConnector;
-pub use conversation::{FoundConversation, FoundMail};
+pub use conversation::FoundConversation;
 pub use drafts::DraftPlace;
 pub use fetch::FetchedSingleMessage;
 pub use folder_pass::{FetchedMessage, FolderFetchResult};
 pub use login::validate as check_login;
 pub use moves::{FindToMove, MailMove, MailMoved, MovableMail, WantedMail};
 pub use search::{ImapSearchHit, ImapSearchRequest, ImapSearchResult};
+pub use session::FoundMail;
 pub use settings::{ImapCursor, settings_of, validate_and_normalize};
