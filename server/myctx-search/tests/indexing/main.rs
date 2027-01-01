@@ -1,8 +1,6 @@
-//! PostgreSQL workload and worker tests. No application server is needed.
+//! Tests of the workers and of the search with a real database. No application server is needed.
 mod hybrid;
 mod publication;
-mod replacing;
-mod workload;
 
 use std::ops::AsyncFnOnce;
 
@@ -12,8 +10,8 @@ use myctx_database::db::DbPools;
 use myctx_database::records::sensitive::set_sensitive_in_tx;
 use myctx_database::tx::UserTx;
 use myctx_sealing::Keys;
-use myctx_test_database::{isolated, new_data_key, store_blob};
-use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, UserId};
+use myctx_test_database::{add_file, isolated, new_data_key};
+use myctx_types::{EffectiveScopes, UserId};
 use rstest::rstest;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -65,30 +63,14 @@ impl StoreFixture {
         Ok(id)
     }
 
-    /// Add a file with the text of its first pages, as the worker reads them.
     async fn add_file(&self, name: &str, pages: &[&str]) -> Result<Uuid> {
-        let contents = store_blob(&self.ephemeral_admin_pool, name).await?;
-        let mut tx = self.begin_vault_tx().await?;
-        let id: Uuid = sqlx::query_scalar(
-            "SELECT context.add_record('file', context.acting_user(), $1, p_mime => 'application/pdf', p_checksum => $2)",
+        add_file(
+            &self.ephemeral_admin_pool,
+            self.alice_id.as_uuid(),
+            name,
+            pages,
         )
-        .bind(name)
-        .bind(contents)
-        .fetch_one(&mut *tx)
-        .await?;
-        sqlx::query(
-            "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
-             SELECT v.id, v.record_id, $2, p.number, p.body
-             FROM context.record_versions v, unnest($3::text[]) WITH ORDINALITY p (body, number)
-             WHERE v.record_id = $1",
-        )
-        .bind(id)
-        .bind(FILE_EXTRACTOR_VERSION)
-        .bind(pages)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(id)
+        .await
     }
 }
 
@@ -146,16 +128,4 @@ async fn a_failure_of_the_model_is_counted_and_tried_again_later() -> Result<()>
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn a_long_text_is_indexed_in_steps() -> Result<()> {
     with_store(publication::long_text).await
-}
-
-#[tokio::test]
-#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
-async fn search_workload() -> Result<()> {
-    with_store(workload::run).await
-}
-
-#[tokio::test]
-#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
-async fn replacing_and_removing_a_file_wait_for_each_other() -> Result<()> {
-    with_store(replacing::replacing_and_removing).await
 }

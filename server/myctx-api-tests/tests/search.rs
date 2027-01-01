@@ -516,7 +516,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     {
         *endpoint = untrusted;
     }
-    assert!(!ordinary.accepts_protected_inputs());
+    assert!(!ordinary.is_trusted_local());
     let profile: EmbeddingProfile = "default".parse()?;
     let index = |provider| {
         run_indexer(

@@ -213,12 +213,12 @@ mod tests {
     #[rstest]
     #[case("", false)]
     #[case("trusted_local=true", true)]
-    fn protected_inputs_require_a_designated_local_provider(
+    fn only_a_provider_that_was_designated_is_trusted(
         #[case] setting: &str,
         #[case] trusted: bool,
     ) -> Result<()> {
         let provider = default_profile(&format!("{OWN}url='http://127.0.0.1/v1'\n{setting}"))?;
-        assert_eq!(provider.accepts_protected_inputs(), trusted);
+        assert_eq!(provider.is_trusted_local(), trusted);
         assert_eq!((provider.model(), provider.dimensions()), ("local", 384));
         Ok(())
     }
@@ -245,8 +245,8 @@ mod tests {
             token='DEMO-other'",
         )?;
         assert_eq!(config.mode, EmbeddingMode::Hybrid);
-        assert!(config.profiles["default"].accepts_protected_inputs());
-        assert!(!config.profiles["green"].accepts_protected_inputs());
+        assert!(config.profiles["default"].is_trusted_local());
+        assert!(!config.profiles["green"].is_trusted_local());
         assert_eq!(config.profiles["hosted"].name(), "novita");
         let tokens = |name: &str| {
             let shown = format!("{:?}", config.profiles[name]);
