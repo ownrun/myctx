@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result};
 use myctx_blobs::S3EncryptedGcStore;
-use myctx_config::S3StoreCliConfig;
+use myctx_config::S3StoreConfig;
 use myctx_config::stores;
 use myctx_database::transfers::publish::upload_lock;
 use myctx_database::{RowEntityUuid, RowValidated};
@@ -31,12 +31,13 @@ pub struct DrainUploadsReport {
 
 /// Drain and abort all non-terminal `mcp.blob_uploads` rows scoped by `store_id` (and optional
 /// `gen_filter`), reconciling any `object_committed` sessions via `mcp.check_file_published` under
-/// the exact Phase 2 per-`file_id` transaction advisory lock.
+/// the lock that an upload takes to publish this file.
 ///
 /// `docs/operations/storage.md` needs it for one generation after a leaked key, and
 /// `docs/operations/backup-and-restore.md` for all of them after a restore.
 pub async fn run_keys_drain_uploads(
-    bundle: &S3StoreCliConfig,
+    store_name: &StoreName,
+    store: &S3StoreConfig,
     pool: &PgPool,
     gen_filter: Option<GenerationId>,
 ) -> Result<DrainUploadsReport> {
@@ -44,13 +45,13 @@ pub async fn run_keys_drain_uploads(
         .await
         .context("keys drain-uploads MUST connect as PostgreSQL owner role `context`")?;
 
-    let store_id = bundle.store.encryption.require_store_id()?;
+    let store_id = store.encryption.require_store_id()?;
     let cleanup = S3EncryptedGcStore::open(
-        bundle.store_name.clone(),
-        stores::s3_location(&bundle.store),
-        &bundle.store.credentials,
+        store_name.clone(),
+        stores::s3_location(store),
+        &store.credentials,
     )
-    .with_context(|| format!("failed opening store {:?}", bundle.store_name))?;
+    .with_context(|| format!("failed opening store {store_name:?}"))?;
 
     let rows = if let Some(gen_id) = gen_filter {
         sqlx::query(
@@ -250,7 +251,7 @@ pub async fn run_keys_drain_uploads(
     };
 
     Ok(DrainUploadsReport {
-        store_name: bundle.store_name.clone(),
+        store_name: store_name.clone(),
         store_id,
         gen_filter,
         inspected,

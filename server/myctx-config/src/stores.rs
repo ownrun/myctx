@@ -9,8 +9,8 @@ use anyhow::{Context as _, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_blobs::options::{
     EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
-    MaintenanceOptions, PinnedGeneration, RecipientPolicy, S3Connection, S3Limits, S3Location,
-    S3SseMode, S3StoreOptions, StoreOptions,
+    MaintenanceOptions, RecipientPolicy, S3Connection, S3Limits, S3Location, S3SseMode,
+    S3StoreOptions, StoreOptions,
 };
 use myctx_blobs::{EncryptedStore, StoreRegistry};
 use myctx_types::StoreName;
@@ -29,22 +29,9 @@ pub async fn open_registry(config: &Config) -> Result<StoreRegistry> {
     .await?)
 }
 
-/// The options of all stores for [`StoreRegistry`].
-pub fn registry_options(config: &Config) -> Result<BTreeMap<StoreName, StoreOptions>> {
-    config
-        .files
-        .validate_store_namespaces()
-        .context("StoreRegistry refused to open due to overlapping store namespaces")?;
-    all_stores(config)
-}
-
 /// Open the encrypted stores of the settings, and leave a plaintext store alone.
 pub async fn open_encrypted_stores(config: &Config) -> Result<Vec<(StoreName, EncryptedStore)>> {
-    config
-        .files
-        .validate_store_namespaces()
-        .context("refused to open encrypted stores due to overlapping store namespaces")?;
-    Ok(StoreRegistry::open_encrypted_stores(all_stores(config)?).await?)
+    Ok(StoreRegistry::open_encrypted_stores(registry_options(config)?).await?)
 }
 
 /// Open the one store of a command.
@@ -58,7 +45,8 @@ pub async fn open_encrypted_store(
         .with_context(|| format!("failed opening store {:?}", bundle.store_name))
 }
 
-fn all_stores(config: &Config) -> Result<BTreeMap<StoreName, StoreOptions>> {
+/// The options of all stores for [`StoreRegistry`].
+pub fn registry_options(config: &Config) -> Result<BTreeMap<StoreName, StoreOptions>> {
     config
         .files
         .stores
@@ -199,14 +187,7 @@ pub fn encryption(encryption: &StoreEncryptionConfig) -> Result<EncryptionOption
         recipient_policy: recipient_policy(encryption.recipient_policy),
         active_gen: encryption.require_active_gen()?,
         min_next_gen: encryption.require_min_next_gen()?,
-        generations: encryption
-            .generations
-            .iter()
-            .map(|generation| PinnedGeneration {
-                id: generation.id,
-                commitment: generation.commitment.clone(),
-            })
-            .collect(),
+        generations: encryption.generations.clone(),
         recipients: encryption.recipients.clone(),
     })
 }
@@ -225,6 +206,7 @@ mod tests {
     use std::time::Duration;
 
     use myctx_age_keys::{AgeIdentities, AgeRecipient};
+    use myctx_blobs::options::PinnedGeneration;
     use myctx_test_basics::test_pq_age_recipient;
     use myctx_types::{GenerationCommitment, GenerationId, StoreId};
 
@@ -441,14 +423,13 @@ recipients = ["{recipient}"]
     fn whoever_makes_a_store_knows_the_folders_of_all_local_ones() -> Result<()> {
         let config = three_stores()?;
         let name = StoreName::try_new("local_enc")?;
-        let settings = config
-            .files
-            .local_encrypted_store(&name)
-            .context("local_enc")?;
+        let Some(StoreConfig::LocalEncrypted(settings)) = config.files.store(&name) else {
+            anyhow::bail!("local_enc is missing");
+        };
         let setup = key_setup(&EncryptedStoreBootstrapConfig {
             store_name: name.clone(),
             files: config.files.clone(),
-            target: EncryptedStoreCliTarget::Local(Box::new(settings.clone())),
+            target: EncryptedStoreCliTarget::Local(settings.clone()),
         });
         let roots: Vec<&str> = setup
             .local_roots

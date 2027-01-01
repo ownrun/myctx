@@ -114,7 +114,7 @@ pub fn render_keys_inspect_snippet(
 mod tests {
     use anyhow::{Context as _, Result};
     use myctx_age_keys::{AgeRecipient, new_identity};
-    use myctx_config::{Config, EncryptionMode};
+    use myctx_config::Config;
 
     use super::*;
 
@@ -123,7 +123,6 @@ mod tests {
         recipient: AgeRecipient,
     ) -> StoreEncryptionConfig {
         StoreEncryptionConfig {
-            mode: EncryptionMode::Encrypted,
             store_id: None,
             recipient_policy,
             active_gen: None,

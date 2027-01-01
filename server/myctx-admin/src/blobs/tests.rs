@@ -2,10 +2,11 @@ use std::path::Path;
 
 use anyhow::Result;
 use myctx_age_keys::AgeRecipient;
+use myctx_blobs::options::PinnedGeneration;
 use myctx_config::{
     Config, DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
-    GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
+    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, RecipientPolicy, S3SseMode,
+    S3StoreConfig, StoreEncryptionConfig,
 };
 use myctx_test_stores::{local_enc_store_toml_block, test_s3_credentials};
 use myctx_types::{GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId};
@@ -37,12 +38,11 @@ pub(super) fn test_s3_store_cfg(
         request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
         connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
         encryption: StoreEncryptionConfig {
-            mode: EncryptionMode::Encrypted,
             store_id: Some(store_id),
             recipient_policy: RecipientPolicy::PqRequired,
             active_gen: Some(GenerationId::FIRST),
             min_next_gen: Some(2),
-            generations: vec![GenerationConfig {
+            generations: vec![PinnedGeneration {
                 id: GenerationId::FIRST,
                 commitment,
             }],

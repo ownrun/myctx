@@ -28,28 +28,28 @@ pub async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
     let store_name = StoreName::parse_strict(&args.store)
         .map_err(|e| anyhow::anyhow!("invalid --store {:?}: {e}", args.store))?;
     // Works pre-init (bootstrap mode), post-init, and on legacy-read-only stores without age identities.
-    let bundle = Config::load_for_s3_qualify(&store_name)?;
+    let store = Config::load_for_s3_qualify(&store_name)?;
     let probe_prefix = match args.prefix {
         Some(ref raw) => {
             let validated = S3Prefix::try_new(raw)
                 .map_err(|e| anyhow::anyhow!("invalid --prefix {raw:?}: {e}"))?;
             validated.as_str().to_string()
         }
-        None => bundle.store.prefix.join_key("_qualify"),
+        None => store.prefix.join_key("_qualify"),
     };
     let report = qualify_s3_store(
-        &stores::s3_location(&bundle.store).connection,
-        &bundle.store.credentials,
+        &stores::s3_location(&store).connection,
+        &store.credentials,
         &probe_prefix,
     )
     .await
-    .with_context(|| format!("failed qualifying store {:?}", bundle.store_name))?;
+    .with_context(|| format!("failed qualifying store {store_name:?}"))?;
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
-            "store_name": bundle.store_name.as_str(),
-            "endpoint": bundle.store.canonical_endpoint(),
-            "bucket": bundle.store.bucket.as_str(),
+            "store_name": store_name.as_str(),
+            "endpoint": store.canonical_endpoint(),
+            "bucket": store.bucket.as_str(),
             "probe_prefix": probe_prefix,
             "conditional_put": report.conditional_put,
             "passed": true,

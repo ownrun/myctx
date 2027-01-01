@@ -204,15 +204,6 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
 ///   eagerly decrypts & verifies every generation against its SHA-256 commitment, and warns on
 ///   unlisted/retired or out-of-range `gen-<N>.age`.
 pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
-    if config.files.stores.is_empty() {
-        return DoctorCheck {
-            index: 3,
-            name: "Blob stores",
-            passed: false,
-            detail: "no blob stores configured in [files.stores]".to_string(),
-        };
-    }
-
     let mut details = Vec::with_capacity(config.files.stores.len() + 1);
     let mut failures = Vec::new();
     let mut local_roots: Vec<(StoreName, PathBuf)> = Vec::new();

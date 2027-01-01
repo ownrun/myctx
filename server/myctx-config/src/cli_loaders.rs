@@ -6,8 +6,8 @@ use crate::auth::resolve_raw_auth;
 use crate::embeddings::{EmbeddingsConfig, RawEmbeddingsConfig, resolve_raw_embeddings};
 use crate::files::{
     EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig,
-    FilesValidationMode, LocalStoreQualifyConfig, RawFilesConfig, RecipientPolicy,
-    S3StoreBootstrapConfig, S3StoreCliConfig, StoreConfig, resolve_raw_files,
+    FilesValidationMode, LocalStoreQualifyConfig, RawFilesConfig, RecipientPolicy, S3StoreConfig,
+    StoreConfig, resolve_raw_files,
 };
 use crate::old_variables::refuse_old_variables;
 use crate::secrets::{RuntimeSecrets, find_all_store_identities, find_store_identities};
@@ -31,25 +31,6 @@ struct EncryptedStoreLoadOpts {
     files_mode: FilesValidationMode,
     require_pq_writable: bool,
     load_identities: bool,
-}
-
-fn into_s3_bootstrap(bundle: EncryptedStoreCliConfig) -> Result<S3StoreBootstrapConfig> {
-    let store = bundle.target.into_s3(&bundle.store_name)?;
-    Ok(S3StoreBootstrapConfig {
-        store_name: bundle.store_name,
-        files: bundle.files,
-        store,
-    })
-}
-
-fn into_s3_cli(bundle: EncryptedStoreCliConfig) -> Result<S3StoreCliConfig> {
-    let store = bundle.target.into_s3(&bundle.store_name)?;
-    Ok(S3StoreCliConfig {
-        store_name: bundle.store_name,
-        files: bundle.files,
-        store,
-        identities: bundle.identities,
-    })
 }
 
 fn into_encrypted_bootstrap(bundle: EncryptedStoreCliConfig) -> EncryptedStoreBootstrapConfig {
@@ -183,7 +164,6 @@ impl Config {
         };
         Ok(LocalStoreQualifyConfig {
             store_name: store_name.clone(),
-            files,
             blob_dir,
             is_encrypted,
         })
@@ -229,20 +209,6 @@ impl Config {
         Self::load_encrypted_store(store_name, opts).map(into_encrypted_bootstrap)
     }
 
-    /// Pure/testable bootstrap loader for `keys --store <name> inspect` on either `LocalEncrypted` or `S3Encrypted`.
-    pub fn from_toml_for_encrypted_inspect(
-        toml_str: &str,
-        store_name: &StoreName,
-    ) -> Result<EncryptedStoreBootstrapConfig> {
-        let opts = EncryptedStoreLoadOpts {
-            files_mode: FilesValidationMode::Bootstrap,
-            require_pq_writable: false,
-            load_identities: false,
-        };
-        Self::from_toml_for_encrypted_store_with_env(toml_str, store_name, opts, |_| None)
-            .map(into_encrypted_bootstrap)
-    }
-
     /// Load a strictly validated encrypted store (`LocalEncrypted` or `S3Encrypted`) plus optional
     /// env identities (when `load_identities == true`) for CLI commands (`keys rewrap`,
     /// `keys rotate-gen`, `verify-blobs --store`, `recover-blob --store`) without requiring DB or
@@ -274,40 +240,26 @@ impl Config {
         Self::from_toml_for_encrypted_store_with_env(toml_str, store_name, opts, lookup_var)
     }
 
-    /// Pure/testable bootstrap loader for `keys --store <name> init` (S3 stores).
-    pub fn from_toml_for_keys_init(
-        toml_str: &str,
-        store_name: &StoreName,
-    ) -> Result<S3StoreBootstrapConfig> {
-        let opts = EncryptedStoreLoadOpts {
-            files_mode: FilesValidationMode::Bootstrap,
-            require_pq_writable: true,
-            load_identities: false,
-        };
-        into_s3_bootstrap(Self::from_toml_for_encrypted_store_with_env(
-            toml_str,
-            store_name,
-            opts,
-            |_| None,
-        )?)
-    }
-
     /// Load a single S3 store configuration + credentials for `myctx s3-qualify --store <name>`.
     /// Works pre-init (bootstrap mode), post-init, and on `legacy-read-only` stores without
     /// requiring DB URLs, OAuth signing keys, or `age` private identities.
-    pub fn load_for_s3_qualify(store_name: &StoreName) -> Result<S3StoreBootstrapConfig> {
+    pub fn load_for_s3_qualify(store_name: &StoreName) -> Result<S3StoreConfig> {
         let opts = EncryptedStoreLoadOpts {
             files_mode: FilesValidationMode::Bootstrap,
             require_pq_writable: false,
             load_identities: false,
         };
-        into_s3_bootstrap(Self::load_encrypted_store(store_name, opts)?)
+        Self::load_encrypted_store(store_name, opts)?
+            .target
+            .into_s3(store_name)
     }
 
     /// Load a strictly validated S3 store configuration + credentials WITHOUT reading any `age`
     /// private identity files (for identity-free S3 maintenance commands like `keys drain-uploads`).
-    pub fn load_s3_store_for_cli_no_identities(store_name: &StoreName) -> Result<S3StoreCliConfig> {
-        into_s3_cli(Self::load_encrypted_store_for_cli(store_name, false)?)
+    pub fn load_s3_store_for_cli_no_identities(store_name: &StoreName) -> Result<S3StoreConfig> {
+        Self::load_encrypted_store_for_cli(store_name, false)?
+            .target
+            .into_s3(store_name)
     }
 
     /// Load configuration + store secrets for offline blob administration CLIs (`gc-blobs`,
@@ -366,22 +318,7 @@ impl Config {
             quotas: raw.quotas,
             secrets,
         };
-        cfg.validate_with_store_policy(
-            FilesValidationMode::Strict,
-            require_identities,
-            target_store,
-        )?;
+        cfg.validate(require_identities, target_store)?;
         Ok(cfg)
-    }
-
-    /// Pure/testable strict S3 CLI loader (no DB or OAuth secrets required).
-    pub fn from_toml_for_cli_with_env(
-        toml_str: &str,
-        store_name: &StoreName,
-        lookup_var: impl Fn(&str) -> Option<String>,
-    ) -> Result<S3StoreCliConfig> {
-        into_s3_cli(Self::from_toml_for_encrypted_cli_with_env(
-            toml_str, store_name, true, lookup_var,
-        )?)
     }
 }
