@@ -13,8 +13,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
-use crate::client::{SEARCH_FIELDS, verify_uidvalidity};
 use crate::conversation::{Failed, FolderUse, FoundMail, can_name_use, list_folders};
+use crate::fetch::{SEARCH_FIELDS, verify_uidvalidity};
 use crate::library_error::without_answer;
 use crate::moves::{MAX_HEADER_BYTES, fetch, say_goodbye};
 

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::time::Instant;
 
-use crate::client::{ImapSearchRequest, ImapTransport};
+use crate::client::ImapTransport;
 use crate::conversation::{FoundConversation, FoundMail};
 use crate::drafts::{DraftPlace, write};
 use crate::email::{
@@ -29,6 +29,7 @@ use crate::email::{
 use crate::group::{Listed, MailItem, group_into_conversations};
 use crate::login::validate;
 use crate::moves::{FindToMove, MailMove, MailMoved, MovableMail, WantedMail};
+use crate::search::ImapSearchRequest;
 use crate::settings::{ImapCursor, settings_of, validate_and_normalize};
 
 static WORDING: Wording = Wording {
