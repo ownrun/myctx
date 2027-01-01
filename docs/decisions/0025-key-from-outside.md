@@ -14,6 +14,20 @@ Whoever does not fear that can keep a plain `config.toml`.
 
 A person keeps a copy of the main key offline.
 
+<a name="ways"></a>
+
+**The person decides how to run myctx. Everybody starts with a plain config,** and can change to another way at any time:
+
+| Way | In the config | After a crash or a restart | Protects |
+| --- | --- | --- | --- |
+| 1. Plain config. **The default** | Secrets as plain text | Runs again by itself | Nothing, if somebody reads the disk or the config |
+| 2. Encrypted, and the key is on the server | An encrypted part. `--main-key-file` names the key, for example from systemd | Runs again by itself | A copy of the config. With a TPM also a stolen disk, but not a stolen server |
+| 3. Encrypted, and the key comes from outside | An encrypted part and `unlock_listen` | Waits until somebody sends the key again | A stolen disk and a stolen server |
+
+- **From 1 to 2 or 3:** move the secrets into the encrypted part and restart. The data does not change. Old backups and an old Git history still have the plain secrets, so change the passwords if somebody else can read those.
+- **Between 2 and 3:** only the way of the key changes.
+- **Back to 1:** put the secrets back as plain text, and the database key and the store keys into files or variables.
+
 ### 2.1 Which key opens what
 
 **With an encrypted config,** the main key comes from outside at each start:
@@ -176,13 +190,7 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 - **In containers** it is `0.0.0.0:8091`, and Docker publishes it only on `127.0.0.1` of the host.
 - **`--main-key-file` is the other way,** for example for systemd credentials, also from a TPM. Then myctx does not wait. Commands such as `myctx doctor` have only this option, also with `/dev/stdin`. myctx only reads the file and never deletes it.
 
-**myctx never keeps the main key, so the two ways differ after a crash or a restart:**
-
-| The key comes | After a crash or a restart | Protects |
-| --- | --- | --- |
-| To `unlock_listen` | myctx waits until somebody sends it again | A stolen disk and a stolen server |
-| From systemd with a TPM | systemd gives it to the new process, nobody has to do anything | A stolen disk, but not a stolen server, because the TPM is in it |
-| From systemd without a TPM, or any file on the same disk | The same | Only a copy of the config, because the key is on the disk too |
+**myctx never keeps the main key.** [The table of the three ways](#ways) says what that means after a crash.
 
 **The health check and `backup-manifest` need no main key.** They use only settings that are not encrypted.
 
