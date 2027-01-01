@@ -1,10 +1,12 @@
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 
 use anyhow::Result;
 use myctx_test_basics::TestTempDir;
+use rstest::rstest;
 
 #[test]
 fn version_prints_the_release() -> Result<()> {
@@ -82,6 +84,53 @@ fn an_address_in_place_of_its_file_is_not_shown() -> Result<()> {
     assert!(!output.status.success(), "{shown}");
     assert!(shown.contains("DATABASE_URL_FILE"), "{shown}");
     assert!(!shown.contains("DEMO-password"), "{shown}");
+    Ok(())
+}
+
+const WITH_A_TOKEN: &str = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com/auth/v1"
+client_id = "myctx-console"
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read"]
+required_scopes = ["context:read"]
+[embeddings.profiles.default]
+provider = "bge-m3"
+host = "novita"
+token = "DEMO-token"
+"#;
+
+#[rstest]
+#[case::open_file(0o644, &[], "everybody on this machine can use the file (mode 0644)")]
+#[case::old_variable(
+    0o600,
+    &[("MYCTX_EMBEDDING_TOKEN_FILE", "/token")],
+    "MYCTX_EMBEDDING_TOKEN_FILE is no longer read"
+)]
+fn the_server_refuses_an_open_token_and_an_old_variable(
+    #[case] mode: u32,
+    #[case] settings: &[(&str, &str)],
+    #[case] reason: &str,
+) -> Result<()> {
+    let dir = TestTempDir::new("cli-token")?;
+    let config = dir.join("config.toml");
+    fs::write(&config, WITH_A_TOKEN)?;
+    fs::set_permissions(&config, fs::Permissions::from_mode(mode))?;
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env("MYCTX_CONFIG", &config)
+        .envs(settings.iter().copied())
+        .current_dir(dir.path())
+        .arg("doctor")
+        .output()?;
+    let shown = format!("{output:?}");
+    assert!(!output.status.success(), "{shown}");
+    assert!(shown.contains(reason), "{shown}");
+    assert!(!shown.contains("DEMO"), "{shown}");
     Ok(())
 }
 

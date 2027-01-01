@@ -263,7 +263,8 @@ pub enum ConfigReadError {
     },
 }
 
-/// The error says where it is, but not what the line has: that can be a secret in the wrong place.
+/// The error says where it is and leaves out the line, which can have a secret. `serde` can still repeat a single wrong
+/// value, so a secret in the field of another setting is shown.
 fn parse_toml<T: DeserializeOwned>(text: &str) -> Result<T> {
     toml::from_str(text).map_err(|mut err| {
         let place = err

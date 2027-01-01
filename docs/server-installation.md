@@ -388,6 +388,22 @@ Semantic search needs pgvector, an embedding provider and explicit enrollment. T
 
 In the [configuration](../self-hosting/config.toml), uncomment both `[embeddings]` and `mode = "fallback"`. This calls the encoder for queries when keyword search misses. Use `"hybrid"` to combine both kinds of results. Leave the section commented for keyword search alone.
 
+<a name="protect-config"></a>
+
+**Protect `config.toml` before you write a token into it.** With a token in the file, the server does not start if everybody on the machine can read it. Give it to the group of myctx:
+
+```sh
+# Docker Compose, from self-hosting/docker. The user in the image has the group 65532.
+sudo chgrp 65532 config.toml && sudo chmod 640 config.toml
+
+# Host
+sudo chgrp myctx_mcp /etc/myctx/config.toml && sudo chmod 640 /etc/myctx/config.toml
+```
+
+With rootless Docker or Podman, IDs in the container are other IDs on the host. Use the group that 65532 is mapped to.
+
+The token is also in each backup of this file, so encrypt your backups. After you change the token, restart the server and the worker.
+
 **Choose who runs the model.** The recommended model is BGE-M3, and [several companies host it](research/embedding-hosts.md). Each receives the text of enrolled notes and queries, so read its privacy terms first. Name the host and give it a key:
 
 ```toml
@@ -421,20 +437,6 @@ token = "..." # leave it out if the encoder needs none
 
 Use HTTPS without credentials, query or fragment. HTTP works only on loopback. In Compose, `127.0.0.1` belongs to the app container unless it shares a network namespace with the encoder.
 
-<a name="protect-config"></a>
-
-**With a token in it, `config.toml` is a secret file.** The server does not start if everybody on the machine can read it. Give it to the group of myctx:
-
-```sh
-# Docker Compose, from self-hosting/docker. The user in the image has the group 65532.
-sudo chgrp 65532 config.toml && sudo chmod 640 config.toml
-
-# Host
-sudo chgrp myctx_mcp /etc/myctx/config.toml && sudo chmod 640 /etc/myctx/config.toml
-```
-
-The token is also in each backup of this file, so encrypt your backups. After you change the token, restart the server and the worker.
-
 <a name="compose-with-semantic-search"></a>
 
 ### 7.2 Compose with semantic search
@@ -442,8 +444,8 @@ The token is also in each backup of this file, so encrypt your backups. After yo
 If you already have data, [back up and test the upgrade](operations/search.md#compose-with-semantic-search) before changing the live deployment. Use the startup commands in that runbook after steps 1-3.
 
 1. In `self-hosting/docker`, edit the generated `config.toml` as above. Set `COMPOSE_FILE=docker-compose.yml:compose.embeddings.yaml` in `.env`, [combining overlays](#compose-overlays) if needed.
-2. Put the provider into the same file, as above.
-3. If there is a token, [protect the file](#protect-config).
+2. If the provider needs a token, [protect the file](#protect-config) first.
+3. Put the provider into the same file, as above.
 4. For a fresh database, run `docker compose config -q` and [start PostgreSQL and myctx](#start-postgresql-and-myctx). On an empty volume the embeddings overlay runs [`enable-vector.sql`](../self-hosting/docker/enable-vector.sql) automatically.
 
 Check that the query returns `vector` and the service passes its configuration checks.

@@ -1,6 +1,10 @@
 //! `myctx embeddings models status` prints how much of what a model may have has vectors, and `check` tries each
 //! provider.
-use anyhow::Result;
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+
+use anyhow::{Context as _, Result};
+use myctx_test_basics::TestTempDir;
 use myctx_test_database::isolated;
 use myctx_test_server::fixtures::{
     add_embedding_sources, add_vectors_without_the_last_letter, complete_vectors,
@@ -44,6 +48,13 @@ dimensions = 3
         let old = [("MYCTX_EMBEDDING_TOKEN_FILE", "/token")];
         let moved = Some("MYCTX_EMBEDDING_TOKEN_FILE is no longer read");
         cli_with(db, &old, &["embeddings", "check"], moved)?;
+        let dir = TestTempDir::new("ops-embeddings")?;
+        let path = dir.join("config.toml");
+        fs::write(&path, config)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        let open = [("MYCTX_CONFIG", path.to_str().context("path")?)];
+        let refused = Some("everybody on this machine can use the file");
+        cli_with(db, &open, &["embeddings", "check"], refused)?;
         let both_say = |counts: &str| -> Result<()> {
             let status = cli_with(db, &[], &["embeddings", "models", "status"], None)?;
             assert_eq!(status.matches(counts).count(), 2, "{status}");

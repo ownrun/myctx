@@ -160,7 +160,7 @@ pub(crate) fn refuse_old_variables(lookup_var: impl Fn(&str) -> Option<String>) 
     .find(|name| lookup_var(name).is_some_and(|value| !value.trim().is_empty()));
     if let Some(name) = found {
         anyhow::bail!(
-            "{name} is no longer read. Move the provider and its token to [embeddings.profiles.default] in config.toml and remove the variable. The changelog has an example"
+            "{name} is no longer read. Move the provider and its token to [embeddings.profiles.<name>] in config.toml and remove the variable. The changelog has an example"
         );
     }
     Ok(())

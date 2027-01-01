@@ -15,6 +15,8 @@ pub struct EmbeddingToken(SecretText);
 pub enum EmbeddingTokenError {
     #[error("it is empty")]
     Empty,
+    #[error("it has white space at the start or the end")]
+    OuterSpace,
     #[error("it has a character that cannot be sent, such as a line break")]
     NotForAHeader(#[from] InvalidHeaderValue),
 }
@@ -22,6 +24,9 @@ pub enum EmbeddingTokenError {
 fn check_token(token: &SecretText) -> Result<(), EmbeddingTokenError> {
     if token.expose().is_empty() {
         return Err(EmbeddingTokenError::Empty);
+    }
+    if token.expose().trim() != token.expose() {
+        return Err(EmbeddingTokenError::OuterSpace);
     }
     HeaderValue::from_str(token.expose())?;
     Ok(())
@@ -56,6 +61,8 @@ mod tests {
     #[rstest]
     #[case("DEMO-token", true)]
     #[case("", false)]
+    #[case("  ", false)]
+    #[case("DEMO-token ", false)]
     #[case("DEMO-token\nDEMO-other", false)]
     #[case("DEMO-tok\u{e9}n", false)]
     fn a_token_fits_into_a_header(#[case] token: &str, #[case] valid: bool) {
