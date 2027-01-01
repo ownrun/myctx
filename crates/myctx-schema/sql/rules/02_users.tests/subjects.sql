@@ -29,7 +29,7 @@ BEGIN
 
   -- Baseline: valid subjects without surrounding whitespace work as expected.
   PERFORM mcp.link_oidc_identity(v_alice_uid, v_issuer, 'alice', 'alice@example.com', TRUE);
-  PERFORM mcp.link_oidc_identity(v_alice_uid, 'https://alt.example.com', 'alice-alt', '', FALSE);
+  PERFORM mcp.link_oidc_identity(v_alice_uid, 'https://alt.example.com', rpad('alice-alt', 512, 'x'), '', FALSE);
 
   SELECT last_login_at, tokens_valid_after INTO v_last_login, v_tva
   FROM mcp.user_identities

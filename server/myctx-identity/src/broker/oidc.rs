@@ -234,18 +234,6 @@ pub struct OidcTokenResponse {
 }
 
 impl OAuthState {
-    /// Verify an external-AS Bearer JWT on `/mcp` and resolve an enabled `AuthUser`.
-    pub async fn verify_access_token(&self, token: &str) -> Result<AuthUser> {
-        verify_access_token_detailed(self, token)
-            .await
-            .map_err(|err| match err {
-                AccessTokenVerifyError::InvalidToken(e)
-                | AccessTokenVerifyError::Unavailable(e)
-                | AccessTokenVerifyError::AccessDenied { detail: e, .. }
-                | AccessTokenVerifyError::InsufficientScope { detail: e, .. } => e,
-            })
-    }
-
     pub async fn discover_oidc(&self) -> Result<OidcDiscoveryDoc> {
         let provider = self.default_provider();
         discover_oidc_provider(self, provider).await
@@ -267,6 +255,7 @@ impl OAuthState {
     }
 }
 
+/// Verify an external-AS Bearer JWT on `/mcp` and resolve an enabled `AuthUser`.
 pub async fn verify_access_token_detailed(
     state: &OAuthState,
     token: &str,

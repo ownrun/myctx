@@ -114,7 +114,7 @@ BEGIN
   IF v_subject = ''
      OR v_subject <> btrim(v_subject)
      OR v_subject ~ '^[[:space:]]|[[:space:]]$'
-     OR char_length(v_subject) > 255
+     OR char_length(v_subject) > 512
      OR v_subject ~ '[[:cntrl:]]' THEN
     RAISE EXCEPTION 'Invalid OIDC subject'
       USING ERRCODE = '22023';
@@ -251,7 +251,7 @@ BEGIN
   IF v_subject = ''
      OR v_subject <> btrim(v_subject)
      OR v_subject ~ '^[[:space:]]|[[:space:]]$'
-     OR char_length(v_subject) > 255
+     OR char_length(v_subject) > 512
      OR v_subject ~ '[[:cntrl:]]' THEN
     RAISE EXCEPTION 'Invalid OIDC subject'
       USING ERRCODE = '22023';
