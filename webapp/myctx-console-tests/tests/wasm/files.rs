@@ -473,18 +473,19 @@ async fn a_refused_upload_keeps_what_the_person_typed() -> Result<()> {
     page.screenshots("files-upload-refused").await?;
     assert!(page.asks_before_closing().await?);
 
-    // Another filter of the list keeps the form, and so does the way back.
-    page.get_by_role("button", Some(NameMatch::contains(FILTER)))
+    // Another space of the list keeps the form, and so does the way back.
+    page.locator(".rail-space-trigger")
+        .filter_has_text("household")
         .click()
         .await?;
-    page.get_by_role("menuitem", Some(NameMatch::exact("Archived")))
-        .click()
-        .await?;
-    page.wait_for_url(|url| url.query().is_some_and(|query| query.contains("archived")))
+    page.wait_for_url(|url| url.query() == Some("space=household"))
         .await?;
     page.eval_json("history.back()").await?;
     page.wait_for_url(|url| url.query() == Some("kind=file"))
         .await?;
+    assert_eq!(description.input_value().await?, "Two years with Lee");
+    // One more step back leaves the console.
+    tokio::try_join!(page.stay_when_asked(), page.eval_json("history.back()"))?;
     assert_eq!(description.input_value().await?, "Two years with Lee");
 
     send.click().await?;
