@@ -2,6 +2,7 @@
 members = [
   "crates/myctx-age-keys",
   "crates/myctx-blobs",
+  "crates/myctx-connector-imap",
   "crates/myctx-connector-paperless",
   "crates/myctx-database",
   "crates/myctx-email",
@@ -28,7 +29,6 @@ members = [
   "server/myctx-connector-api",
   "server/myctx-connector-bitwarden",
   "server/myctx-connector-host",
-  "server/myctx-connector-imap",
   "server/myctx-identity",
   "server/myctx-mcp",
   "server/myctx-server",
@@ -95,7 +95,7 @@ myctx-config = { path = "server/myctx-config" }
 myctx-connector-api = { path = "server/myctx-connector-api" }
 myctx-connector-bitwarden = { path = "server/myctx-connector-bitwarden" }
 myctx-connector-host = { path = "server/myctx-connector-host" }
-myctx-connector-imap = { path = "server/myctx-connector-imap" }
+myctx-connector-imap = { path = "crates/myctx-connector-imap" }
 myctx-connector-paperless = { path = "crates/myctx-connector-paperless" }
 myctx-console-api = { path = "domain/myctx-console-api" }
 myctx-console-tests = { path = "webapp/myctx-console-tests" }
