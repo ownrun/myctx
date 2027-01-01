@@ -7,14 +7,14 @@ use myctx_connector_api::{SavedDraft, WrittenMail};
 use myctx_database::connected_accounts::mail_changes::{
     MailChange, ShownMail, begin_mail_changes, check_mail_change, end_mail_changes,
 };
+use myctx_database::connected_accounts::originals::refuse_deleted;
 use myctx_types::{
     ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, MailAction, MailAddress,
     MailChangeState, MailChangeUuid, MailSubject, RecordText, SyncPart,
 };
 use tokio::time::Instant;
 
-use crate::error::service_error;
-use crate::sync::import::refuse_deleted_in_tx;
+use crate::error::{original_error, service_error};
 use crate::sync::item::open_item;
 use crate::sync::{ConnectedAccountSyncEngine, items_of};
 
@@ -89,9 +89,9 @@ impl ConnectedAccountSyncEngine {
             .flatten();
         if let Some(key) = key {
             // Any other reason below would say that the mail is there.
-            let mut tx = self.pools.begin_read_tx(&auth.caller).await?;
-            refuse_deleted_in_tx(&mut tx, &[key.to_string()]).await?;
-            tx.commit().await?;
+            refuse_deleted(&self.database, &auth.caller, &[key.to_string()])
+                .await
+                .map_err(original_error)?;
         }
 
         let connection = self.connection(&account, &login);

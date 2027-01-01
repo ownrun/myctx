@@ -6,8 +6,8 @@ use myctx_database::connected_accounts::audit::{
     AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
     insert_audit_event,
 };
+use myctx_database::connected_accounts::syncs::check_may_sync;
 use myctx_database::connected_accounts::triage::set_triage_with_audit;
-use myctx_database::from_sqlx;
 use myctx_types::{ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, ExternalKey};
 
 use crate::accounts::{self, ConnectedAccountChange, ConnectedAccountRecord, open_login};
@@ -86,21 +86,7 @@ impl ConnectedAccountSyncEngine {
 
     /// Refuse an assistant that may not add itself what a sync adds. The sync has the rights of the person.
     pub async fn check_may_sync(&self, auth: &AuthUser, files: bool) -> Result<(), ServiceError> {
-        self.pools
-            .with_read_tx(&auth.caller, move |tx| {
-                Box::pin(async move {
-                    sqlx::query(
-                        "SELECT context.check_may_add(kind, context.acting_user(), kind = 'file')
-                         FROM unnest('{document,file}'::text[]) kind WHERE kind = 'document' OR $1",
-                    )
-                    .bind(files)
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                    Ok(())
-                })
-            })
-            .await
+        check_may_sync(&self.database, &auth.caller, files).await
     }
 
     /// The username in the login. `None` if logins of this kind have none.

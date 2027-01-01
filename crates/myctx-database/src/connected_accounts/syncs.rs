@@ -11,7 +11,7 @@ use sqlx::Row as _;
 use uuid::Uuid;
 
 use crate::db::DbPools;
-use crate::{RowEntityUuid as _, RowTimestamp as _, from_sqlx};
+use crate::{Database, RowEntityUuid as _, RowTimestamp as _, from_sqlx};
 
 const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 
@@ -28,6 +28,23 @@ pub struct AccountRevision {
 pub struct SyncTarget {
     pub connected_account_id: ConnectedAccountUuid,
     pub owner_user_id: UserId,
+}
+
+/// Refuse an assistant that may not add itself what a sync adds. The sync has the rights of the person.
+pub async fn check_may_sync(
+    Database { pools, .. }: &Database,
+    caller: &Caller,
+    files: bool,
+) -> Result<(), ServiceError> {
+    sqlx::query(
+        "SELECT context.check_may_add(kind, context.acting_user(), kind = 'file')
+         FROM unnest('{document,file}'::text[]) kind WHERE kind = 'document' OR $1",
+    )
+    .bind(files)
+    .execute(&mut *pools.begin_read_tx(caller).await?)
+    .await
+    .map_err(from_sqlx)?;
+    Ok(())
 }
 
 /// Connected accounts of all people, the longest overdue first.

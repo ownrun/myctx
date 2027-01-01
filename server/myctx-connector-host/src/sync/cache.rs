@@ -4,10 +4,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_connector_api::ListedItem;
-use myctx_types::{
-    ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, RecordUuid, SpaceName, SyncPart,
-    UserId,
-};
+use myctx_types::{ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, SyncPart, UserId};
 use serde_json::Value;
 
 use super::types::EmailFeedConnectedAccountStatus;
@@ -29,13 +26,6 @@ pub struct FeedCacheKey {
     pub before: Option<Date>,
     pub cursor: Option<String>,
     pub limit: usize,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExistingDocumentInfo {
-    pub id: RecordUuid,
-    pub space: SpaceName,
-    pub archived: bool,
 }
 
 /// One row of a list, as its connector gave it. It never has a text or whether the item is saved.

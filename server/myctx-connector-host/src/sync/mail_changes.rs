@@ -10,7 +10,7 @@ use myctx_database::connected_accounts::mail_changes::{
     ArchivedMail, MailChange, MovedMail, archived_mails, begin_mail_changes, check_mail_change,
     end_mail_changes, mails_to_move_back,
 };
-use myctx_database::connected_accounts::triage::deleted_imports_in_tx;
+use myctx_database::connected_accounts::originals::require_originals;
 use myctx_types::{
     CallUuid, ConnectedAccountItem, ConnectedAccountUuid, ExternalKey, MailAction, MailChangeState,
     MailChangeUuid, MoveAction,
@@ -18,8 +18,7 @@ use myctx_types::{
 use tokio::time::Instant;
 use tracing::Instrument as _;
 
-use crate::error::service_error;
-use crate::sync::import::require_original_in_tx;
+use crate::error::{original_error, service_error};
 use crate::sync::item::{name_item, open_items_of_one_account};
 use crate::sync::{ConnectedAccountSyncEngine, items_of};
 
@@ -230,21 +229,9 @@ impl ConnectedAccountSyncEngine {
             .map(|mail| mail.preview.saved_keys.clone())
             .collect();
         let named: Vec<String> = named.iter().flatten().map(ToString::to_string).collect();
-        self.pools
-            .with_write_tx(&auth.caller, move |tx| {
-                Box::pin(async move {
-                    let deleted =
-                        deleted_imports_in_tx(tx, &[mails.concat(), named].concat()).await?;
-                    let shown: Vec<String> = mails
-                        .into_iter()
-                        .filter(|keys| !keys.iter().any(|key| deleted.contains(key)))
-                        .flatten()
-                        .collect();
-                    require_original_in_tx(tx, &shown, false, None).await?;
-                    Ok(deleted)
-                })
-            })
+        require_originals(&self.database, &auth.caller, &mails, &named)
             .await
+            .map_err(original_error)
     }
 
     /// Save the rows, then move the mails, then save the results.

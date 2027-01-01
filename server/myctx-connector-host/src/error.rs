@@ -1,5 +1,6 @@
 use myctx_caller::ServiceError;
 use myctx_connector_api::ConnectorError;
+use myctx_database::connected_accounts::originals::OriginalError;
 
 /// What a person or an assistant hears when a connector fails.
 pub fn service_error(err: ConnectorError) -> ServiceError {
@@ -18,6 +19,14 @@ pub fn service_error(err: ConnectorError) -> ServiceError {
         ConnectorError::TooLarge(message) => ServiceError::TooLarge(message),
         ConnectorError::WrongFile(message) => ServiceError::Unusable(message),
         ConnectorError::Other(err) => ServiceError::Internal(err),
+    }
+}
+
+/// An item that must look as if it does not exist gets the answer of one that does not.
+pub fn original_error(err: OriginalError) -> ServiceError {
+    match err {
+        OriginalError::LooksMissing => service_error(ConnectorError::NotFound),
+        OriginalError::Service(err) => err,
     }
 }
 
