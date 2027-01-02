@@ -10,7 +10,9 @@ use myctx_test_server::fixtures::{
     json_str, protect, shown,
 };
 use myctx_transfers::text::Extractor;
-use myctx_transfers::{AllowedTypes, IncomingFile, TransferError, UploadName, UploadState, UploadToken};
+use myctx_transfers::{
+    AllowedTypes, IncomingFile, TransferError, UploadName, UploadState, UploadToken,
+};
 use myctx_types::{
     ApprovalTime, EffectiveScopes, RecordPrefix, RecordText, RecordUuid, SpaceName, VersionUuid,
 };
@@ -1023,7 +1025,12 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
     let receive = async |incoming: IncomingFile<'_>, text: &'static str| {
         let bytes = futures_util::stream::iter([Ok(text.into())]);
         incoming
-            .receive(UploadName::Path("late.txt"), Some("text/plain"), AllowedTypes::Any, bytes)
+            .receive(
+                UploadName::Path("late.txt"),
+                Some("text/plain"),
+                AllowedTypes::Any,
+                bytes,
+            )
             .await
     };
     let saved = async || -> Result<(i64, i64, i64)> {

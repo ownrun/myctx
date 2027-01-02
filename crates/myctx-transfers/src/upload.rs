@@ -1,5 +1,5 @@
 use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
-use myctx_database::records::files::place::PlaceRequest;
+use myctx_database::records::files::place::{PlaceRequest, UploadPlace};
 use myctx_database::records::quotas::check_upload;
 use myctx_database::transfers::publish::publish_upload;
 use myctx_database::{AuthUser, Caller, ServiceError};
@@ -7,7 +7,7 @@ use myctx_types::{AuditReason, RecordText, UploadFilename, format_bytes};
 
 use crate::error::TransferError;
 use crate::file_type::resolve_upload_mime;
-use crate::{FileTransfers, Staged};
+use crate::{FileTransfers, ReceivedFile, Staged};
 
 /// A file that came in one request, with its contents in memory. No `Debug`, because they can be private.
 pub struct DirectUploadRequest {
@@ -21,8 +21,25 @@ pub struct DirectUploadRequest {
     pub reason: AuditReason,
 }
 
+impl FileTransfers {
+    /// Save a received file where it belongs.
+    ///
+    /// An error does not delete the contents: if the answer of PostgreSQL to the commit got lost, a file has them. The
+    /// garbage collection knows which contents no file has.
+    pub async fn publish(
+        &self,
+        caller: &Caller,
+        place: UploadPlace,
+        description: RecordText,
+        file: ReceivedFile,
+    ) -> Result<UploadedFileResult, ServiceError> {
+        let (new, staged, _slot) = file.into_upload(place, description);
+        publish_staged(self, caller, new, staged).await
+    }
+}
+
 /// Save stored contents as a file.
-pub(crate) async fn publish_staged(
+async fn publish_staged(
     FileTransfers { pools, keys, .. }: &FileTransfers,
     caller: &Caller,
     new: NewContents,

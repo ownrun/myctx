@@ -4,7 +4,7 @@ use std::pin::pin;
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
-use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
+use myctx_database::records::files::contents::NewContents;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::records::quotas::{QuotaResource, UploadBudget, upload_budget};
 use myctx_database::{Caller, ServiceError};
@@ -13,7 +13,6 @@ use tokio::sync::mpsc;
 use tokio_util::io::StreamReader;
 
 use crate::file_type::enforce_upload_mime_policy;
-use crate::upload::publish_staged;
 use crate::{FileTransfers, Staged, TransferError, TransferSlot};
 
 /// As many as the longest signature of a file type has.
@@ -98,21 +97,6 @@ impl FileTransfers {
             budget,
             slot: self.acquire().await?,
         })
-    }
-
-    /// Save a received file where it belongs.
-    ///
-    /// An error does not delete the contents: if the answer of PostgreSQL to the commit got lost, a file has them. The
-    /// garbage collection knows which contents no file has.
-    pub async fn publish(
-        &self,
-        caller: &Caller,
-        place: UploadPlace,
-        description: RecordText,
-        file: ReceivedFile,
-    ) -> Result<UploadedFileResult, ServiceError> {
-        let (new, staged, _slot) = file.into_upload(place, description);
-        publish_staged(self, caller, new, staged).await
     }
 
     /// Throw a received file away, because the rest of its request is wrong. Not after an error of `publish`.

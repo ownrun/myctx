@@ -281,7 +281,7 @@ pub async fn stored_files<const N: usize>(
     found.try_into().ok().context("a file is missing")
 }
 
-pub fn test_file_store() -> FileStore {
+pub(super) fn test_file_store() -> FileStore {
     FileStore::new(Arc::new(TestBlobStore))
 }
 
