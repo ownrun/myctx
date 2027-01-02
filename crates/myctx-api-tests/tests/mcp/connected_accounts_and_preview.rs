@@ -11,13 +11,13 @@ use myctx_database::connected_accounts::accounts::delete_connected_account_with_
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
-use myctx_database::{Caller, Database, ServiceError};
+use myctx_database::{AuthUser, Caller, Database, ServiceError};
 use myctx_test_server::fixtures::{
     TestServer, WebClient, assert_no_store_headers, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
 use myctx_test_server::mocks::{NO_ANSWER, mock_connectors};
-use myctx_types::{ConnectedAccountName, ConnectorKind, EffectiveScopes, Username};
+use myctx_types::{AgentId, ConnectedAccountName, ConnectorKind, EffectiveScopes, Username};
 use reqwest::Method;
 use serde_json::{Value, json};
 use url::Url;
@@ -406,6 +406,28 @@ pub async fn connected_accounts_ui_and_sync(
     )
     .await?
     .context("mailbox before sync")?;
+    // Even a caller that skips the tool cannot sync attachments without the file scopes.
+    let agents = alice_web.get_json("/api/agents").await?;
+    let agent = AgentId::try_new(json_str(&agents[0], "id")?)?;
+    let scopes = EffectiveScopes::from_external_scope_str("context:read context:write")?
+        .with_agent(Some(agent));
+    let auth = AuthUser {
+        caller: crate::alice_with(env, scopes),
+        db_role: Username::try_new(env.alice_role.as_str())?,
+    };
+    let audit = myctx_connector_host::SyncAuditContext {
+        actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),
+        auth_key_id: None,
+        session_jti: None,
+    };
+    let before = changed_at().await?;
+    let denied = env
+        .sync_engine
+        .sync_connected_account_record_with_audit(&auth, &queued, audit)
+        .await;
+    assert!(matches!(denied, Err(ConnectedAccountError::Database(_))));
+    assert_eq!(changed_at().await?, before);
+
     // Alice triggers Sync Now -> imports school email + PDF attachment into alice's userspace
     let sync_body = alice_web
         .post_json(

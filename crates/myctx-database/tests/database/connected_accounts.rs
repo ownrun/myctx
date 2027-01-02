@@ -10,18 +10,26 @@ use myctx_database::connected_accounts::originals::OriginalError;
 use myctx_database::connected_accounts::prune_expired;
 use myctx_database::connected_accounts::syncs::AccountRevision;
 use myctx_database::records::imports::ImportedMessage;
-use myctx_database::{Database, ErrorCode, ServiceError};
+use myctx_database::{AuthUser, Database, ErrorCode, ServiceError};
 use myctx_sealing::Keys;
 use myctx_test_database::{TestDatabase, begin_role_tx, isolated, until_blocked};
 use myctx_types::{
-    ConnectedAccountUuid, EffectiveScopes, ExternalKey, RecordPrefix, RecordText, SpaceName,
-    SyncPart, UserId,
+    AUDIT_ACTOR_UI, ConnectedAccountUuid, ConnectorKind, EffectiveScopes, ExternalKey,
+    RecordPrefix, RecordText, SpaceName, SyncPart, UserId, Username,
 };
 use serde_json::json;
 use sqlx::Executor as _;
 use uuid::Uuid;
 
 use crate::{caller, connect, in_console};
+
+async fn console_owner(db: &TestDatabase) -> Result<AuthUser> {
+    Ok(AuthUser {
+        caller: in_console(UserId::from_non_nil(db.create_user("alice").await?)?)
+            .with_credential_id(Some("test-session".into())),
+        db_role: Username::try_new("alice")?,
+    })
+}
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
@@ -31,7 +39,7 @@ async fn only_the_owner_can_consume_a_draft_once_across_replicas() -> Result<()>
         let [first, second] = pools
             .clone()
             .map(|pools| Database::new(pools, Keys::default(), 3));
-        let owner = in_console(UserId::from_non_nil(db.create_user("alice").await?)?);
+        let owner = console_owner(db).await?;
         let other = in_console(UserId::from_non_nil(db.create_user("bob").await?)?);
         let (draft, _) = ConnectedAccountDraft {
             name: Some("Shared draft".into()),
@@ -45,8 +53,8 @@ async fn only_the_owner_can_consume_a_draft_once_across_replicas() -> Result<()>
                 .is_none()
         );
         let (a, b) = tokio::try_join!(
-            ConnectedAccountDraft::consume(&second, &owner, &draft),
-            ConnectedAccountDraft::consume(&first, &owner, &draft)
+            ConnectedAccountDraft::consume(&second, &owner.caller, &draft),
+            ConnectedAccountDraft::consume(&first, &owner.caller, &draft)
         )?;
         assert_ne!(a.is_some(), b.is_some());
         assert_eq!(
@@ -68,7 +76,7 @@ async fn only_an_expired_draft_is_removed() -> Result<()> {
     isolated(async |db| {
         let pools = connect(db).await?;
         let database = Database::new(pools.clone(), Keys::default(), 3);
-        let alice = in_console(UserId::from_non_nil(db.create_user("alice").await?)?);
+        let alice = console_owner(db).await?;
         ConnectedAccountDraft::default()
             .mint(&database, &alice)
             .await?;
@@ -89,7 +97,7 @@ async fn only_an_expired_draft_is_removed() -> Result<()> {
             .await?;
         assert_eq!(left, 1);
         assert!(
-            ConnectedAccountDraft::consume(&database, &alice, &fresh)
+            ConnectedAccountDraft::consume(&database, &alice.caller, &fresh)
                 .await?
                 .is_some()
         );
@@ -107,6 +115,73 @@ async fn add_mailbox(db: &TestDatabase, owner: Uuid) -> Result<Uuid> {
     .fetch_one(&db.admin)
     .await?;
     Ok(id)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_setup_link_needs_a_safe_draft_and_its_audit_entry() -> Result<()> {
+    isolated(async |db| {
+        let database = Database::new(connect(db).await?, Keys::default(), 3);
+        let owner = console_owner(db).await?;
+        let id = add_mailbox(db, owner.caller.user_id().as_uuid()).await?;
+        let edit = ConnectedAccountDraft {
+            connected_account_id: Some(ConnectedAccountUuid::from_non_nil(id)?),
+            ..Default::default()
+        };
+        let replaced = ConnectedAccountDraft {
+            host: Some("other.example.com".into()),
+            ..edit.clone()
+        };
+        let manager = ConnectedAccountDraft {
+            kind: Some(ConnectorKind::Bitwarden),
+            ..Default::default()
+        };
+        for refused in [replaced, manager] {
+            let error = refused
+                .mint(&database, &owner)
+                .await
+                .err()
+                .context("accepted unsafe draft")?;
+            assert_eq!(error.code(), ErrorCode::InvalidInput);
+        }
+
+        let (token, _) = edit.clone().mint(&database, &owner).await?;
+        let logged: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ingest.audit_log WHERE action = 'connected_account.draft_created'
+             AND owner_user_id = $1 AND connected_account_id = $2 AND actor = $3
+             AND auth_key_id IS NULL AND session_jti = 'test-session'
+             AND details->>'mode' = 'edit' AND details->>'kind' = 'imap'",
+        )
+        .bind(owner.caller.user_id().as_uuid())
+        .bind(id)
+        .bind(AUDIT_ACTOR_UI)
+        .fetch_one(&db.admin)
+        .await?;
+        assert_eq!(logged, 1);
+        assert_eq!(
+            ConnectedAccountDraft::consume(&database, &owner.caller, &token).await?,
+            Some(edit)
+        );
+
+        db.admin
+            .execute(
+                "ALTER TABLE ingest.audit_log ADD CONSTRAINT refuse_new_drafts
+                 CHECK (action <> 'connected_account.draft_created') NOT VALID",
+            )
+            .await?;
+        assert!(
+            ConnectedAccountDraft::default()
+                .mint(&database, &owner)
+                .await
+                .is_err()
+        );
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp.setup_drafts")
+            .fetch_one(&db.admin)
+            .await?;
+        assert_eq!(left, 0);
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

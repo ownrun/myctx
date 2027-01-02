@@ -547,7 +547,7 @@ Some changes matter so much that an assistant only starts them, and no approval 
 - **Losing something:** leaving a record or circle, stepping down as an owner, removing a member of a circle, and taking a record that the person does not own out of a circle.
 - **Deleting** a record or an earlier version of it. It goes to the [trash](#trash).
 
-It does the opposite at once: it can stop sharing something sensitive, and let somebody edit it who can read it already. An assistant that tries one of the changes above gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
+An assistant can stop sharing something sensitive or raise an existing share from read to write at once. Access through a circle does not count as a direct share. An assistant that tries one of the changes above gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
 
 In the same way an assistant can ask for another level or other limits of its own, at every level, and for [one secret of a password manager](#use-passwords). For everything else about assistants, logs, sign-ins, the trash and the settings of connected accounts that only the person can change, it has only the addresses of the pages, and the person sees or does it there. `orient` gives them to every assistant, and `get_record` gives the one of the log of a sensitive record that the person owns. They say nothing about what is there.
 
@@ -748,7 +748,7 @@ An upload in several parts belongs to one person. For each part, only the server
 
 ### 7.2 Connected mailboxes and Paperless servers
 
-A connected account belongs to one person and cannot be shared. Row rules let only that person find it, and an assistant only if the account is [set to Allow](#use-connected-accounts) for it. Of the others, a function gives an assistant the name, kind and setting. Only the person in the console adds, changes or deletes one. An assistant can start a sync, and the server then saves its result for the person. The same rules cover the dismissed messages, which an assistant can change too. It does not see how far the sync is in each mailbox. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
+A connected account belongs to one person and cannot be shared. Row rules let only that person find it, and an assistant only if the account is [set to Allow](#use-connected-accounts) for it. Of the others, a function gives an assistant the name, kind and setting. Only the person in the console adds, changes or deletes one. An assistant can start a sync, and the server then saves its result for the person. The same rules cover the dismissed messages, which an assistant can change too. It does not see how far the sync is in each mailbox. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it or whose assistant did. PostgreSQL takes that person from the request. The server saves the link and its audit entry in one transaction. A link to change an existing account carries only its ID. Password managers have no setup links.
 
 An import that you or an assistant start uses the caller's own scopes, levels and limits, so the rules for records apply. It can save to any space where the person can write. New replies are added to a saved mail thread only if everyone who can read it can also read the chosen space. Only the server checks that.
 
@@ -783,7 +783,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 
 **Semantic search** covers only people and circles that an operator has enrolled, and never records tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching.
 
-- A mail sync uses its own scopes. An assistant that starts one with `manage_connected_account` therefore needs the level Edit and the scopes for what the sync creates: `context:write`, and `vault:write` if the connected account saves attachments. The server asks for both before it starts, and the sync itself does not check them again.
+- A mail sync uses its own scopes. An assistant that starts one with `manage_connected_account` therefore needs the level Edit and the scopes for what the sync creates: `context:write`, and `vault:write` if the connected account saves attachments. The server checks before claiming the account and again with the settings it will use. The sync then runs for the owner.
 - Background work has no assistant, so assistant limits do not apply to it. The server labels it, and PostgreSQL trusts the label.
 - `myctx gc` and the daily job use `myctx_runtime`. A live claim permits bounded purges, search maintenance and a complete list of stored addresses. The runtime login has `MAINTAIN` on application tables. The request role cannot do this work.
 

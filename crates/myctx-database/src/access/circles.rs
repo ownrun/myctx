@@ -644,8 +644,8 @@ impl CircleSettings {
         })
     }
 
-    /// What the person has to confirm. Joint ownership gives others the records for good, and the rest can be undone.
-    pub fn to_confirm(&self, circle: &CircleName) -> Option<AssistantAction> {
+    /// Joint ownership can give other owners the records for good.
+    fn to_confirm(&self, circle: &CircleName) -> Option<AssistantAction> {
         (self.joint_ownership == Some(true)).then(|| AssistantAction::JoinOwnership {
             circle: circle.clone(),
             description: self.description.clone(),
@@ -653,15 +653,24 @@ impl CircleSettings {
     }
 }
 
-/// The console asks the person first if [`CircleSettings::to_confirm`] says so. PostgreSQL stops an assistant that does
-/// not ask.
+/// What happened to the settings of a circle.
+pub enum CircleUpdate {
+    Changed(CircleDetail),
+    /// Nothing changed. Pass this to `changes`, which asks the person if joint ownership is still off.
+    Confirm(AssistantAction),
+}
+
+/// Change the settings directly or return the action for `changes`.
 pub async fn update_circle(
     Database { pools, .. }: &Database,
     caller: &Caller,
     name: CircleName,
     settings: CircleSettings,
     detail_options: CircleDetailOptions,
-) -> Result<CircleDetail, ServiceError> {
+) -> Result<CircleUpdate, ServiceError> {
+    if let Some(action) = settings.to_confirm(&name) {
+        return Ok(CircleUpdate::Confirm(action));
+    }
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
@@ -672,6 +681,7 @@ pub async fn update_circle(
             })
         })
         .await
+        .map(CircleUpdate::Changed)
 }
 
 pub(crate) async fn update_circle_in_tx(

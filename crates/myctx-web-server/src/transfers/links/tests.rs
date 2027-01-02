@@ -279,6 +279,24 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
         }
     }
 
+    // A small Office document goes through this form, even on a store that accepts other types in parts.
+    let document = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"notes.docx\"\r\n\r\nPK\x03\x04demo document\r\n--{boundary}--\r\n"
+    );
+    let refused = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/upload")
+                .header(header::CONTENT_TYPE, &ct)
+                .body(Body::from(document))?,
+        )
+        .await?;
+    assert_eq!(refused.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let body = axum::body::to_bytes(refused.into_body(), 16 * 1024).await?;
+    assert!(std::str::from_utf8(&body)?.contains(&myctx_transfers::known_upload_format_names()));
+
     // 1. Oversized multipart framing/preamble triggers `LengthLimitError` inside
     //    `multipart.next_field()` and MUST map to 413 Payload Too Large (not 400).
     let oversized_preamble = format!(
@@ -330,21 +348,59 @@ fn the_upload_page_names_who_can_open_the_file() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[test]
-fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
-    let html = render_upload_page(&UploadPageRenderParams {
+fn upload_page() -> UploadPageRenderParams<'static> {
+    UploadPageRenderParams {
         remaining: jiff::SignedDuration::from_mins(15),
-        max_label: "25 MiB",
-        format_hint: "PDF, JPEG, PNG, GIF, WebP, HEIC",
+        strict_mime: false,
         place_notice: "",
         description_attr: "",
         escaped_tok: "tok123",
-        accept_attr: r#" accept="application/pdf,image/*""#,
         script_nonce: "nonceXYZ",
         max_bytes: 26_214_400,
         multipart_enabled: true,
         upload_cutoff_bytes: 5_242_880,
+    }
+}
+
+#[rstest::rstest]
+#[case::disabled(false, false, 10_000_000, false)]
+#[case::strict(true, true, 10_000_000, false)]
+#[case::below_cutoff(true, false, 5_242_880, false)]
+#[case::at_cutoff(true, false, 5_242_881, false)]
+#[case::one_byte_above(true, false, 5_242_882, true)]
+fn the_picker_offers_other_formats_only_if_a_file_can_use_them(
+    #[case] multipart_enabled: bool,
+    #[case] strict_mime: bool,
+    #[case] max_bytes: u64,
+    #[case] other_formats: bool,
+) {
+    // This cutoff rounds to the same label as both adjacent sizes.
+    let html = render_upload_page(&UploadPageRenderParams {
+        multipart_enabled,
+        strict_mime,
+        max_bytes,
+        upload_cutoff_bytes: 5_242_881,
+        ..upload_page()
     });
+    assert!(html.contains(&myctx_transfers::known_upload_format_names()));
+    assert!(html.contains("var uploadCutoffBytes = 5242881;"));
+    assert!(html.contains("multipartEnabled && f.size > uploadCutoffBytes"));
+    if other_formats {
+        assert!(!html.contains(" accept="));
+        assert!(html.contains("up to and including 5242881 bytes"));
+        assert!(html.contains("Larger files can use any format with JavaScript enabled."));
+    } else {
+        assert!(html.contains(
+            r#" accept="application/pdf,image/jpeg,image/png,image/gif,image/webp,image/heic""#
+        ));
+        assert!(html.contains("Only these formats are allowed."));
+        assert!(!html.contains("any format"));
+    }
+}
+
+#[test]
+fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
+    let html = render_upload_page(&upload_page());
     assert!(html.starts_with("<!DOCTYPE html>"));
     assert!(html.ends_with("</html>"));
     assert!(!html.contains("{{"));

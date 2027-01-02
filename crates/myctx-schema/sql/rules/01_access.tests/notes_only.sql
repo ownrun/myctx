@@ -203,6 +203,7 @@ BEGIN
     ('context.limit_new_agents(boolean)', 'SELECT context.limit_new_agents(true)'),
     ('context.new_agents_limited()', 'SELECT context.new_agents_limited()'),
     ('context.my_accounts()', 'SELECT name FROM context.my_accounts()'),
+    ('context.issue_setup_draft(bytea,jsonb)', 'SELECT context.issue_setup_draft(sha256(''notes''), ''{}'')'),
     ('context.set_account_access(uuid,text)', 'SELECT context.set_account_access(uuidv7(), ''allow'')'),
     ('context.set_agent_account(text,uuid,text)', 'SELECT context.set_agent_account(repeat(''a'', 64), uuidv7(), ''allow'')'),
     ('context.set_agent_access(text,bigint,boolean,text,uuid[],text[])',
@@ -252,6 +253,8 @@ BEGIN
   END LOOP;
   -- Only the assistant that asked gets a result, so try as that one too.
   PERFORM set_config('myctx.agent_id', repeat('a', 64), true);
+  -- An identified assistant with context:write may ask the person to set up an account.
+  ASSERT context.issue_setup_draft(sha256('notes'), '{}') IS NOT NULL;
   IF EXISTS (SELECT FROM context.request_result(request)) THEN
     problems := problems || E'\na token for notes got the result about a file';
   END IF;

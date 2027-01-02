@@ -1,9 +1,26 @@
 //! Which type and which name does an uploaded file get?
 
 use myctx_types::mime::{is_inline_preview_allowed, sniff_mime};
-use myctx_types::{MimeType, UploadFilename};
+use myctx_types::{MimeType, SniffedMime, UploadFilename};
 
 use crate::error::TransferError;
+
+/// Types and names for an upload that requires a recognized file format.
+pub fn known_upload_types() -> impl Iterator<Item = (SniffedMime, &'static str)> {
+    SniffedMime::formats().filter(|(kind, _)| allowed_for_upload(*kind))
+}
+
+/// Use the same list on the upload page and when explaining a refusal.
+pub fn known_upload_format_names() -> String {
+    known_upload_types()
+        .map(|(_, name)| name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn allowed_for_upload(kind: SniffedMime) -> bool {
+    is_inline_preview_allowed(kind.mime)
+}
 
 /// The type that a client declares. A blank text is none.
 pub(crate) fn parse_declared_mime(raw: Option<&str>) -> Result<Option<MimeType>, TransferError> {
@@ -73,13 +90,13 @@ pub(crate) fn enforce_upload_mime_policy(
 ) -> Result<(UploadFilename, String), TransferError> {
     let resolved_mime = resolve_upload_mime(declared_mime, prefix, false)?;
     if strict_mime_allowlist {
-        let sniff_ok = sniff_mime(prefix).is_some_and(|s| s.mime == resolved_mime)
-            && is_inline_preview_allowed(&resolved_mime);
+        let sniff_ok = sniff_mime(prefix)
+            .is_some_and(|kind| kind.mime == resolved_mime && allowed_for_upload(kind));
         if !sniff_ok {
-            return Err(TransferError::WrongFileType(
-                "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
-                    .to_string(),
-            ));
+            return Err(TransferError::WrongFileType(format!(
+                "Unsupported file type. Allowed formats: {}.",
+                known_upload_format_names()
+            )));
         }
     }
     let adjusted_filename = UploadFilename::try_with_mime(sanitized_filename, &resolved_mime)?;

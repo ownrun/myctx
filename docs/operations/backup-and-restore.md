@@ -10,9 +10,13 @@ Dump PostgreSQL first, then copy files. Uploads can continue because myctx store
 
 ### Scheduled backup with restic
 
-Use [backup.sh](../../self-hosting/restic/backup.sh) with `pg_dump`, `restic`, `jq` and `flock`. Run as a separate backup account with read access to the files. Keep its owner URL, the pairing file and the repository password outside all backup paths. Use the same lock for config edits and key changes. The database coordinates clean-up, moves and upload expiry across machines.
+Use [backup.sh](../../self-hosting/restic/backup.sh) with `pg_dump`, `restic`, `jq` and `flock`. The job must read the configuration and each listed path and connect as `myctx_owner`. Give it a private, writable staging directory. Pairing opens `server.db_url` too. Use a configuration file and unset `MYCTX_CONFIG_TOML` for this job.
 
-Set the following in the backup job. Use an explicit owner connection with host, database and login, for example `postgresql://myctx_owner:PASSWORD@db.example.org/context?sslmode=verify-full`. With peer authentication run as the owner account and use `postgresql:///context?host=/run/postgresql`. The job passes any password to the dump process through its environment.
+Keep the owner URL, pairing file and repository password outside all backup paths. Use the same lock for config edits and key changes. The database coordinates clean-up, moves and upload expiry across machines.
+
+**On the [standard Linux host](../server-installation.md#prepare-postgresql)**, peer authentication selects the system account. The owner cannot read the configuration or the stores and the runtime account must not get the owner connection. Use [a paused backup](#manual-or-third-party-offline-backup) with separate database and file steps. You can use restic to store those copies.
+
+Set the following in the backup job. Use an explicit owner connection with host, database and login, for example `postgresql://myctx_owner:PASSWORD@db.example.org/context?sslmode=verify-full`. The job passes any password to the dump process through its environment.
 
 Unset `PGHOSTADDR` and `PGPORT` for the job. Put a nonstandard port in the URL. Pairing and capture reject an inherited host address or a nonstandard default port that could redirect only one connection. With `sslmode=verify-full`, the dump uses system roots unless the URL names a CA file with `sslrootcert`.
 
@@ -29,11 +33,52 @@ For one S3 store set `S3_BACKUP_REMOTE` to the rclone remote and matching bucket
 
 1. During setup, unlock the configuration and run `myctx db maintenance pair`. This checks the owner connection against `server.db_url`. Inspect the new file. Repeat with a new pairing file after any change to the endpoint, repository, stores or restore destination. Keep each endpoint stable. A clone can have the same database name.
 2. Schedule `self-hosting/restic/backup.sh` with the same job settings. The helper reads the manifest without unlocking `server.db_url`, checks the pairing and holds a renewable database claim. It passes the dump password only to `pg_dump`. File capture returns the exact pending snapshot ID. Only successful release permits the script to mark it complete.
-3. If a job is blocked, inspect `myctx db maintenance status`. For a lost deletion reply follow [the reconciliation procedure](../operations.md#daily-clean-up). Never relabel a pending snapshot by hand.
+3. If a job is blocked, inspect [the status](../operations.md#daily-clean-up). If another transaction was using the claim, retry once it finishes. Check that the next backup succeeds. For a lost deletion reply follow [the reconciliation procedure](../operations.md#daily-clean-up). Never relabel a pending snapshot by hand.
 
-### Manual or third-party offline backup
+### Use a different capture script
 
-Use the following commands only after stopping all competing maintenance, including workers and old scheduled tasks. Pause with `myctx db maintenance pause` and check `myctx db maintenance status` for a completed pause, no active job and no unresolved requests. Keep config and keys unchanged through the last copy. Resume with `myctx db maintenance resume` after capture. For an online alternative follow [the same claim and completion rules](../decisions/0026-clean-up-in-the-worker.md#53-a-backup-must-finish-before-it-can-be-selected).
+Use the same pairing, permissions and job settings as above, including `RESTIC_REPOSITORY` and `BACKUP_STAGING_DIR`. This interface needs a pending snapshot with a stable ID. If your program cannot do this, use [a paused backup](#manual-or-third-party-offline-backup).
+
+1. Keep the lock on settings and keys from before the command through completion. For example, a wrapper around restic can use this Bash script with the same lock as `backup.sh`. Run only a script you trust.
+
+   ```bash
+   set -euo pipefail
+   umask 077
+   exec 9>"${BACKUP_LOCK_FILE:-${MAINT_LOCK_FILE:-$BACKUP_STAGING_DIR/.backup-maintenance.lock}}"
+   flock -n 9
+   id=$(myctx db maintenance backup --script /etc/myctx-backup/capture.sh)
+   unset MYCTX_DATABASE_URL MYCTX_DATABASE_URL_FILE
+   [[ $id =~ ^([0-9a-f]{8}|[0-9a-f]{64})$ ]]
+   restic tag --set myctx,automated,myctx-complete "$id"
+   ```
+
+2. myctx takes the claim, runs `pg_dump` and calls `bash /etc/myctx-backup/capture.sh --capture`. The script must save `$BACKUP_STAGING_DIR/context.dump`, the paths from `myctx backup-manifest` with its exclusions, and every paired S3 store and its generation keys. Follow the [capture step of backup.sh](../../self-hosting/restic/backup.sh). A custom script must handle its own S3 copies.
+3. Leave the snapshot pending. Write diagnostics to standard error. Only on success print the one snapshot ID (8 or 64 hexadecimal characters) to standard output and exit zero. myctx checks the pairing again and only returns the ID after it releases the claim. Only then can the wrapper mark that snapshot complete. On any failure, leave it out of restores and retention. Never select by time.
+
+<a name="manual-or-third-party-offline-backup"></a>
+
+### Manual or third-party backup with maintenance paused
+
+Stop old jobs and any other process that changes stores outside myctx. Keep settings and keys unchanged. Current workers and ordinary uploads can continue. A completed pause blocks clean-up, store moves, upload expiry and draining across workers. It still allows backups and verification.
+
+As the [database owner](../operations.md#run-administration-commands), check the current state. If someone already paused maintenance, coordinate with them first. Use the commands for your installation. On the standalone stack replace `admin` with `bootstrap`.
+
+```sh
+# Docker Compose
+docker compose run --rm admin db maintenance status
+docker compose run --rm admin db maintenance pause
+docker compose run --rm admin db maintenance status
+```
+
+```sh
+# Host with peer authentication
+owner_url='postgresql:///context?host=/run/postgresql'
+sudo -u myctx_owner env MYCTX_DATABASE_URL="$owner_url" /usr/local/bin/myctx db maintenance status
+sudo -u myctx_owner env MYCTX_DATABASE_URL="$owner_url" /usr/local/bin/myctx db maintenance pause
+sudo -u myctx_owner env MYCTX_DATABASE_URL="$owner_url" /usr/local/bin/myctx db maintenance status
+```
+
+Wait for `"pause": "complete"`, `"active": false` and `"request_id": null`. If blocked, follow [the recovery procedure](../operations.md#daily-clean-up). A requested pause alone is insufficient.
 
 A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), so encrypt it.
 
@@ -94,6 +139,15 @@ A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), 
    - Compose: `.env`, `secrets/`, your edited `docker-compose.yml` and overlays.
    - Host: `/etc/myctx/env` and `/etc/systemd/system/myctx.service`.
 
+5. After all copies finish, check the status again. Resume only a pause you requested. If a copy failed, keep it out of restores. Wait for the copy job to stop before resuming.
+
+   ```sh
+   # Docker Compose (bootstrap in place of admin on the standalone stack)
+   docker compose run --rm admin db maintenance resume
+   # Or on the host
+   sudo -u myctx_owner env MYCTX_DATABASE_URL="$owner_url" /usr/local/bin/myctx db maintenance resume
+   ```
+
 <a name="restore-a-backup"></a>
 
 ## 2. Restore
@@ -148,16 +202,22 @@ Use a clean checkout of the same release, without `pgdata`, `myctx_state` or `my
    ```
 
 3. Copy every backed-up local store into `myctx_state`, owner `65532:65532`, directories `0700`. Recreate empty `<blob_dir>/.tmp` (`0700`) in each.
-4. Complete the [offline checks](#post-restore-checks). Run these commands in order, stopping on any error.
+4. [Pause the restored database](#post-restore-checks) and complete the offline checks. Stop on any error. Before `resume`, check that the pause is complete, no job is active and no request is open.
 
    ```sh
+   docker compose run --rm admin db maintenance pause
+   docker compose run --rm admin db maintenance status
+   # Wait for the copied claim to expire. Complete the offline checks before resuming.
    docker compose run --rm admin db check
    # Encrypted stores only:
    # docker compose run --rm \
    #   -v "$PWD/secrets/owner_url:/etc/myctx/owner_url:ro" \
    #   -e MYCTX_DATABASE_URL_FILE=/etc/myctx/owner_url \
    #   myctx verify-blobs --all-stores
+   docker compose run --rm myctx gc --dry-run
    docker compose run --rm myctx doctor
+   docker compose run --rm admin db maintenance status
+   docker compose run --rm admin db maintenance resume
    docker compose up -d --wait myctx worker
    ```
 
@@ -189,7 +249,17 @@ Use a server without volumes of an earlier stack. Put back the deployment direct
   docker compose cp -a - rauthy:/app/data < login_data.tar
   ```
 
-- **In step 4,** first [let the new main key in](secrets.md#lost-server-key) with your restore key if `.env` does not have the main key of the backup. If you never had a restore key, [remove the logins](secrets.md#main-key-is-missing) and run `docker compose run --rm bootstrap` again. Then run `docker compose run --rm bootstrap db check` and `docker compose up -d --wait`.
+- **In step 4,** first [let the new main key in](secrets.md#lost-server-key) with your restore key if `.env` does not have the main key of the backup. If you never had a restore key, [remove the logins](secrets.md#main-key-is-missing) and run `docker compose run --rm bootstrap` again. Use the [same checks](#post-restore-checks) before starting the server with its worker. Stop on any error.
+
+  ```sh
+  docker compose run --rm bootstrap db maintenance pause
+  docker compose run --rm bootstrap db maintenance status
+  # Wait for the copied claim to expire. Complete the offline checks before resuming.
+  docker compose run --rm bootstrap db check
+  docker compose run --rm bootstrap db maintenance status
+  docker compose run --rm bootstrap db maintenance resume
+  docker compose up -d --wait
+  ```
 
 When everything works, run `DROP DATABASE context_empty` as `postgres`.
 
@@ -214,16 +284,16 @@ When everything works, run `DROP DATABASE context_empty` as `postgres`.
    ```
 
 3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd units, `main_key`, and private `age` identities (`0400` or `0600`). [Give `config.toml` to its group](../server-installation.md#protect-config) again, because the group can have another number on this machine. Recreate `.tmp` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
-4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` as `myctx_owner`, for encrypted stores also `myctx verify-blobs --all-stores` [with the right to read them](../operations.md#store-commands-on-a-host), and `myctx doctor` as `myctx_runtime`. After they pass, start `myctx.service`, `myctx-worker.service` and [test access](#test-access).
+4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` as `myctx_owner`, for encrypted stores also `myctx verify-blobs --all-stores` [with the right to read them](../operations.md#store-commands-on-a-host), and `myctx doctor` as `myctx_runtime`. After they pass, run `myctx db maintenance status` and `myctx db maintenance resume` as the owner. Then start `myctx.service`, `myctx-worker.service` and [test access](#test-access).
 
 <a name="23-post-restore-checks"></a>
 <a name="post-restore-checks"></a>
 
 ### 2.3 Before starting myctx
 
-Keep the restored database and stores isolated. Never point a drill at the live stores. With all writers stopped, upgrade an older dump to the matching schema and run `myctx db maintenance pause` against the restored database. Check `myctx db maintenance status`. Wait for the copied backup ticket to expire. Do nothing to the original database. A pending request needs [individual reconciliation](../operations.md#daily-clean-up).
+**A dump taken while paused restores the pause.** A scheduled backup can instead bring back its own active claim. Keep the restored database and stores isolated. Never point a drill at the live stores. With all writers stopped, upgrade an older dump to the matching schema and run `myctx db maintenance pause` against the restored database. Check `myctx db maintenance status`. Wait for any copied claim to expire, even if the pause already says `complete`. Look for `"active": false` and `"request_id": null`. Do nothing to the original database. A pending request needs [individual reconciliation](../operations.md#daily-clean-up).
 
-Run `myctx gc --dry-run` as the runtime account and check overdue trash, uploads and store mappings. Verify the encrypted stores while paused. Pair the backup job again. Once the checks pass run `myctx db maintenance resume` as owner before draining uploads or starting workers. If you need more time, first disable daily collection on all workers. An overdue run can start immediately.
+Run `myctx gc --dry-run` as the runtime account and check overdue trash, uploads and store mappings. Verify the encrypted stores while paused. If you use pairing, pair the backup job again with a new file. Resume as shown for your installation only after the checks pass, before draining uploads or starting workers. If you need more time, first disable daily collection on all workers. An overdue run can start immediately.
 
 - **Keys and S3:** Restore matching S3 objects and dated `keys/` snapshots; check the key files against `config.toml` ([Storage operations](storage.md)). `min_next_gen` must exceed every generation ID ever issued, even ones retired after the snapshot; never lower it. After resuming, reconcile unfinished S3 uploads as database owner: `myctx keys --store STORE drain-uploads --all-gens`.
 - **Sensitive records:** `myctx db key show` must open the data key. If the main key is gone, [use the restore key](secrets.md#lost-server-key). An encrypted file store [needs it too](storage.md#recover-a-lost-server-identity).

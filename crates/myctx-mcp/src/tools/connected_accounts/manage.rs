@@ -114,10 +114,10 @@ async fn manage_connected_account_sync(
             &[read, write, AuthScope::VaultRead, AuthScope::VaultWrite],
         )?;
     }
-    enabled.sync.check_may_sync(auth, files).await?;
     let outcome = enabled
         .sync
         .sync_connected_account_record_with_audit(
+            auth,
             &src,
             SyncAuditContext {
                 actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),

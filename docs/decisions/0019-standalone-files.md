@@ -677,8 +677,6 @@ A file that becomes a record counts as a document in the quota, since decision 0
 - **Encryption inside PostgreSQL.** PostgreSQL has none of its own. It would need another build of the server,
   and a dump would still be readable.
 - **Delete at once.** Simple, but a mistake could only be undone from a backup.
-- **Let the worker empty the trash.** Runs everywhere without a schedule, but gives a process that
-  is always running the right to delete, and the contents would still need the other command.
 
 ## 5. Consequences
 
@@ -782,8 +780,8 @@ The tables, the two layers and the upgrade work with made-up data. These details
 
 - `myctx gc` runs `VACUUM (ANALYZE)` after it removed records, because PostgreSQL keeps samples of texts
   for its plans. Free space in the files of the database, its log and backups still hold old bytes for a while.
-- It can repeat daily by itself, because the image has no shell. Where one service cannot reach both the
-  database as owner and the files, as on Railway, the two steps run apart.
+- [Decision 0026](0026-clean-up-in-the-worker.md#4-worker-clean-up) gives the daily job to the worker.
+  It uses the runtime login and can clean up both the trash and the stored files, also on Railway.
 
 ## 7. What the build settled
 

@@ -2,8 +2,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use myctx_database::AuthUser;
 use myctx_database::connected_accounts::audit::ConnectedAccountAuditActor;
-use myctx_database::connected_accounts::syncs::{SyncTarget, list_connected_accounts_to_sync};
+use myctx_database::connected_accounts::syncs::{
+    SyncTarget, check_may_sync, list_connected_accounts_to_sync,
+};
 use myctx_types::{ConnectedAccountUuid, SyncMode, UserId};
 use tokio::sync::{Mutex, watch};
 
@@ -87,7 +90,7 @@ impl ConnectedAccountSyncEngine {
             auth_key_id: None,
             session_jti: None,
         };
-        let ready = match self.load_claimed(&claim).await {
+        let ready = match self.load_claimed(&claim, None).await {
             Ok(ready) => ready,
             Err(error) => {
                 tracing::error!(%connected_account_id, error = %format!("{error:#}"), "skipping a connected account that cannot sync");
@@ -189,6 +192,7 @@ impl ConnectedAccountSyncEngine {
     ) -> Result<SyncOutcome> {
         self.sync_if_free(
             connected_account,
+            None,
             SyncAuditContext {
                 actor: ConnectedAccountAuditActor::Cli,
                 auth_key_id: None,
@@ -202,35 +206,46 @@ impl ConnectedAccountSyncEngine {
     /// not sync.
     pub async fn sync_connected_account_record_with_audit(
         &self,
+        auth: &AuthUser,
         connected_account: &ConnectedAccountRecord,
         audit: SyncAuditContext<'_>,
     ) -> Result<SyncOutcome, ConnectedAccountError> {
         // Before the claim, because that changes the account. Then again with the account as it is after the claim.
-        if !connected_account.enabled {
-            return Err(turned_off());
-        }
-        self.check_syncs_by_itself(connected_account)?;
-        self.sync_if_free(connected_account, audit)
+        self.check_requested_sync(auth, connected_account).await?;
+        self.sync_if_free(connected_account, Some(auth), audit)
             .await
             .map_err(of_sync)
     }
 
-    fn check_syncs_by_itself(
+    async fn check_requested_sync(
         &self,
+        auth: &AuthUser,
         connected_account: &ConnectedAccountRecord,
     ) -> Result<(), ConnectedAccountError> {
+        if auth.caller.user_id() != connected_account.owner_user_id {
+            return Err(ConnectedAccountError::NotFound(
+                "Connected account not found.".into(),
+            ));
+        }
+        if !connected_account.enabled {
+            return Err(turned_off());
+        }
         self.check_can_sync(connected_account)?;
         if connected_account.settings.sync_mode == SyncMode::Manual {
             return Err(ConnectedAccountError::invalid(
                 "This account does not sync by itself. Turn on automatic sync first, or import single items.",
             ));
         }
+        // The sync itself has the rights of the owner, including for attachments.
+        let files = self.sync_adds_files(connected_account.kind, &connected_account.settings);
+        check_may_sync(&self.database, &auth.caller, files).await?;
         Ok(())
     }
 
     async fn sync_if_free(
         &self,
         connected_account: &ConnectedAccountRecord,
+        requested_by: Option<&AuthUser>,
         audit: SyncAuditContext<'_>,
     ) -> Result<SyncOutcome> {
         let claim = self
@@ -245,13 +260,9 @@ impl ConnectedAccountSyncEngine {
                 ))
             })?;
         let synced = async {
-            let ready = self.load_claimed(&claim).await?;
-            let by_request = matches!(
-                audit.actor,
-                ConnectedAccountAuditActor::McpClient(_) | ConnectedAccountAuditActor::Ui
-            );
-            if by_request {
-                self.check_syncs_by_itself(&ready)?;
+            let ready = self.load_claimed(&claim, requested_by).await?;
+            if let Some(auth) = requested_by {
+                self.check_requested_sync(auth, &ready).await?;
             }
             self.sync_loaded(&ready, audit).await
         }

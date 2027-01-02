@@ -623,8 +623,13 @@ pub(super) async fn run(
     }
     let sensitive = records.iter().any(|record| record.sensitive);
     let needs_person = match action {
-        AssistantAction::Move { .. } | AssistantAction::Share { .. } => {
-            sensitive || !for_good.is_empty()
+        AssistantAction::Move { .. } => sensitive || !for_good.is_empty(),
+        AssistantAction::Share { .. } => {
+            // A direct reader sees nothing new. Gaining an owner still needs a click.
+            !for_good.is_empty()
+                || records
+                    .iter()
+                    .any(|record| record.sensitive && !outcome.raised_to_write.contains(&record.id))
         }
         AssistantAction::SetMemberRole { .. }
         | AssistantAction::SetCircleAccess { .. }

@@ -167,6 +167,8 @@ impl AccessChange {
 /// What a call changed about who has access.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ChangedAccess {
+    /// Direct shares raised from read to write.
+    pub raised_to_write: Vec<RecordUuid>,
     /// They were like this already.
     pub unchanged: Vec<RecordUuid>,
     /// Those of them where a higher role stays.
@@ -190,6 +192,7 @@ pub(crate) async fn change_access_in_tx(
         Failed::try_one(tx).await?;
         let done = change_one(tx, user, id, change).await;
         match failed.keep(tx, id, done).await? {
+            Some(Done::RaisedToWrite) => out.raised_to_write.push(id),
             Some(Done::Same) => out.unchanged.push(id),
             Some(Done::Kept) => {
                 out.unchanged.push(id);
@@ -219,6 +222,7 @@ pub(crate) async fn change_access_in_tx(
 
 enum Done {
     Changed,
+    RaisedToWrite,
     Same,
     /// A higher role stays.
     Kept,
@@ -300,6 +304,9 @@ async fn share(
         ShareWith::Circle(circle, access) => {
             link_circle(tx, document_id, circle, *access).await?;
         }
+    }
+    if now == Some(AclRole::Read.level()) && wanted == AclRole::Write.level() {
+        return Ok(Done::RaisedToWrite);
     }
     Ok(Done::Changed)
 }

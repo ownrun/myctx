@@ -14,7 +14,9 @@ use myctx_console_api::endpoints;
 use myctx_database::access::MemberOrder;
 use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::circles as circles_domain;
-use myctx_database::access::circles::{CircleDetail, CircleDetailOptions, CircleSettings};
+use myctx_database::access::circles::{
+    CircleDetail, CircleDetailOptions, CircleSettings, CircleUpdate,
+};
 use myctx_database::{Caller, ErrorCode, ServiceError};
 use myctx_types::{AuditReason, CircleName, Sha256Hex, ShortDescription, Username};
 use serde::Deserialize;
@@ -284,17 +286,20 @@ async fn put_api_update_circle(
     let settings = CircleSettings::new(req.description, req.joint_ownership)?;
     let reason = reason_or_default(req.reason.as_ref(), "Updated circle from web console");
     let caller = session.caller().with_reason(reason);
-    if let Some(action) = settings.to_confirm(&name) {
-        return change_circle(&state, &caller, &action, &name, req.seen, StatusCode::OK).await;
-    }
-    let circle = circles_domain::update_circle(
+    let circle = match circles_domain::update_circle(
         &state.database,
         &caller,
-        name,
+        name.clone(),
         settings,
         CONSOLE_CIRCLE_DETAIL,
     )
-    .await?;
+    .await?
+    {
+        CircleUpdate::Changed(circle) => circle,
+        CircleUpdate::Confirm(action) => {
+            return change_circle(&state, &caller, &action, &name, req.seen, StatusCode::OK).await;
+        }
+    };
     Ok(api_json(
         StatusCode::OK,
         &CircleEnvelope {

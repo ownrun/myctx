@@ -1,11 +1,7 @@
-use myctx_database::connected_accounts::audit::{
-    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditActor, insert_audit_event,
-};
 use myctx_database::connected_accounts::drafts::ConnectedAccountDraft;
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use myctx_types::{ConnectedAccountName, ConnectorKind, SyncMode};
 use rmcp::model::CallToolResult;
-use serde_json::json;
 
 use crate::schema::connected_accounts::{
     ManageConnectedAccountInput, ManageConnectedAccountSetupLinkOutput, SetupUrl,
@@ -96,9 +92,6 @@ pub(super) async fn manage_connected_account_setup_link(
     } else {
         "create"
     };
-    let audit_host = checked.host.clone();
-    let audit_base_url = checked.base_url.clone();
-
     let draft = ConnectedAccountDraft {
         connected_account_id: account_id,
         kind,
@@ -110,30 +103,7 @@ pub(super) async fn manage_connected_account_setup_link(
         enabled: input.enabled,
     };
 
-    let (token, expires_at) = draft.mint(&deps.database, &auth.caller).await?;
-    insert_audit_event(
-        &deps.database,
-        &auth
-            .caller
-            .with_reason("Create connected account setup link"),
-        &AuditEvent {
-            owner_user_id: Some(auth.caller.user_id()),
-            owner_role: auth.db_role.as_str(),
-            connected_account_id: account_id,
-            action: ConnectedAccountAuditAction::ConnectedAccountDraftCreated,
-            actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),
-            auth_key_id: auth.caller.credential_id(),
-            session_jti: None,
-            enc_key_id: None,
-            details: json!({
-                "mode": mode,
-                "kind": shown_kind.map(ConnectorKind::as_str),
-                "host": audit_host,
-                "base_url": audit_base_url,
-            }),
-        },
-    )
-    .await;
+    let (token, expires_at) = draft.mint(&deps.database, auth).await?;
 
     let there = if account_id.is_some() {
         "change the settings".to_owned()
