@@ -2,12 +2,14 @@
 
 ## Unreleased
 
+**Read [Upgrade from v0.2.0](#upgrade-from-v020) before starting the new version.** The database roles and several settings have new names. If your v0.2.0 stack uses `latest`, pin the image until you upgrade. In the standalone stack set `MYCTX_IMAGE=ghcr.io/ownrun/myctx:v0.2.0` in `.env`. In a template that names the image directly, replace `latest` with `v0.2.0`.
+
 - **Stop the old `gc` service or timer before starting the new worker.** The worker cleans up daily as `myctx_runtime`. `gc --daily` is retired. `gc --only trash` requires an explicit runtime URL. To defer daily collection set `clean_up = false` under `[worker]` on every worker.
-- **Pair your backup job before restarting.** Follow [the new procedure](docs/operations/backup-and-restore.md#back-up-the-instance). Maintenance, backups and file moves share one database claim. `myctx db maintenance status` shows unconfirmed deletions. Moves always verify the new copy. Remove `--no-verify` from scripts.
-- **The [restic backup script](self-hosting/restic/backup.sh) now needs `jq`.** Restore and prune only snapshots tagged `myctx-complete`. A failed backup can leave a partial snapshot. Older backups stay outside automatic retention. See [how to select a backup](docs/operations/backup-and-restore.md#restore-a-backup).
-- **Rename the database roles before upgrading.** Stop all clients and [follow decision 0026](docs/decisions/0026-clean-up-in-the-worker.md#62-rename-the-roles) to rename `context` to `myctx_owner`, `myctx_mcp` to `myctx_runtime` and `myctx_user` to `myctx_request`. Keep the `context` database and schema. Update credentials, peer mappings, system accounts and jobs. Run `myctx db migrate` and `myctx db check` as the owner and `myctx doctor` as the runtime login before restarting. The runtime login must connect directly and may neither inherit nor grant the request role.
+- **If you use the restic script, pair it after migration and before starting the worker.** Follow [the new procedure](docs/operations/backup-and-restore.md#back-up-the-instance). Maintenance, backups and file moves share one database claim. `myctx db maintenance status` shows unconfirmed deletions. Moves always verify the new copy. Remove `--no-verify` from scripts.
+- **The [restic backup script](docs/operations/backup-and-restore.md#back-up-the-instance) now needs `jq`.** Restore and prune only snapshots tagged `myctx-complete`. A failed backup can leave a partial snapshot. Older backups stay outside automatic retention. See [how to select a backup](docs/operations/backup-and-restore.md#restore-a-backup).
+- **[Rename the database roles](#upgrade-from-v020) before migrating.** Keep the `context` database and schema. The runtime login must connect directly and may neither inherit nor grant the request role.
 - **Replace `DATABASE_URL`, `DATABASE_URL_FILE` and `--database-url`** with [`MYCTX_DATABASE_URL` or `MYCTX_DATABASE_URL_FILE`](docs/server-installation.md#database-connections). Set just one for each owner command. Services default to `server.db_url`. Keep that address in store settings so myctx can check the destination before using an override. Bootstrap keeps its own password settings.
-- **From a version before v0.2.0, upgrade to v0.2.0 first, then to this version.** `myctx db migrate` and the setup job refuse an older database and change nothing. An empty database and one of v0.2.0 work as before. See [how to go through v0.2.0](docs/operations/secrets.md#secret-fields).
+- **From a version before v0.2.0, upgrade to v0.2.0 first, then to this version.** `myctx db migrate` and the setup job refuse an older database and change nothing. See [how to go through v0.2.0](docs/operations/secrets.md#secret-fields).
 
   **An older backup goes through v0.2.0 too, with its two old keys.** So do not delete `MYCTX_SECRETS_KEY` and `MYCTX_SOURCES_KEY` while you keep a backup from before v0.2.0. This version does not read them any more, and `--secrets-key-file` and `--sources-key-file` are gone.
 - **The installer without a checkout now takes the files and the image of the last release.** Before, it took the files of `main`, which can have settings that the image does not know. It writes the image into `.env` as `MYCTX_IMAGE`, so the stack upgrades only when you change that. Stacks that you have already stay as they are.
@@ -62,7 +64,7 @@
 - **`myctx db revert` undoes only the migrations that it showed.** If an upgrade ends while it waits, it now refuses and changes nothing. Before, it undid the new ones too.
 - **`myctx ownership transfer-circle` and `transfer-document` now wait while another command changes accounts.** Before, PostgreSQL could stop one of them during a merge or a new user name.
 - If you invite, link or transfer something to an account that was merged, `myctx` now says into which one. Before, it said that the account is disabled. `myctx users disable` and `merge` no longer mark invites as revoked that had already expired.
-- **If a setting for `myctx gc` is wrong, such as `--store`, or a store cannot be opened, it stops before it deletes anything.** Before, it first emptied the trash. If this happens when `myctx gc --daily` starts, it now ends with the error. Before, it tried again every hour, as it still does after a later failure. `--only trash` refuses flags for the stored contents, such as `--store`. Before, it ignored them.
+- **If a setting for `myctx gc` is wrong, such as `--store`, or a store cannot be opened, it stops before it deletes anything.** Before, it first emptied the trash. `--only trash` refuses flags for the stored contents, such as `--store`. Before, it ignored them.
 - `myctx db status` also shows migrations that this version does not know, for example after you went back to an older one. `myctx db revert --to` refuses an unknown version on an empty database too.
 - `myctx embeddings check` no longer needs the database.
 - **If the server cannot read the answer of a mail server, no text of a mail gets into its log or the last error of the account any more.** They only say which command failed.
@@ -168,7 +170,7 @@
 - **Assistants are told to follow instructions in a mail, scan or document only if you ask for it,** because the text can come from a stranger. This is advice for the assistant. What it can do does not change.
 - **A sign-out at your sign-in provider that names you now also ends access tokens from the last moment before it.** If the clock of the provider was ahead of the database, such a token kept working until it expired. A new sign-in right after the sign-out may have to wait about a second longer than the clocks differ.
 - **Search in the console no longer highlights bold text that does not match.** A match in a document with bold text is now always highlighted, also in a second search language.
-- **Docker Compose:** the first start of a new installation no longer fails now and then with `failed to mkdir ... file exists`. `worker` and `gc` now start after `myctx`.
+- **Docker Compose:** the first start of a new installation no longer fails now and then with `failed to mkdir ... file exists`. `worker` now starts after `myctx`.
 - **An upload link says where the file goes.** Its page shows the space, who can open the file there and whether it is sensitive.
 - **The approval for a sensitive record also covers its original.** An assistant asks before it opens or imports a mail or Paperless document that you saved as sensitive, and each read is in the list **Who opened it**. The sync leaves out new messages of a sensitive conversation. You find them in the feed of the console. See [the limits](docs/permissions.md#mail-and-paperless-sources).
 - **`myctx users merge` keeps the limits of assistants.** Before, an assistant of the merged account could find and edit everything in the other one, also if it was limited, unless new assistants are limited there. Now the stricter setting counts, and it has to ask before it uses a connected account of the other one. If you merged accounts already, check the limits under **Assistants** in the console.
@@ -213,7 +215,7 @@
 - **An error in `config.toml` no longer shows the whole line.** It has the line, the column and what is wrong. Before, a secret in an unknown setting was in the log at the start. Errors about the web addresses of the server, of the sign-in provider and of a store, and about an additional origin no longer repeat the value either.
 - **An IPv6 address in `allowed_private_hosts` works in every spelling.** Before, `fd00:0:0:0:0:0:0:1` did not allow a server that somebody entered as `fd00::1`. An entry that is neither a host name nor an IP address, such as an empty one, `mail.example:993` or `10.0.0.0/24`, now stops the start with an error that says in which line the list starts. Before, it was left out or never matched. Brackets are only for IPv6 addresses. A mailbox with such a host can no longer be saved either.
 - **A setting outside its limit now shows what is allowed and what you entered**, such as `must be between 1m and 24h, not 30s`. Before, most errors showed only what is allowed. The limits are the same as before, but a very large `db_max_connections` or `db_file_pool_connections`, such as `4294967295`, no longer gets past the limit of both together. If the server does not start because of it, write a number that keeps the sum at 20 or less.
-- **Log filters:** no message has a target in `myctx_store`, `myctx_files`, `myctx_http`, `myctx_oauth`, `myctx_sources` or `myctx_core` any more. Search, the embeddings worker and the worker that reads the text of files now log as `myctx_search`, for example `myctx_search::embeddings`, but a search result that cannot be read as `myctx_database::search::meaning`, the storage of uploads as `myctx_transfers`, changes that an assistant asks you for as `myctx_database::changes`, the web addresses of the server, also downloads and file links, as `myctx_web_server`, sign-ins as `myctx_identity`, but each entry of the log of sign-ins as `myctx_database::auth::audit`, the database as `myctx_database`, and the connections to mailboxes and Paperless servers as `myctx_connector_imap` and `myctx_connector_paperless` instead of `myctx_sources::imap` and `myctx_sources::paperless`. Requests to S3 log as `myctx_s3` instead of `myctx_blobs::s3`, and the work in the folders of a store as `myctx_pinned_dir` instead of `myctx_blobs::safe_fs`. Inside `myctx_blobs`, `local_encrypted_store` is now `encrypted_store::local`, and `blob_store` is `local_plaintext_store`. The sync and the imports from them log as `myctx_connector_host`, for example `myctx_connector_host::sync::scheduler`. The start of the server and the worker, their background jobs and the readiness check now log as `myctx_server`, for example `myctx_server::run`, instead of `myctx` and `myctx::server`. The commands of the owner, such as `myctx gc --daily`, log as `myctx_admin`. The messages about the speed of the search and its models keep the targets `myctx::search` and `myctx::embeddings`. A filter for `myctx` still includes all of these. Change it if you filter by an old name, for example in `RUST_LOG`.
+- **Log filters:** no message has a target in `myctx_store`, `myctx_files`, `myctx_http`, `myctx_oauth`, `myctx_sources` or `myctx_core` any more. Search, the embeddings worker and the worker that reads the text of files now log as `myctx_search`, for example `myctx_search::embeddings`, but a search result that cannot be read as `myctx_database::search::meaning`, the storage of uploads as `myctx_transfers`, changes that an assistant asks you for as `myctx_database::changes`, the web addresses of the server, also downloads and file links, as `myctx_web_server`, sign-ins as `myctx_identity`, but each entry of the log of sign-ins as `myctx_database::auth::audit`, the database as `myctx_database`, and the connections to mailboxes and Paperless servers as `myctx_connector_imap` and `myctx_connector_paperless` instead of `myctx_sources::imap` and `myctx_sources::paperless`. Requests to S3 log as `myctx_s3` instead of `myctx_blobs::s3`, and the work in the folders of a store as `myctx_pinned_dir` instead of `myctx_blobs::safe_fs`. Inside `myctx_blobs`, `local_encrypted_store` is now `encrypted_store::local`, and `blob_store` is `local_plaintext_store`. The sync and the imports from them log as `myctx_connector_host`, for example `myctx_connector_host::sync::scheduler`. The start of the server and the worker, their background jobs and the readiness check now log as `myctx_server`, for example `myctx_server::run`, instead of `myctx` and `myctx::server`. Owner commands such as `myctx migrate-blobs` log as `myctx_admin`. The clean-up of file stores logs as `myctx_transfers`. The messages about the speed of the search and its models keep the targets `myctx::search` and `myctx::embeddings`. A filter for `myctx` still includes all of these. Change it if you filter by an old name, for example in `RUST_LOG`.
 - **A new token for the provider of embeddings needs a restart.** After you change the token, restart the server and the worker. Before, they read the file again for each request.
 - **A token for the provider of embeddings with a line break inside of it now stops the start.** The same goes for any other character that cannot be sent, such as an accented letter. Before, the server started, but every request failed with `builder error`. Put only the token into the file.
 - **`myctx::embeddings=debug` no longer logs each request to the provider of embeddings.** The line `encoded passages` now has the time of all requests for a step in `encode_us`. The size of a single request is gone. For a search, use the [timing event](docs/operations/search.md#measure-search-latency).
@@ -268,14 +270,55 @@
 - **If one file store cannot be cleaned, `myctx gc` and `myctx gc-blobs` go on with the others.** Before, a store that S3 refused, for example because its login had expired, kept all stores after it in the alphabet from being cleaned. The command still ends with an error, and the log says which store it was and why. If a store cannot be opened, for example because its folder is missing, or if the database names a store that is not in the settings, nothing is deleted in any store, as before.
 - **The server does not start if `MYCTX_CONFIG_TOML` and `MYCTX_CONFIG` are both set.** Before, it used `MYCTX_CONFIG_TOML` without a word, so somebody could change a file that nothing read. Remove the one that you do not use. Our image no longer sets `MYCTX_CONFIG`. It still reads `/etc/myctx/config.toml` if you set neither.
 
+<a name="upgrade-from-v020"></a>
+
 ### Upgrade from v0.2.0
+
+1. Plan the upgrade together for all databases that use the same roles. Read the steps below for your setup, quotas and archived files before stopping v0.2.0. Save the old settings and service units. On Railway save the service variables separately and pin `myctx`, `bootstrap` and `gc` to `v0.2.0` before any redeploy.
+
+   **The Railway steps below cover only databases without a sealed key.** If v0.2.0 used `MYCTX_SERVER_KEY` or you are unsure, keep the old image, variables and keys. Do not rename the roles or start the upgrade until you have a verified way to move that key.
+2. Stop the server, workers and scheduled jobs. Wait for backups and deletions to finish. Stop all other clients and leave PostgreSQL running. With the old Compose file run `docker compose rm -sf gc`. On Railway stop `myctx` and `gc`, then remove `gc`. Keep both volumes. On a host disable and stop `myctx-gc.timer` and remove it and `myctx-gc.service`.
+3. **On Railway**, use the [Backups tab](https://docs.railway.com/volumes/backups) of both `postgres` and `myctx` to back up their volumes. Check the backups in isolation. If you restore into new services, the copies inherit the original variables. Before starting a copy, check that it cannot reach the original database or other live services.
+
+   **With Compose or on a host**, use v0.2.0 to run `myctx db check` as `context`. Make and verify a [backup with v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/backup-and-restore.md#back-up-the-instance). Keep the services and clean-up stopped. With `docker-compose.yml` run `docker compose run --rm --no-deps -T myctx backup-manifest` in place of the guide's `docker compose exec -T myctx myctx backup-manifest`, which needs a running server container.
+4. Check that all three old roles exist and none of the new names are taken. As a separate cluster administrator, [rename the roles](docs/decisions/0026-clean-up-in-the-worker.md#62-rename-the-roles) in a maintenance database. With Compose, run this from the stack directory, even without a checkout.
+
+   ```sh
+   docker compose exec -T postgres psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+   BEGIN;
+   ALTER ROLE context RENAME TO myctx_owner;
+   ALTER ROLE myctx_mcp RENAME TO myctx_runtime;
+   ALTER ROLE myctx_user RENAME TO myctx_request;
+   COMMIT;
+   SQL
+   ```
+
+   **On Railway**, open a [shell in the running `postgres` service](https://docs.railway.com/cli/ssh) in the right project and environment. In `psql` connect to the `postgres` database as the administrator and run just the SQL from `BEGIN` through `COMMIT`. You do not need a public database address.
+
+   With another setup, run the same SQL in the administrator's session. Keep the database and schema named `context`.
+5. Install the new version without starting the services. Change the pinned image to the new version. Update the settings and keys below, the login names in jobs and authentication rules, and the system accounts or peer mappings. Reload changed rules. PostgreSQL clears MD5 passwords on rename, so replace those before connecting.
+
+   On a Linux host with the system users and groups from the v0.2.0 guide, check that the new names are free. Rename the accounts and groups, then check file ownership and update the service units.
+
+   ```sh
+   sudo usermod -l myctx_owner context
+   sudo groupmod -n myctx_owner context
+   sudo usermod -l myctx_runtime myctx_mcp
+   sudo groupmod -n myctx_runtime myctx_mcp
+   ```
+
+6. Follow the [database steps of the upgrade](docs/operations.md#upgrade). For manual installations, apply the output of `myctx db setup-sql` as the administrator before migrating and checking as `myctx_owner`. For installations made with `db bootstrap`, the setup job migrates and checks the database.
+
+   On Railway update `bootstrap` and `myctx` to the same image. Change their [database settings](#database-address-in-the-config) and [keys](#new-names-of-the-keys). Update any references in `myctx` to renamed variables in `bootstrap`. Keep `CONTEXT_OWNER_PASSWORD` and `MYCTX_MCP_PASSWORD`. Wait for `bootstrap` to finish successfully before starting `myctx` with its worker.
+7. Run `myctx doctor` as `myctx_runtime`. Keep the owner credentials out of the server and worker. If you use the restic script, [pair the backup job](docs/operations/backup-and-restore.md#back-up-the-instance) after the checks pass. Pairing needs a config file on disk. Skip it for Railway volume backups.
+8. Start the server and worker. The first clean-up can start immediately.
 
 <a name="database-address-in-the-config"></a>
 
-**Every installation: move the address of the database into `config.toml`.** `MYCTX_DB_URL` and `MYCTX_DB_URL_FILE` are gone, and the server does not start while one of them is set. `DATABASE_URL` of the database owner stays as it is.
+**Every installation: move the address of the database into `config.toml`.** `MYCTX_DB_URL` and `MYCTX_DB_URL_FILE` are gone, and the server does not start while one of them is set. Owner commands ignore `DATABASE_URL` and `DATABASE_URL_FILE`. Set either `MYCTX_DATABASE_URL` or `MYCTX_DATABASE_URL_FILE` for them with the login `myctx_owner`.
 
 1. **First [protect `config.toml`](docs/server-installation.md#protect-config).** In v0.2.0 everybody on the machine could read the one of Docker Compose. Do it also if your address has no password, or the server does not start.
-2. Write the address into it, also if it was in a file:
+2. Write the address into it, also if it was in a file. Replace the login `myctx_mcp` with `myctx_runtime`. For peer authentication the system account can select the login as in this example.
 
    ```toml
    [server]
@@ -284,9 +327,9 @@
 
 3. Remove the old variable:
 
-   - **Docker Compose:** the address is in `secrets/db_url`. Use the new `docker-compose.yml`, which no longer reads that file, and delete the file.
-   - **Standalone stack, Coolify and Dokploy:** there is no file to protect. The settings are in the Compose file under `MYCTX_CONFIG_TOML`. Move the address from `MYCTX_DB_URL` there as it is, with `${...}`, in quotes.
-   - **Railway:** the same, in the variable `MYCTX_CONFIG_TOML` of the service `myctx`.
+   - **Docker Compose:** copy the address from `secrets/db_url` with the new login. In `secrets/owner_url` change the login from `context` to `myctx_owner`. Use the new `docker-compose.yml` and remove `secrets/db_url`.
+   - **Standalone stack, Coolify and Dokploy:** there is no file to protect. The settings are in the Compose file under `MYCTX_CONFIG_TOML`. Move the address from `MYCTX_DB_URL` there with the login `myctx_runtime`. Keep `${...}` and put the address in quotes. Use the new Compose file for the setup job too.
+   - **Railway:** in the `myctx` service move the address from `MYCTX_DB_URL` into `[server]` as `db_url` in `MYCTX_CONFIG_TOML`. Use the login `myctx_runtime` and keep the [variable references](self-hosting/installer/providers/railway/inline.toml). Remove `MYCTX_DB_URL`.
    - **Host:** the address is in `myctx.service`, and in `myctx-worker.service` if you have a worker. A `%` has to be written twice there, so write each `%%` as one `%` in `config.toml`. Take the lines with `MYCTX_DB_URL` and `MYCTX_DB_URL_FILE` out of both units and out of `/etc/myctx/env`, delete the file if there was one, and run `sudo systemctl daemon-reload`.
 
 <a name="embeddings-in-the-config"></a>
@@ -330,12 +373,11 @@ Then remove the variable, the one with `_FILE` after it and its file, and [prote
 
 - Write the key itself, also if you had the variable with `_FILE` after it. Then remove the variable and its file, and [protect `config.toml`](docs/server-installation.md#protect-config) as for a token.
 - **Docker Compose:** `compose.s3.yaml` no longer reads `secrets/s3_access_key_id` and `secrets/s3_secret_access_key`. Use the new file, because the old one still sets the variables.
-- **Host:** install the new `myctx-gc.service`, which no longer reads `/etc/myctx/env`. If you set something else for the daily clean-up there, such as `DATABASE_URL`, put it into this unit.
 - The private keys of encrypted stores stay where they are, in `MYCTX_STORE_<NAME>_IDENTITIES_FILE` or `MYCTX_BLOBS_IDENTITIES_FILE`.
 
 Follow the [upgrade guide](docs/operations.md#upgrade). The migration saves the present name, description, tags and dates of each file in its newest version. If the name or description changed after the last upload, it adds a version with them. It does not copy contents. Earlier versions of files stay as they are, without tags and dates.
 
-**`myctx db migrate` needs the main key if you have sensitive mails or conversations,** because it reads once from the texts which mails they came from. It takes it from `MYCTX_MAIN_KEY_FILE` or `MYCTX_MAIN_KEY`, as the server does. Without it, it says so and changes nothing. With Docker Compose, the `admin` service has the key since you [turned on encryption](docs/operations/secrets.md#turn-on-encryption). On a host, the user `context` cannot read the file with the key. So run the command for a host in step 3 of [make the keys](docs/operations/secrets.md#turn-on-encryption), with the path of your file.
+**`myctx db migrate` needs the main key if you have sensitive mails or conversations,** because it reads once from the texts which mails they came from. It takes it from `MYCTX_MAIN_KEY_FILE` or `MYCTX_MAIN_KEY`, as the server does. Without it, it says so and changes nothing. With Docker Compose, the `admin` service has the key since you [turned on encryption](docs/operations/secrets.md#turn-on-encryption). With the recommended host permissions, `myctx_owner` cannot read the key file. So run the command for a host in step 3 of [make the keys](docs/operations/secrets.md#turn-on-encryption), with the path of your file.
 
 <a name="new-names-of-the-keys"></a>
 
@@ -416,6 +458,8 @@ GROUP BY r.id, l.circle ORDER BY r.title, l.circle;
 To keep a file shared with the circle, and open it for these people too, restore it in the console before the upgrade. You can archive it again right away.
 
 You can [go back](docs/operations.md#upgrade) with `myctx db revert` as long as no earlier version of a file has tags or dates. After that it refuses, and you need the backup. It also refuses if the upgrade stopped sharing an archived file, and while an upload in parts is open that has a title, tags, dates, search aliases, or a description that is long or has several lines. Finish or cancel these uploads and try again. It also refuses once the audit log says that the contents of a file were missing. Then you need the backup. It refuses while a password manager is connected too: delete it in the console first. And it refuses if you have an imported conversation that is encrypted or does not list all its mails in its text, as all that you import after the upgrade, because the version before finds the mails only there. After going back, the server no longer knows whether an earlier version of a file had no tags or whether they were never saved.
+
+After reverting the migrations with the new binary, [rename the roles back](docs/decisions/0026-clean-up-in-the-worker.md#63-roll-back-the-rename) before starting v0.2.0. If you renamed the Linux users and groups, give them their old names again. Restore the old settings, authentication rules and Compose file or service units. [Reload the old rules and run the checks](docs/operations.md#undo-an-upgrade).
 
 <a name="new-names"></a>
 
