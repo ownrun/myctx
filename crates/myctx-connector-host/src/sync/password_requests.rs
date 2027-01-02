@@ -3,20 +3,22 @@
 
 use jiff::Timestamp;
 use myctx_connector_api::{Answer, Login, PasswordList, Passwords, Revealed, SignIn, WantedSecret};
-use myctx_database::AuthUser;
-use myctx_database::access::assistant_action::AskedSecret;
+use myctx_database::access::assistant_action::{AskedSecret, AssistantAction};
+use myctx_database::access::requests::{RequestAnswer, asked_secret, request_answer};
+use myctx_database::changes::{self, Request};
 use myctx_database::connected_accounts::audit::ConnectedAccountAuditMeta;
 use myctx_database::connected_accounts::passwords::{
     AssistantPoll, PhoneAnswer, Poll, SealedList, SealedSignIn, end_for_assistant, end_request,
     next_poll, poll_for_assistant, save_list, save_sign_in,
 };
-use myctx_types::{ConnectedAccountUuid, QuestionUuid};
+use myctx_database::{AuthUser, Caller, Database};
+use myctx_types::{ConnectedAccountUuid, QuestionUuid, Sha256Hex};
 use serde_json::json;
 
 use crate::accounts::ConnectedAccountRecord;
 use crate::error::ConnectedAccountError;
 use crate::sync::ConnectedAccountSyncEngine;
-use crate::sync::passwords::SavedPasswordList;
+use crate::sync::passwords::{ListedSecret, SavedPasswordList};
 
 /// What the console shows while the phone asks.
 pub struct PasswordRequest {
@@ -33,29 +35,90 @@ pub enum PasswordAnswer {
     Gone,
 }
 
-/// What an assistant gets for a request that the person allowed.
+/// What an assistant gets for its request.
 #[derive(Debug)]
 pub enum PasswordForAssistant {
+    /// The person has until then to answer on the page.
+    NotAnswered(Timestamp),
+    /// The person said no, and the assistant cannot ask again before this.
+    Refused(Timestamp),
     /// Only this time.
     Revealed(Revealed),
     /// The person has not approved on the phone yet.
     Waiting,
     /// The phone was asked a moment ago. Ask again after this many seconds.
     TooEarly(i32),
-    Denied,
+    DeniedOnPhone,
     /// Nobody can answer on the phone any more, or it was not asked yet. The person has to ask it on the page.
     AskPhone,
     /// The assistant does not find this revision of the item in the list any more, so it has to ask again.
     ItemChanged,
-    /// Something else happened to the request during this look, so look at all of it again.
-    LookAgain,
     /// Somebody got the secret, or the person ended it.
     Over,
 }
 
 /// What the person reads if they allow a secret that the list does not have like this any more.
-pub const ITEM_CHANGED: &str =
+const ITEM_CHANGED: &str =
     "The item changed since the assistant asked. The assistant has to ask again.";
+
+/// A request on its page, with what it would change now.
+pub enum OpenRequest {
+    Change(Request),
+    Secret(Request, Box<ListedSecret>),
+    /// It is about a secret that an assistant cannot get any more, so the person can only deny it.
+    SecretGone(Request),
+}
+
+/// Without `sync`, this server has no connected accounts.
+pub async fn open_request(
+    sync: Option<&ConnectedAccountSyncEngine>,
+    database: &Database,
+    caller: &Caller,
+    id: QuestionUuid,
+) -> Result<Option<OpenRequest>, ConnectedAccountError> {
+    let Some(mut request) = changes::open_request(database, caller, id).await? else {
+        return Ok(None);
+    };
+    let AssistantAction::ShowPassword(asked) = &request.action else {
+        return Ok(Some(OpenRequest::Change(request)));
+    };
+    Ok(Some(match still_listed(sync, caller, asked).await? {
+        Some(secret) => OpenRequest::Secret(request, Box::new(secret)),
+        None => {
+            request.change = None;
+            OpenRequest::SecretGone(request)
+        }
+    }))
+}
+
+/// [`changes::answer_request`], but nobody can allow a secret that an assistant cannot get any more.
+pub async fn answer_request(
+    sync: Option<&ConnectedAccountSyncEngine>,
+    database: &Database,
+    caller: &Caller,
+    id: QuestionUuid,
+    seen: Option<Sha256Hex>,
+) -> Result<bool, ConnectedAccountError> {
+    // PostgreSQL cannot read the list, so it cannot check this.
+    if seen.is_some()
+        && let Some(asked) = asked_secret(database, caller, id).await?
+        && still_listed(sync, caller, &asked).await?.is_none()
+    {
+        return Err(ConnectedAccountError::Changed(ITEM_CHANGED.into()));
+    }
+    Ok(changes::answer_request(database, caller, id, seen).await?)
+}
+
+async fn still_listed(
+    sync: Option<&ConnectedAccountSyncEngine>,
+    caller: &Caller,
+    asked: &AskedSecret,
+) -> Result<Option<ListedSecret>, ConnectedAccountError> {
+    match sync {
+        Some(sync) => sync.asked_secret(caller, asked).await,
+        None => Ok(None),
+    }
+}
 
 impl ConnectedAccountSyncEngine {
     async fn open_password_manager(
@@ -81,14 +144,20 @@ impl ConnectedAccountSyncEngine {
         self.ask_phone(auth, connected_account_id, None, None).await
     }
 
-    /// Ask the phone for the secret of a request that the person allowed.
+    /// Ask the phone for the secret of a request. The person must have allowed it, and nobody got the secret yet.
     pub async fn request_password(
         &self,
         auth: &AuthUser,
         request: QuestionUuid,
-        asked: AskedSecret,
     ) -> Result<PasswordRequest, ConnectedAccountError> {
-        if self.asked_secret(auth, &asked).await?.is_none() {
+        let allowed = changes::open_request(&self.database, &auth.caller, request)
+            .await?
+            .filter(|request| request.allowed);
+        let Some(AssistantAction::ShowPassword(asked)) = allowed.map(|request| request.action)
+        else {
+            return Err(ConnectedAccountError::NotFound("Request not found.".into()));
+        };
+        if self.asked_secret(&auth.caller, &asked).await?.is_none() {
             return Err(ConnectedAccountError::Changed(ITEM_CHANGED.into()));
         }
         let wanted = WantedSecret {
@@ -181,13 +250,36 @@ impl ConnectedAccountSyncEngine {
         Ok(newer.map_or(PasswordAnswer::Gone, PasswordAnswer::Updated))
     }
 
-    /// The secret of a request that the calling assistant made and the person allowed, if they approved on the phone too.
-    /// Only one call gets it, and nothing saves it.
+    /// The secret of a request that the calling assistant made, if the person allowed it on the page and approved on the
+    /// phone too. Only one call gets it, and nothing saves it.
     pub async fn password_for_assistant(
         &self,
         auth: &AuthUser,
         request: QuestionUuid,
     ) -> Result<PasswordForAssistant, ConnectedAccountError> {
+        loop {
+            if let Some(answer) = self.look_for_assistant(auth, request).await? {
+                return Ok(answer);
+            }
+        }
+    }
+
+    /// `None` if something else happened to the request during this look, so that all of it needs another one.
+    async fn look_for_assistant(
+        &self,
+        auth: &AuthUser,
+        request: QuestionUuid,
+    ) -> Result<Option<PasswordForAssistant>, ConnectedAccountError> {
+        match request_answer(&self.database, &auth.caller, request).await? {
+            None => return Ok(Some(PasswordForAssistant::Over)),
+            Some(RequestAnswer::Waits(ends_at)) => {
+                return Ok(Some(PasswordForAssistant::NotAnswered(ends_at)));
+            }
+            Some(RequestAnswer::Denied(ends_at)) => {
+                return Ok(Some(PasswordForAssistant::Refused(ends_at)));
+            }
+            Some(RequestAnswer::Done { .. }) => {}
+        }
         let polled = poll_for_assistant(&self.pools, &auth.caller, request).await?;
         let Some(AssistantPoll {
             asked,
@@ -195,16 +287,16 @@ impl ConnectedAccountSyncEngine {
             again_in,
         }) = polled
         else {
-            return Ok(PasswordForAssistant::Over);
+            return Ok(Some(PasswordForAssistant::Over));
         };
         let Some(saved) = sign_in else {
-            return Ok(match again_in {
+            return Ok(Some(match again_in {
                 Some(seconds) => PasswordForAssistant::TooEarly(seconds),
-                None if self.asked_secret(auth, &asked).await?.is_none() => {
+                None if self.asked_secret(&auth.caller, &asked).await?.is_none() => {
                     PasswordForAssistant::ItemChanged
                 }
                 None => PasswordForAssistant::AskPhone,
-            });
+            }));
         };
         // Only now, so that it belongs to the sign-in. If it changes later, that ends the sign-in.
         let (connected_account, passwords, login) = self
@@ -216,21 +308,21 @@ impl ConnectedAccountSyncEngine {
         let answer = passwords.poll(&connection, &sign_in).await?;
         let end = async |answer| end_for_assistant(&self.pools, &auth.caller, &saved, answer).await;
         let approval = match answer {
-            Answer::Waiting => return Ok(PasswordForAssistant::Waiting),
+            Answer::Waiting => return Ok(Some(PasswordForAssistant::Waiting)),
             Answer::Approved(approval) if end(PhoneAnswer::Approved).await? => approval,
             Answer::Denied if end(PhoneAnswer::Denied).await? => {
-                return Ok(PasswordForAssistant::Denied);
+                return Ok(Some(PasswordForAssistant::DeniedOnPhone));
             }
             // The next look says if the person can ask the phone again, or if the item changed.
             Answer::Gone => {
                 end(PhoneAnswer::Gone).await?;
-                return Ok(PasswordForAssistant::LookAgain);
+                return Ok(None);
             }
             // The answer came too late, or was for a request to the phone that something else replaced or ended.
-            _ => return Ok(PasswordForAssistant::LookAgain),
+            _ => return Ok(None),
         };
         let revealed = passwords.reveal(&connection, sign_in, approval).await?;
-        Ok(PasswordForAssistant::Revealed(revealed))
+        Ok(Some(PasswordForAssistant::Revealed(revealed)))
     }
 
     /// Whether it was saved. A list that was read later stays.

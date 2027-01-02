@@ -1,3 +1,4 @@
+use myctx_connector_host::sync::OpenRequest;
 use myctx_console_api::access as wire;
 use myctx_console_api::access::{
     AccessChangedResponse, AccessRecordView, ActionAssistantView, ActionEffectView, ActionMailView,
@@ -11,7 +12,7 @@ use myctx_database::ServiceError;
 use myctx_database::access::actions::{Action, ActionRecord};
 use myctx_database::access::sharing::{CannotSee, FileLeftOut, RecordName};
 use myctx_database::access::{DocumentCircleRow, DocumentMemberRow, agents, approvals};
-use myctx_database::changes::{AccessChanged, Change, Request};
+use myctx_database::changes::{AccessChanged, Change};
 use myctx_database::connected_accounts::mail_changes::MailOfCall;
 use myctx_types::AUDIT_ACTOR_UI;
 
@@ -204,10 +205,24 @@ fn file_left_out_view(left: FileLeftOut) -> FileLeftOutView {
     }
 }
 
-pub fn request_view(
-    row: Request,
-    password: Option<AskedPasswordView>,
-) -> Result<QuestionView, ServiceError> {
+pub fn request_view(request: OpenRequest) -> Result<QuestionView, ServiceError> {
+    let (row, password) = match request {
+        OpenRequest::Change(row) => (row, None),
+        OpenRequest::Secret(row, secret) => {
+            let password = AskedPasswordView {
+                connected_account: secret.connected_account_name.into_inner(),
+                item: secret.item.name,
+                username: secret.item.username,
+                key: secret.key,
+                label: secret.label,
+            };
+            (row, Some(password))
+        }
+        OpenRequest::SecretGone(mut row) => {
+            row.problem = Some("The item changed since the assistant asked, the list of your password manager does not have it any more, or Bitwarden asks for your master password before it shows it. The assistant has to ask again. If you deny this, it cannot ask about this item for a day.".into());
+            (row, None)
+        }
+    };
     let change = match row.change {
         Some(change) => change_view(change)?,
         None => ChangeView {

@@ -43,8 +43,11 @@ use myctx_sealing::Keys;
 use myctx_transfers::FileStore;
 use myctx_types::{ConnectedAccountUuid, ConnectorKind, UserId};
 pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
-pub use password_requests::{ITEM_CHANGED, PasswordAnswer, PasswordForAssistant, PasswordRequest};
-pub use passwords::{ListedSecret, SavedPasswordList};
+pub use password_requests::{
+    OpenRequest, PasswordAnswer, PasswordForAssistant, PasswordRequest, answer_request,
+    open_request,
+};
+pub use passwords::{ListedSecret, SavedPasswordList, SecretToAsk};
 pub use preview::PreviewOutcome;
 pub use sync_account::SyncOutcome;
 pub use thread::{ThreadMail, ThreadOutcome};

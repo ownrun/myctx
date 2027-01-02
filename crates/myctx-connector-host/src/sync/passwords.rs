@@ -2,9 +2,9 @@
 
 use jiff::Timestamp;
 use myctx_connector_api::{PasswordItem, PasswordList};
-use myctx_database::AuthUser;
 use myctx_database::access::assistant_action::AskedSecret;
 use myctx_database::connected_accounts::passwords::{SealedList, accounts_with_lists, saved_list};
+use myctx_database::{AuthUser, Caller};
 use myctx_types::{ConnectedAccountName, ConnectedAccountUuid};
 use uuid::Uuid;
 
@@ -35,8 +35,16 @@ pub struct FoundPasswords {
 pub struct ListedSecret {
     pub connected_account_name: ConnectedAccountName,
     pub item: PasswordItem,
+    pub key: String,
     /// The name that the person gave a field of their own.
     pub label: Option<String>,
+}
+
+pub enum SecretToAsk {
+    Ask(AskedSecret),
+    /// The password manager asks for the master password again before it shows a secret of this item.
+    NeverShown,
+    NotListed,
 }
 
 /// Letter by letter, so that none depends on its place in a word, as the last letter of a Greek one does in lower case.
@@ -73,54 +81,82 @@ impl ConnectedAccountSyncEngine {
         let connected_account = self
             .connected_account_of_item(auth, connected_account_id)
             .await?;
-        self.saved_list(auth, &connected_account).await
+        self.saved_list(&auth.caller, &connected_account).await
     }
 
     async fn saved_list(
         &self,
-        auth: &AuthUser,
+        caller: &Caller,
         connected_account: &ConnectedAccountRecord,
     ) -> Result<Option<SavedPasswordList>, ConnectedAccountError> {
-        saved_list(&self.database, &auth.caller, connected_account.id)
+        saved_list(&self.database, caller, connected_account.id)
             .await?
             .map(|list| self.open_list(connected_account, &list))
             .transpose()
     }
 
     /// Which secret of which item this is, or `None` if the caller finds no such secret in the saved list.
-    pub async fn listed_secret(
+    async fn listed_secret(
         &self,
-        auth: &AuthUser,
+        caller: &Caller,
         connected_account_id: ConnectedAccountUuid,
         item_id: Uuid,
         key: &str,
     ) -> Result<Option<ListedSecret>, ConnectedAccountError> {
         let Some(connected_account) =
-            get_user_connected_account(&self.connections, &auth.caller, connected_account_id)
-                .await?
+            get_user_connected_account(&self.connections, caller, connected_account_id).await?
         else {
             return Ok(None);
         };
-        let saved = self.saved_list(auth, &connected_account).await?;
+        let saved = self.saved_list(caller, &connected_account).await?;
         let mut items = saved.into_iter().flat_map(|saved| saved.list.items);
         Ok(items.find(|item| item.id == item_id).and_then(|item| {
             let secret = item.secrets.iter().find(|secret| secret.key == key)?;
             Some(ListedSecret {
                 connected_account_name: connected_account.name,
+                key: secret.key.clone(),
                 label: secret.label.clone(),
                 item,
             })
         }))
     }
 
-    /// The secret of a request, if the saved list still has this revision of the item and an assistant may get it.
-    pub async fn asked_secret(
+    /// What an assistant can ask the person for.
+    pub async fn secret_to_ask(
         &self,
-        auth: &AuthUser,
+        caller: &Caller,
+        connected_account_id: ConnectedAccountUuid,
+        item_id: Uuid,
+        key: String,
+    ) -> Result<SecretToAsk, ConnectedAccountError> {
+        let listed = self
+            .listed_secret(caller, connected_account_id, item_id, &key)
+            .await?;
+        Ok(match listed {
+            None => SecretToAsk::NotListed,
+            Some(found) if found.item.reprompt => SecretToAsk::NeverShown,
+            Some(found) => SecretToAsk::Ask(AskedSecret {
+                connected_account_id,
+                item_id,
+                key,
+                revision: found.item.revision,
+            }),
+        })
+    }
+
+    /// The secret of a request, if the saved list still has this revision of the item and an assistant may get it.
+    pub(super) async fn asked_secret(
+        &self,
+        caller: &Caller,
         asked: &AskedSecret,
     ) -> Result<Option<ListedSecret>, ConnectedAccountError> {
         let listed = self
-            .listed_secret(auth, asked.connected_account_id, asked.item_id, &asked.key)
+            .listed_secret(
+                caller,
+                asked.connected_account_id,
+                asked.item_id,
+                &asked.key,
+            )
             .await?;
         Ok(listed.filter(|found| !found.item.reprompt && found.item.revision == asked.revision))
     }
