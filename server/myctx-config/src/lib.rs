@@ -10,7 +10,6 @@
 
 mod auth;
 mod cli_loaders;
-mod defaults;
 mod duration;
 mod embeddings;
 mod entered;
@@ -31,6 +30,7 @@ pub mod stores;
 
 use std::fs;
 use std::io::Read as _;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 pub use auth::{
@@ -40,11 +40,8 @@ pub use auth::{
 pub use duration::parse_config_duration;
 pub use embeddings::EmbeddingsConfig;
 pub use files::{
-    DEFAULT_LOCAL_STORE_NAME, DEFAULT_MAX_OPEN_UPLOADS_PER_USER,
-    DEFAULT_MAX_PROXIED_CHUNKS_PER_PART, DEFAULT_MULTIPART_CHUNKS_PER_PART,
-    DEFAULT_MULTIPART_SESSION_TTL, DEFAULT_S3_CONNECT_TIMEOUT,
-    DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES, DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-    DEFAULT_S3_REQUEST_TIMEOUT, DEFAULT_UPLOAD_CUTOFF_BYTES, EncryptedStoreBootstrapConfig,
+    DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptedStoreBootstrapConfig,
     EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig, LocalEncryptedConfig,
     LocalPlaintextConfig, LocalStoreQualifyConfig, RecipientPolicy, S3SseMode, S3StoreConfig,
     StoreConfig, StoreEncryptionConfig,
@@ -64,14 +61,9 @@ use serde::de::IgnoredAny;
 pub use server::{DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig};
 
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
-use crate::defaults::{
-    default_connectors_max_connected_accounts_per_user, default_connectors_max_initial_messages,
-    default_connectors_max_message_bytes, default_connectors_poll_interval,
-    default_worker_poll_interval,
-};
 use crate::embeddings::{RawEmbeddingsConfig, resolve_raw_embeddings};
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
-use crate::limits::{ConnectedAccountsPerUser, MessageBytes, WorkerPollInterval};
+use crate::limits::{ConnectedAccountsPerUser, MessageBytes, WorkerPollInterval, unwrap_in_const};
 use crate::old_variables::refuse_old_variables;
 use crate::server::{RawServerConfig, resolve_raw_server};
 
@@ -141,25 +133,17 @@ impl RawConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct ConnectorsConfig {
     /// Without a value, connected accounts are on as soon as the database has a key.
     pub enabled: Option<bool>,
     /// Older versions had it.
     poll_tick: Option<IgnoredAny>,
-    #[serde(default = "default_connectors_poll_interval")]
     pub default_poll_interval: PollInterval,
-    #[serde(default = "default_connectors_max_message_bytes")]
     pub max_message_bytes: MessageBytes,
-    #[serde(default = "default_connectors_max_initial_messages")]
     pub max_initial_messages: InitialMessages,
-    #[serde(
-        default = "default_connectors_max_connected_accounts_per_user",
-        alias = "max_plugins_per_user",
-        alias = "max_sources_per_user"
-    )]
+    #[serde(alias = "max_plugins_per_user", alias = "max_sources_per_user")]
     pub max_connected_accounts_per_user: ConnectedAccountsPerUser,
-    #[serde(default)]
     pub allowed_private_hosts: Vec<Host>,
 }
 
@@ -175,10 +159,14 @@ impl Default for ConnectorsConfig {
         Self {
             enabled: None,
             poll_tick: None,
-            default_poll_interval: default_connectors_poll_interval(),
-            max_message_bytes: default_connectors_max_message_bytes(),
-            max_initial_messages: default_connectors_max_initial_messages(),
-            max_connected_accounts_per_user: default_connectors_max_connected_accounts_per_user(),
+            default_poll_interval: const {
+                unwrap_in_const(&PollInterval::try_new(Duration::from_secs(300)))
+            },
+            max_message_bytes: const { unwrap_in_const(&MessageBytes::try_new(26_214_400)) },
+            max_initial_messages: const { unwrap_in_const(&InitialMessages::try_new(50)) },
+            max_connected_accounts_per_user: const {
+                unwrap_in_const(&ConnectedAccountsPerUser::try_new(10))
+            },
             allowed_private_hosts: Vec::new(),
         }
     }
@@ -195,7 +183,9 @@ pub struct WorkerConfig {
 impl Default for WorkerConfig {
     fn default() -> Self {
         Self {
-            poll_interval: default_worker_poll_interval(),
+            poll_interval: const {
+                unwrap_in_const(&WorkerPollInterval::try_new(Duration::from_secs(2)))
+            },
         }
     }
 }

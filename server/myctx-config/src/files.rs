@@ -17,13 +17,6 @@ use nutype::nutype;
 use serde::{Deserialize, Deserializer};
 use url::Url;
 
-use crate::defaults::{
-    default_allow_inline_images, default_blob_dir, default_download_ttl, default_max_blob_bytes,
-    default_max_capabilities, default_max_concurrent_transfers, default_max_direct_upload_bytes,
-    default_max_inline_image_bytes, default_max_open_uploads_per_user,
-    default_max_proxied_chunks_per_part, default_multipart_chunks_per_part,
-    default_multipart_session_ttl, default_upload_cutoff_bytes, default_upload_ttl,
-};
 use crate::entered::{
     AddressRefused, no_login, no_query_or_fragment, none_if_empty, url, web_address,
     without_slashes_at_the_end,
@@ -34,29 +27,6 @@ use crate::limits::{
     S3ConnectTimeout, S3RequestTimeout, UploadCutoff, UploadTtl, unwrap_in_const,
 };
 use crate::secrets::SecretSetting;
-
-/// Default store name synthesized when legacy `[files].blob_dir` is used without `[files.stores]`.
-pub const DEFAULT_LOCAL_STORE_NAME: &str = "local";
-
-/// Default single-shot S3 upload cutoff (`8 MiB`).
-pub const DEFAULT_UPLOAD_CUTOFF_BYTES: UploadCutoff =
-    unwrap_in_const(&UploadCutoff::try_new(8 * 1024 * 1024));
-
-/// Default `LCB2` chunks per non-final multipart part (`16` -> `16_777_856 B` ciphertext/part).
-pub const DEFAULT_MULTIPART_CHUNKS_PER_PART: ChunksPerPart =
-    unwrap_in_const(&ChunksPerPart::try_new(16));
-
-/// Default ceiling on proxied `LCB2` chunks per part (`64` -> `67_111_584 B`, safe under Cloudflare 100 MiB cap).
-pub const DEFAULT_MAX_PROXIED_CHUNKS_PER_PART: ChunksPerPart =
-    unwrap_in_const(&ChunksPerPart::try_new(64));
-
-/// Default durable resumable multipart session lifetime (`24h`).
-pub const DEFAULT_MULTIPART_SESSION_TTL: MultipartSessionTtl =
-    unwrap_in_const(&MultipartSessionTtl::try_new(Duration::from_secs(86_400)));
-
-/// Default maximum open resumable multipart upload sessions per user.
-pub const DEFAULT_MAX_OPEN_UPLOADS_PER_USER: OpenUploads =
-    unwrap_in_const(&OpenUploads::try_new(8));
 
 /// Default R2-safe maximum S3 part size (`5 GiB - 5 MiB` = `5_363_466_240 B`, `K_provider_max = 5114`).
 pub const DEFAULT_S3_PROVIDER_MAX_PART_BYTES: ProviderPartBytes = unwrap_in_const(
@@ -73,6 +43,10 @@ pub const DEFAULT_S3_REQUEST_TIMEOUT: S3RequestTimeout =
 /// Default S3 TCP/TLS connect timeout (`10s`).
 pub const DEFAULT_S3_CONNECT_TIMEOUT: S3ConnectTimeout =
     unwrap_in_const(&S3ConnectTimeout::try_new(Duration::from_secs(10)));
+
+fn local_store_name() -> Result<StoreName> {
+    StoreName::try_new("local").context("internal error: invalid default local store name")
+}
 
 /// Legacy plaintext content-addressed local filesystem blob store (`type = "local"` without `[encryption]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,6 +190,14 @@ pub enum StoreConfig {
 }
 
 impl StoreConfig {
+    fn plaintext(blob_dir: Option<BlobDir>) -> Self {
+        let blob_dir = blob_dir.map_or_else(
+            || PathBuf::from("/var/lib/myctx/blobs"),
+            BlobDir::into_inner,
+        );
+        Self::LocalPlaintext(LocalPlaintextConfig { blob_dir })
+    }
+
     /// Return the store's encryption configuration if this store is encrypted (`LocalEncrypted` or `S3Encrypted`).
     pub fn encryption(&self) -> Option<&StoreEncryptionConfig> {
         match self {
@@ -401,44 +383,27 @@ fn stores_by_name<'de, D: Deserializer<'de>>(
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct RawFilesConfig {
-    #[serde(default)]
     blob_dir: Option<BlobDir>,
-    #[serde(default)]
     default_store: Option<StoreName>,
-    #[serde(default, deserialize_with = "stores_by_name")]
+    #[serde(deserialize_with = "stores_by_name")]
     stores: Option<BTreeMap<StoreName, RawStoreConfig>>,
     /// No longer used. Accepted so that an existing file still loads.
-    #[serde(default)]
     inline_threshold_bytes: u64,
-    #[serde(default = "default_max_blob_bytes")]
     max_blob_bytes: BlobBytes,
-    #[serde(default = "default_max_direct_upload_bytes")]
     max_direct_upload_bytes: DirectUploadBytes,
-    #[serde(default = "default_download_ttl")]
     download_ttl: DownloadTtl,
-    #[serde(default = "default_upload_ttl")]
     upload_ttl: UploadTtl,
-    #[serde(default = "default_max_inline_image_bytes")]
     max_inline_image_bytes: usize,
-    #[serde(default = "default_max_concurrent_transfers")]
     max_concurrent_transfers: ConcurrentTransfers,
-    #[serde(default = "default_allow_inline_images")]
     allow_inline_images: bool,
-    #[serde(default = "default_max_capabilities")]
     max_capabilities: OpenLinks,
-    #[serde(default = "default_upload_cutoff_bytes")]
     upload_cutoff_bytes: UploadCutoff,
-    #[serde(default = "default_multipart_chunks_per_part")]
     multipart_chunks_per_part: ChunksPerPart,
-    #[serde(default = "default_max_proxied_chunks_per_part")]
     max_proxied_chunks_per_part: ChunksPerPart,
-    #[serde(default = "default_multipart_session_ttl")]
     multipart_session_ttl: MultipartSessionTtl,
-    #[serde(default = "default_max_open_uploads_per_user")]
     max_open_uploads_per_user: OpenUploads,
-    #[serde(default)]
     multipart_strict_mime_allowlist: bool,
 }
 
@@ -459,19 +424,22 @@ impl Default for RawFilesConfig {
             default_store: None,
             stores: None,
             inline_threshold_bytes: 0,
-            max_blob_bytes: default_max_blob_bytes(),
-            max_direct_upload_bytes: default_max_direct_upload_bytes(),
-            download_ttl: default_download_ttl(),
-            upload_ttl: default_upload_ttl(),
-            max_inline_image_bytes: default_max_inline_image_bytes(),
-            max_concurrent_transfers: default_max_concurrent_transfers(),
-            allow_inline_images: default_allow_inline_images(),
-            max_capabilities: default_max_capabilities(),
-            upload_cutoff_bytes: default_upload_cutoff_bytes(),
-            multipart_chunks_per_part: default_multipart_chunks_per_part(),
-            max_proxied_chunks_per_part: default_max_proxied_chunks_per_part(),
-            multipart_session_ttl: default_multipart_session_ttl(),
-            max_open_uploads_per_user: default_max_open_uploads_per_user(),
+            max_blob_bytes: const { unwrap_in_const(&BlobBytes::try_new(99_614_720)) },
+            max_direct_upload_bytes: const { unwrap_in_const(&DirectUploadBytes::try_new(1_048_576)) },
+            download_ttl: const { unwrap_in_const(&DownloadTtl::try_new(Duration::from_secs(300))) },
+            upload_ttl: const { unwrap_in_const(&UploadTtl::try_new(Duration::from_secs(600))) },
+            // A phone photo is a third larger as base64. Some chat apps refuse images above 10 MB.
+            max_inline_image_bytes: 4_194_304,
+            max_concurrent_transfers: const { unwrap_in_const(&ConcurrentTransfers::try_new(16)) },
+            allow_inline_images: true,
+            max_capabilities: const { unwrap_in_const(&OpenLinks::try_new(10_000)) },
+            upload_cutoff_bytes: const { unwrap_in_const(&UploadCutoff::try_new(8 * 1024 * 1024)) },
+            multipart_chunks_per_part: const { unwrap_in_const(&ChunksPerPart::try_new(16)) },
+            max_proxied_chunks_per_part: const { unwrap_in_const(&ChunksPerPart::try_new(64)) },
+            multipart_session_ttl: const {
+                unwrap_in_const(&MultipartSessionTtl::try_new(Duration::from_secs(86_400)))
+            },
+            max_open_uploads_per_user: const { unwrap_in_const(&OpenUploads::try_new(8)) },
             multipart_strict_mime_allowlist: false,
         }
     }
@@ -904,15 +872,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
 
     match raw.stores {
         None => {
-            let local_name = StoreName::try_new(DEFAULT_LOCAL_STORE_NAME)
-                .context("internal error: invalid default local store name")?;
-            let blob_dir = raw
-                .blob_dir
-                .map_or_else(default_blob_dir, BlobDir::into_inner);
-            stores.insert(
-                local_name,
-                StoreConfig::LocalPlaintext(LocalPlaintextConfig { blob_dir }),
-            );
+            stores.insert(local_store_name()?, StoreConfig::plaintext(raw.blob_dir));
         }
         Some(raw_stores) => {
             if raw.blob_dir.is_some() {
@@ -927,7 +887,6 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
             raw_stores.into_iter().try_for_each(|(name, raw_store)| {
                 let label = format!("files.stores.{name}");
                 raw_store.refuse_settings_of_the_other_kind(&label)?;
-                let blob_dir = raw_store.blob_dir.map(BlobDir::into_inner);
                 match (raw_store.kind, raw_store.encryption) {
                     (StoreKind::Local, None) => {
                         local_plaintext_count += 1;
@@ -936,11 +895,10 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                                 "at most one plaintext local store (type = \"local\" without [encryption]) may be configured in [files.stores]"
                             );
                         }
-                        let blob_dir = blob_dir.unwrap_or_else(default_blob_dir);
-                        stores.insert(name, StoreConfig::LocalPlaintext(LocalPlaintextConfig { blob_dir }));
+                        stores.insert(name, StoreConfig::plaintext(raw_store.blob_dir));
                     }
                     (StoreKind::Local, Some(raw_encryption)) => {
-                        let Some(blob_dir) = blob_dir else {
+                        let Some(blob_dir) = raw_store.blob_dir.map(BlobDir::into_inner) else {
                             anyhow::bail!("{label}.blob_dir is required for encrypted local stores");
                         };
                         if !blob_dir.is_absolute() {
@@ -1060,8 +1018,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
             name
         }
         None => {
-            let local_name = StoreName::try_new(DEFAULT_LOCAL_STORE_NAME)
-                .context("internal error: invalid default local store name")?;
+            let local_name = local_store_name()?;
             if stores.contains_key(&local_name) {
                 local_name
             } else {

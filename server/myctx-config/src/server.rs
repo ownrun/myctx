@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_secret::SecretText;
@@ -6,17 +7,13 @@ use nutype::nutype;
 use serde::Deserialize;
 use url::Url;
 
-use crate::defaults::{
-    default_bind_addr, default_db_file_pool_connections, default_db_file_statement_timeout,
-    default_db_max_connections, default_db_statement_timeout, default_file_request_timeout,
-    default_mcp_max_concurrent, default_mcp_max_request_body_bytes, default_mcp_request_timeout,
-    default_trash_days,
-};
 use crate::entered::{
     AddressRefused, https_or_this_machine, no_login, no_path, no_query_or_fragment, url,
     web_address, without_repeats, without_slashes_at_the_end,
 };
-use crate::limits::{ConcurrentRequests, PoolConnections, RequestTimeout, StatementTimeout};
+use crate::limits::{
+    ConcurrentRequests, PoolConnections, RequestTimeout, StatementTimeout, unwrap_in_const,
+};
 use crate::secrets::SecretSetting;
 
 /// Built-in browser origins allowed for `/mcp` CORS and `rmcp` Origin validation when
@@ -118,6 +115,46 @@ pub struct RawServerConfig {
     file_request_timeout: RequestTimeout,
     #[serde(default = "default_trash_days")]
     trash_days: u16,
+}
+
+fn default_bind_addr() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 8090))
+}
+
+fn default_db_max_connections() -> PoolConnections {
+    const { unwrap_in_const(&PoolConnections::try_new(8)) }
+}
+
+fn default_db_file_pool_connections() -> PoolConnections {
+    const { unwrap_in_const(&PoolConnections::try_new(2)) }
+}
+
+fn default_db_statement_timeout() -> StatementTimeout {
+    const { unwrap_in_const(&StatementTimeout::try_new(Duration::from_secs(10))) }
+}
+
+fn default_db_file_statement_timeout() -> StatementTimeout {
+    const { unwrap_in_const(&StatementTimeout::try_new(Duration::from_secs(30))) }
+}
+
+fn default_mcp_max_concurrent() -> ConcurrentRequests {
+    const { unwrap_in_const(&ConcurrentRequests::try_new(16)) }
+}
+
+fn default_mcp_max_request_body_bytes() -> usize {
+    2 * 1024 * 1024
+}
+
+fn default_mcp_request_timeout() -> RequestTimeout {
+    const { unwrap_in_const(&RequestTimeout::try_new(Duration::from_secs(30))) }
+}
+
+fn default_file_request_timeout() -> RequestTimeout {
+    const { unwrap_in_const(&RequestTimeout::try_new(Duration::from_secs(120))) }
+}
+
+fn default_trash_days() -> u16 {
+    30
 }
 
 impl RawServerConfig {

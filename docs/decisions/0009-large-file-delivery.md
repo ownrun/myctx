@@ -170,7 +170,7 @@ The unencrypted local store checks only a request that reads all of a file. Use 
 three things: keep tokens out of page URLs, scope them narrowly and let them
 last one hour or less.
 
-Keep the default [lifetime](../../server/myctx-config/src/defaults.rs). Protected
+Keep the default [lifetime](../../server/myctx-config/src/files.rs). Protected
 file links share that setting, so raising it would weaken them too. A long
 chunked read calls `get_file` again instead.
 
