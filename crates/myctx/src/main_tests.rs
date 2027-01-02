@@ -9,6 +9,8 @@ use super::*;
 fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Result<()> {
     [
         vec!["myctx", "serve"],
+        vec!["myctx", "transport-key"],
+        vec!["myctx", "worker", "--unlock-listen", "127.0.0.1:8092"],
         vec!["myctx", "serve", "--key-file", "/run/credentials/main"],
         vec!["myctx", "worker", "--key-file", "/run/credentials/main"],
         vec!["myctx", "doctor", "--key-file", "/dev/stdin"],
@@ -998,7 +1000,7 @@ fn waiting_for_the_database_is_off_and_bounded() -> Result<()> {
     else {
         anyhow::bail!("unexpected command")
     };
-    assert_eq!(startup.wait_for_db(), Duration::from_secs(30));
+    assert_eq!(startup.startup.wait_for_db(), Duration::from_secs(30));
     assert!(Cli::try_parse_from(["myctx", "serve", "--wait-for-db-secs", "3601"]).is_err());
     Ok(())
 }

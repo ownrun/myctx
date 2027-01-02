@@ -44,7 +44,7 @@ pub use cli_loaders::{
     LocalStoreQualifyConfig,
 };
 pub use duration::parse_config_duration;
-pub use encrypted::{StartupSettings, with_key_file};
+pub use encrypted::{StartupSettings, UnlockError, with_key_file};
 pub use files::{
     DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, FilesConfig,
@@ -279,6 +279,29 @@ pub enum ConfigReadError {
     },
 }
 
+impl RawConfig {
+    fn check_limits(&self) -> Result<()> {
+        let server = self.server.as_ref().context("missing [server]")?;
+        let connections = server.db_max_connections.into_inner();
+        let file_connections = server.db_file_pool_connections.into_inner();
+        if connections.saturating_add(file_connections) > 20 {
+            anyhow::bail!(
+                "db_max_connections ({connections}) + db_file_pool_connections ({file_connections}) exceeds proxy CONNECTION LIMIT 20"
+            );
+        }
+
+        let max_direct_upload_bytes = self.files.max_direct_upload_bytes.into_inner();
+        if max_direct_upload_bytes > server.mcp_max_request_body_bytes {
+            anyhow::bail!(
+                "files.max_direct_upload_bytes ({max_direct_upload_bytes}) must be <= server.mcp_max_request_body_bytes ({})",
+                server.mcp_max_request_body_bytes
+            );
+        }
+
+        Ok(())
+    }
+}
+
 impl Config {
     fn read_config_toml() -> Result<ConfigToml, ConfigReadError> {
         Self::read_config_from(
@@ -340,6 +363,7 @@ impl Config {
         require_identities: bool,
         load_secrets: impl FnOnce(&FilesConfig) -> Result<RuntimeSecrets>,
     ) -> Result<Self> {
+        raw.check_limits()?;
         let server = resolve_raw_server(raw.server.context("missing [server]")?)?;
         let auth = resolve_raw_auth(raw.auth.context("missing [auth]")?)?;
         let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
@@ -364,22 +388,6 @@ impl Config {
     }
 
     fn validate(&self, require_identities: bool) -> Result<()> {
-        let connections = self.server.db_max_connections.into_inner();
-        let file_connections = self.server.db_file_pool_connections.into_inner();
-        if connections.saturating_add(file_connections) > 20 {
-            anyhow::bail!(
-                "db_max_connections ({connections}) + db_file_pool_connections ({file_connections}) exceeds proxy CONNECTION LIMIT 20"
-            );
-        }
-
-        let max_direct_upload_bytes = self.files.max_direct_upload_bytes.into_inner();
-        if max_direct_upload_bytes > self.server.mcp_max_request_body_bytes {
-            anyhow::bail!(
-                "files.max_direct_upload_bytes ({max_direct_upload_bytes}) must be <= server.mcp_max_request_body_bytes ({})",
-                self.server.mcp_max_request_body_bytes
-            );
-        }
-
         if require_identities {
             self.files.encrypted_stores().into_keys().try_for_each(|name| {
                 if self.secrets.store_identities(&name).is_none() {

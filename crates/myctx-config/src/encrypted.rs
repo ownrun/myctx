@@ -25,6 +25,17 @@ pub(crate) struct Envelope {
 }
 
 impl Envelope {
+    pub(crate) fn key_files(&self) -> Vec<PathBuf> {
+        if self.encrypted.is_some()
+            || self.transport_key_file.is_some()
+            || self.unlock_listen.is_some()
+        {
+            vec![self.transport_key_file().to_owned()]
+        } else {
+            Vec::new()
+        }
+    }
+
     pub(crate) fn transport_key_file(&self) -> &Path {
         self.transport_key_file
             .as_deref()
@@ -67,6 +78,21 @@ impl RawConfig {
 /// Keep the same settings through all attempts to open them. A rejected key cannot
 /// replace a subset of the marks or change the listening addresses.
 pub struct StartupSettings(RawConfig);
+
+/// Reasons that may be sent to the private listener. No value is part of them.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+pub enum UnlockError {
+    #[error("the main key does not open the settings")]
+    WrongKey,
+    #[error("the opened list is not valid")]
+    InvalidList,
+    #[error("a marked setting is missing from the list")]
+    MissingEntry,
+    #[error("an entry has no matching mark")]
+    ExtraEntry,
+    #[error("the settings are not valid")]
+    InvalidSettings,
+}
 
 impl StartupSettings {
     pub fn read() -> Result<Self> {
@@ -174,8 +200,44 @@ impl StartupSettings {
         Config::runtime(raw)
     }
 
-    pub fn open(&self, main_key: &SecretText) -> Result<Config> {
-        Config::runtime(self.open_raw(main_key)?)
+    pub fn check_before_wait(&mut self) -> Result<()> {
+        anyhow::ensure!(
+            self.0.secrets.encrypted.is_some(),
+            "--unlock-listen needs secrets.encrypted"
+        );
+        self.0.check_limits()?;
+        let mut failure = Ok(());
+        self.0.visit_secrets(|name, value| {
+            if value.is_plain() && failure.is_ok() {
+                failure = value
+                    .clone()
+                    .into_text()
+                    .map(drop)
+                    .with_context(|| format!("invalid {name}"));
+            }
+        });
+        failure?;
+        crate::one_table(
+            self.0.connectors.clone(),
+            self.0.plugins.clone(),
+            self.0.sources.clone(),
+        )?;
+        Ok(())
+    }
+
+    pub fn open(&self, main_key: &SecretText) -> Result<Config, UnlockError> {
+        self.open_raw(main_key)
+            .and_then(Config::runtime)
+            .and_then(|config| {
+                config.verify_runtime_prereqs()?;
+                Ok(config)
+            })
+            .map_err(|error| {
+                error
+                    .downcast_ref::<UnlockError>()
+                    .copied()
+                    .unwrap_or(UnlockError::InvalidSettings)
+            })
     }
 
     fn open_file(&self, path: &Path) -> Result<RawConfig> {
@@ -195,11 +257,15 @@ impl StartupSettings {
             .context("missing secrets.encrypted")?;
         let mut entries = {
             let key = AgeIdentities::parse(main_key, ClassicalKeys::Refused)
-                .context("invalid main key")?;
+                .context("invalid main key")
+                .context(UnlockError::WrongKey)?;
             let opened = key
                 .open_armored(message.expose(), message.expose().len())
-                .context("opening secrets.encrypted")?;
-            opened.expose_to(read_list)?
+                .context("opening secrets.encrypted")
+                .context(UnlockError::WrongKey)?;
+            opened
+                .expose_to(read_list)
+                .context(UnlockError::InvalidList)?
         };
         let mut raw = self.0.clone();
         let mut missing = None;
@@ -212,13 +278,13 @@ impl StartupSettings {
             }
         });
         if let Some(name) = missing {
-            anyhow::bail!("no entry for {name} in secrets.encrypted");
+            return Err(anyhow::anyhow!("no entry for {name} in secrets.encrypted")
+                .context(UnlockError::MissingEntry));
         }
         // An unexpected name in the opened list may itself be a misplaced secret.
-        anyhow::ensure!(
-            entries.is_empty(),
-            "secrets.encrypted has an entry without a matching mark"
-        );
+        if !entries.is_empty() {
+            anyhow::bail!(UnlockError::ExtraEntry);
+        }
         Ok(raw)
     }
 }

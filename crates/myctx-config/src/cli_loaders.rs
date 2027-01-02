@@ -78,6 +78,8 @@ pub struct LocalStoreQualifyConfig {
 struct RawFilesOnlyConfig {
     #[serde(default)]
     files: RawFilesConfig,
+    #[serde(default)]
+    secrets: crate::encrypted::Envelope,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -209,9 +211,14 @@ impl Config {
 
     /// Only `[files]`, for `backup-manifest`. It needs no secret from a variable.
     pub fn from_toml_files_only(toml_str: &str) -> Result<FilesConfig<()>> {
+        Ok(Self::backup_settings(toml_str)?.0)
+    }
+
+    /// Read public store metadata and paths that must stay out of backups from the same document.
+    pub fn backup_settings(toml_str: &str) -> Result<(FilesConfig<()>, Vec<PathBuf>)> {
         let raw: RawFilesOnlyConfig =
             crate::parse_toml(toml_str).context("failed to parse [files] in config.toml")?;
-        raw.files.for_backup()
+        Ok((raw.files.for_backup()?, raw.secrets.key_files()))
     }
 
     /// Load a local store (`LocalPlaintext` or `LocalEncrypted`) in bootstrap mode for `myctx local-qualify --store <name>`.

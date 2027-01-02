@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
@@ -85,11 +85,21 @@ pub async fn while_running(
     ready: &str,
     check: impl AsyncFnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
+    with_settings(dir, &server_config(dir, database), args, ready, check).await
+}
+
+async fn with_settings(
+    dir: &Path,
+    settings: &str,
+    args: &[&str],
+    ready: &str,
+    check: impl AsyncFnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let log = dir.join("log");
     let mut command = Command::new(env!("CARGO_BIN_EXE_myctx"));
     command.env_clear();
     let mut process = command
-        .env("MYCTX_CONFIG_TOML", server_config(dir, database))
+        .env("MYCTX_CONFIG_TOML", settings)
         .current_dir(dir)
         .args(args)
         .stdout(File::create(&log)?)
@@ -121,6 +131,57 @@ pub async fn while_running(
         .await
         .with_context(|| format!("{args:?} did not stop"))??;
     anyhow::ensure!(status.success(), "{args:?}: {status}");
+    Ok(())
+}
+
+#[rstest::rstest]
+#[case("serve")]
+#[case("worker")]
+#[tokio::test]
+async fn a_service_stops_while_waiting_for_its_main_key(#[case] service: &str) -> Result<()> {
+    let dir = TestTempDir::new("cli-stop-waiting")?;
+    let (_, recipient) = new_identity()?;
+    let encrypted = age::encrypt_and_armor(
+        &recipient.to_age()?,
+        b"server.db_url = 'postgres://127.0.0.1:1/test'",
+    )?;
+    let base = config(dir.path()).replace("[server]", "[server]\ndb_url = { encrypted = true }");
+    let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let settings = format!(
+        "{base}\n[secrets]\nencrypted = '''{encrypted}'''\ntransport_key_file = '{}'\n",
+        dir.join("transport.age").display()
+    );
+    let address_text = address.to_string();
+    let (settings, args) = if service == "serve" {
+        (
+            format!("{settings}unlock_listen = '{address}'\n"),
+            vec![service],
+        )
+    } else {
+        (
+            settings,
+            vec![service, "--unlock-listen", address_text.as_str()],
+        )
+    };
+    with_settings(
+        dir.path(),
+        &settings,
+        &args,
+        "waiting for the main key",
+        async |_log| {
+            let mut stream = TcpStream::connect(address)?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            stream.write_all(
+                b"GET /status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            )?;
+            let mut response = String::new();
+            stream.read_to_string(&mut response)?;
+            assert!(response.starts_with("HTTP/1.1 200 ") && response.ends_with("\r\n\r\nwaiting"));
+            Ok(())
+        },
+    )
+    .await?;
+    assert!(fs::read_to_string(dir.join("log"))?.contains("received SIGTERM"));
     Ok(())
 }
 

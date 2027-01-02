@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -9,7 +10,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::db::DbPools;
+use crate::db::{DatabaseUnreachable, DbPools, connect_pool};
 use crate::options::{DatabaseUrl, PoolOptions};
 use crate::tx::UserTx;
 use crate::workload::{StoreFixture, with_many_records};
@@ -462,4 +463,50 @@ async fn compilation(env: &StoreFixture) -> Result<()> {
     assert_eq!(plan[0]["Plan"]["Actual Rows"].as_f64(), Some(1.0));
     assert!(plan[0]["JIT"].is_null(), "compiled {}", plan[0]["JIT"]);
     Ok(())
+}
+
+#[rstest::rstest]
+#[case(sqlx::Error::PoolTimedOut, false, true)]
+#[case(
+    sqlx::Error::Io(std::io::Error::new(ErrorKind::ConnectionRefused, "demo-password")),
+    false,
+    true
+)]
+#[case(sqlx::Error::Io(ErrorKind::ConnectionReset.into()), false, true)]
+#[case(sqlx::Error::Io(ErrorKind::NotFound.into()), true, true)]
+#[case(sqlx::Error::Io(ErrorKind::NotFound.into()), false, false)]
+#[case(sqlx::Error::Io(ErrorKind::PermissionDenied.into()), true, false)]
+#[case(sqlx::Error::Protocol("demo-password".into()), false, false)]
+#[case(sqlx::Error::Configuration("demo-password".into()), false, false)]
+#[case(sqlx::Error::Tls("demo-password".into()), false, false)]
+fn startup_error_is_redacted_and_only_unavailability_allows_retry(
+    #[case] error: sqlx::Error,
+    #[case] socket: bool,
+    #[case] retry: bool,
+) {
+    let error =
+        DatabaseUnreachable::redact(error, socket, "cannot connect").context("during startup");
+    assert_eq!(error.is::<DatabaseUnreachable>(), retry);
+    assert!(!error.is::<sqlx::Error>());
+    assert!(!format!("{error:#} {error:?}").contains("demo-password"));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_wrong_login_is_fatal_even_when_sqlx_reports_a_timeout() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let error = connect_pool(
+            PgPoolOptions::new(),
+            db.owner_url.parse()?,
+            "cannot connect",
+        )
+        .await
+        .err()
+        .context("the owner connected as runtime")?;
+        assert!(!error.is::<DatabaseUnreachable>());
+        assert_eq!(format!("{error:#}"), "cannot connect");
+        Ok(())
+    })
+    .await
 }

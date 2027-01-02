@@ -399,6 +399,7 @@ fn child(program: &str) -> tokio::process::Command {
             !key.starts_with("PG")
                 && !key.starts_with("MYCTX_DATABASE_URL")
                 && key != "MYCTX_MAIN_KEY"
+                && key != "MYCTX_CONFIG_TOML"
         }));
     cmd
 }

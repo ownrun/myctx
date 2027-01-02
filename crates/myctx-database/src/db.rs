@@ -1,7 +1,9 @@
+use std::io::ErrorKind;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use myctx_types::BoxFuture;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
 use sqlx::{Executor, PgExecutor, PgPool};
@@ -13,6 +15,86 @@ use crate::{BrokenRule, Caller, ServiceError};
 
 const READ_ONLY: &str = "BEGIN TRANSACTION READ ONLY";
 const READ_WRITE: &str = "BEGIN TRANSACTION READ WRITE";
+
+/// A startup connection failed because PostgreSQL was unavailable. The driver error can contain a password.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct DatabaseUnreachable(pub(crate) &'static str);
+
+impl DatabaseUnreachable {
+    pub(crate) fn redact(
+        error: sqlx::Error,
+        unix_socket: bool,
+        message: &'static str,
+    ) -> anyhow::Error {
+        if unreachable(&error, unix_socket) {
+            Self(message).into()
+        } else {
+            anyhow::anyhow!(message)
+        }
+    }
+}
+
+fn unreachable(error: &sqlx::Error, unix_socket: bool) -> bool {
+    match error {
+        sqlx::Error::PoolTimedOut => true,
+        sqlx::Error::Io(error) => match error.kind() {
+            // A missing Unix socket can appear on startup. A missing TLS file needs repair.
+            ErrorKind::NotFound => unix_socket,
+            ErrorKind::ConnectionRefused
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::NotConnected
+            | ErrorKind::NetworkDown
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::HostUnreachable
+            | ErrorKind::AddrNotAvailable
+            | ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::TimedOut => true,
+            _ => false,
+        },
+        sqlx::Error::Database(error) => error
+            .code()
+            .as_deref()
+            .is_some_and(crate::error::unavailable),
+        _ => false,
+    }
+}
+
+async fn connect_pool(
+    pool: PgPoolOptions,
+    options: PgConnectOptions,
+    message: &'static str,
+) -> Result<PgPool> {
+    let unix_socket = options.get_socket().is_some() || options.get_host().starts_with('/');
+    // sqlx retries after_connect errors and reports PoolTimedOut even for a wrong role.
+    let refused = Arc::new(AtomicBool::new(false));
+    let login_refused = Arc::clone(&refused);
+    pool.acquire_timeout(Duration::from_secs(5))
+        .after_connect(move |conn, _| {
+            let refused = Arc::clone(&login_refused);
+            Box::pin(async move {
+                DatabaseLogin::Runtime.check(conn).await.map_err(|error| {
+                    if !unreachable(&error, unix_socket) {
+                        refused.store(true, Ordering::Relaxed);
+                    }
+                    // sqlx logs this error.
+                    sqlx::Error::Protocol("cannot verify myctx_runtime login".into())
+                })
+            })
+        })
+        .after_release(|conn, _meta| Box::pin(reset(conn)))
+        .connect_with(options)
+        .await
+        .map_err(|error| {
+            if refused.load(Ordering::Relaxed) {
+                anyhow::anyhow!(message)
+            } else {
+                DatabaseUnreachable::redact(error, unix_socket, message)
+            }
+        })
+}
 
 /// Clear the role, all settings and locks before a connection returns to the pool. `RESET ALL`
 /// leaves the role. `DISCARD ALL` would also drop the prepared statements that sqlx remembers.
@@ -41,32 +123,22 @@ impl DbPools {
             .as_ref()
             .expose()
             .parse()
-            .context("cannot use the address of the database")?;
+            .map_err(|_secret| anyhow::anyhow!("cannot use the address of the database"))?;
 
-        let main = PgPoolOptions::new()
-            .max_connections(options.max_connections)
-            .acquire_timeout(Duration::from_secs(5))
-            .after_connect(|conn, _| Box::pin(DatabaseLogin::Runtime.check(conn)))
-            .after_release(|conn, _meta| Box::pin(reset(conn)))
-            .connect_with(connect_opts.clone())
-            .await
-            .map_err(|_secret| {
-                anyhow::anyhow!("failed to connect main PostgreSQL pool as myctx_runtime")
-            })?;
-
-        let old_contents = PgPoolOptions::new()
-            .max_connections(options.file_max_connections)
-            .idle_timeout(Duration::from_secs(30))
-            .acquire_timeout(Duration::from_secs(5))
-            .after_connect(|conn, _| Box::pin(DatabaseLogin::Runtime.check(conn)))
-            .after_release(|conn, _meta| Box::pin(reset(conn)))
-            .connect_with(connect_opts)
-            .await
-            .map_err(|_secret| {
-                anyhow::anyhow!(
-                    "failed to connect the PostgreSQL pool for old files as myctx_runtime"
-                )
-            })?;
+        let main = connect_pool(
+            PgPoolOptions::new().max_connections(options.max_connections),
+            connect_opts.clone(),
+            "failed to connect main PostgreSQL pool as myctx_runtime",
+        )
+        .await?;
+        let old_contents = connect_pool(
+            PgPoolOptions::new()
+                .max_connections(options.file_max_connections)
+                .idle_timeout(Duration::from_secs(30)),
+            connect_opts,
+            "failed to connect the PostgreSQL pool for old files as myctx_runtime",
+        )
+        .await?;
 
         Ok(Self {
             main,

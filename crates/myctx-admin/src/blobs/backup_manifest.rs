@@ -335,7 +335,7 @@ pub fn build_backup_manifest_with_env(
             abs_config_path.display()
         )
     })?;
-    let files = Config::from_toml_files_only(&toml_str).with_context(|| {
+    let (files, key_files) = Config::backup_settings(&toml_str).with_context(|| {
         format!(
             "backup-manifest: failed validating [files] in {}",
             abs_config_path.display()
@@ -381,6 +381,18 @@ pub fn build_backup_manifest_with_env(
     // Validate all configured private age identity file env vars and check fail-closed containment
     // against every backup path (both lexical and physical/symlink-resolved).
     let mut identity_entries: Vec<(&str, PathBuf, PathBuf)> = Vec::new();
+    key_files.iter().try_for_each(|path| {
+        let name = "key file in config.toml";
+        let raw = path.to_str().context("key file path must be UTF-8")?;
+        let normalized = normalize_abs_path_strict(raw, name)?;
+        let physical = resolve_physical_path(&normalized)?;
+        anyhow::ensure!(
+            physical != Path::new("/"),
+            "a key must not resolve to the root folder"
+        );
+        identity_entries.push((name, normalized, physical));
+        anyhow::Ok(())
+    })?;
     env_vars.iter().try_for_each(|&(var_name, raw_val)| {
         if var_name != "--key-file" && !is_identity_file_env_var(var_name) {
             return anyhow::Ok(());

@@ -11,6 +11,8 @@ use sqlx::{Connection as _, PgConnection};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::db::DatabaseUnreachable;
+
 /// The address of a PostgreSQL database, usually with a password.
 ///
 /// The password is before the `@`, and it is clear where it ends. Otherwise `sqlx` could take a part of it for something
@@ -62,6 +64,21 @@ pub enum DestinationMismatch {
 }
 
 impl DatabaseUrl {
+    async fn connect_for_comparison(&self, message: &'static str) -> anyhow::Result<PgConnection> {
+        let options: PgConnectOptions = self
+            .as_ref()
+            .expose()
+            .parse()
+            .map_err(|_secret| anyhow::anyhow!(message))?;
+        PgConnection::connect_with(&options).await.map_err(|error| {
+            DatabaseUnreachable::redact(
+                error,
+                options.get_socket().is_some() || options.get_host().starts_with('/'),
+                message,
+            )
+        })
+    }
+
     /// Two addresses can use different logins. Even a restored copy with the same
     /// database name and records cannot see the live transaction lock.
     pub async fn check_destination(
@@ -70,29 +87,41 @@ impl DatabaseUrl {
         login: DatabaseLogin,
     ) -> anyhow::Result<()> {
         let compare = async {
-            let mut configured = PgConnection::connect(original.as_ref().expose())
-                .await
-                .map_err(|_secret| anyhow::anyhow!("cannot connect to the configured database"))?;
-            let mut selected = PgConnection::connect(self.as_ref().expose())
-                .await
-                .map_err(|_secret| anyhow::anyhow!("cannot connect to the selected database"))?;
+            let mut configured = original
+                .connect_for_comparison("cannot connect to the configured database")
+                .await?;
+            let mut selected = self
+                .connect_for_comparison("cannot connect to the selected database")
+                .await?;
             let same = Self::shares_lock(&mut configured, &mut selected)
                 .await
-                .map_err(|_secret| {
-                    anyhow::anyhow!("cannot compare the two PostgreSQL connections")
+                .map_err(|error| {
+                    DatabaseUnreachable::redact(
+                        error,
+                        false,
+                        "cannot compare the two PostgreSQL connections",
+                    )
                 })?;
             anyhow::ensure!(same, DestinationMismatch::Database);
             match login.check(&mut selected).await {
                 Err(sqlx::Error::Protocol(_)) => {
                     return Err(DestinationMismatch::Login(login.name()).into());
                 }
-                result => result?,
+                result => result.map_err(|error| {
+                    DatabaseUnreachable::redact(
+                        error,
+                        false,
+                        "cannot verify the selected database login",
+                    )
+                })?,
             }
             Ok(())
         };
         tokio::time::timeout(Duration::from_secs(10), compare)
             .await
-            .context("timed out comparing the two PostgreSQL connections")?
+            .context(DatabaseUnreachable(
+                "timed out comparing the two PostgreSQL connections",
+            ))?
     }
 
     async fn shares_lock(
@@ -215,6 +244,25 @@ mod tests {
     use sqlx::postgres::PgConnectOptions;
 
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18"]
+    async fn a_wrong_override_login_is_not_a_connection_failure() -> anyhow::Result<()> {
+        myctx_test_database::isolated(async |db| {
+            let original = DatabaseUrl::try_new(db.prepare().await?.into())?;
+            let selected = DatabaseUrl::try_new(db.owner_url.clone().into())?;
+            let Err(error) = selected
+                .check_destination(&original, DatabaseLogin::Runtime)
+                .await
+            else {
+                anyhow::bail!("the owner passed the runtime check");
+            };
+            assert!(error.is::<DestinationMismatch>());
+            assert!(!error.is::<DatabaseUnreachable>());
+            Ok(())
+        })
+        .await
+    }
 
     #[rstest]
     #[case::no_query(

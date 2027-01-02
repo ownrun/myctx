@@ -352,6 +352,15 @@ async fn backup_manifest_validates_identities_and_escapes_restic_excludes() -> R
     // 3b. Symlinked final identity file pointing into store (absolute, relative, and dangling).
     let secret_inside = fx.enc_dir.join("keys/leaked.key");
     fs::write(&secret_inside, b"secret-inside-store")?;
+    fs::write(
+        &cfg_path,
+        format!("{full_toml}\n[secrets]\ntransport_key_file = {secret_inside:?}\n"),
+    )?;
+    let refused = build_backup_manifest_with_env(&cfg_path, &[])
+        .err()
+        .context("transport key in store")?;
+    assert!(format!("{refused:#}").contains("refusing to back up path"));
+    fs::write(&cfg_path, &full_toml)?;
     let key = secret_inside.to_str().context("key path")?;
     let error = build_backup_manifest_with_env(&cfg_path, &[("--key-file", key)])
         .err()
