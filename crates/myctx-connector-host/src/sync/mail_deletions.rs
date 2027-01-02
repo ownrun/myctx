@@ -90,6 +90,7 @@ impl ConnectedAccountSyncEngine {
         let connection = self.connection(&account, &login);
         let found = mailbox.find_to_trash(&connection, &wanted, time).await?;
         let keys: Vec<_> = match &found {
+            TrashCheck::Missing(_) => return Err(ConnectorError::NotFound.into()),
             TrashCheck::Ready(mails) => {
                 mails.iter().map(|m| m.preview.saved_keys.clone()).collect()
             }
@@ -100,6 +101,7 @@ impl ConnectedAccountSyncEngine {
             return Err(ConnectorError::NotFound.into());
         }
         let ready = match found {
+            TrashCheck::Missing(_) => return Err(ConnectorError::NotFound.into()),
             TrashCheck::Manual(mails) => {
                 let rows = mails.into_iter().map(manual).collect::<Result<_, _>>()?;
                 return Ok(MailDelete::Manual(rows));
@@ -206,15 +208,19 @@ impl ConnectedAccountSyncEngine {
             .iter()
             .map(|&n| at(request.mails[n].mail.before.clone()))
             .collect();
-        let TrashCheck::Ready(mails) = mailbox
+        let checked = mailbox
             .find_to_trash(&connection, &wanted, left() / 2)
             .await
             .map_err(|err| match err {
                 ConnectorError::NotFound | ConnectorError::Invalid(_) => changed(),
                 other => other.into(),
-            })?
-        else {
-            return Err(changed());
+            })?;
+        let mails = match checked {
+            TrashCheck::Ready(mails) => mails,
+            TrashCheck::Missing(n) => {
+                return Err(changed_mail(*selected.get(n).ok_or_else(changed)?));
+            }
+            TrashCheck::Manual(_) => return Err(changed()),
         };
         if mails.len() != selected.len() {
             return Err(changed());
@@ -224,7 +230,7 @@ impl ConnectedAccountSyncEngine {
             .zip(mails)
             .map(|(&index, one)| {
                 if !still_the_same(&request.mails[index], &one) {
-                    return Err(changed());
+                    return Err(changed_mail(index));
                 }
                 Ok(one.plan)
             })
@@ -259,6 +265,13 @@ fn still_the_same(saved: &MailToDelete<ItemRef>, fresh: &MailToMove) -> bool {
         && saved.mail.sender == fresh.preview.from
         && saved.mail.subject == fresh.preview.title
         && saved.date == fresh.preview.date
+}
+
+fn changed_mail(index: usize) -> ConnectedAccountError {
+    ConnectedAccountError::Changed(format!(
+        "Mail {} changed or disappeared. Nothing was moved. Leave it out and try again, or ask the assistant for a new request.",
+        index + 1
+    ))
 }
 
 fn changed() -> ConnectedAccountError {

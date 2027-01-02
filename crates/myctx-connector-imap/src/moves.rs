@@ -44,6 +44,8 @@ pub struct FindToMove<'a> {
 #[derive(Debug, Clone)]
 pub struct MovableMail {
     pub mail: FoundMail,
+    /// In Gmail the same mail can be reached through several labels.
+    pub is_gmail: bool,
     pub message_id: Option<String>,
     /// Missing when the person has to move the mail to the trash by hand.
     pub to: Option<ImapFolder>,
@@ -301,6 +303,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
             None => Some(self.fetch_text(&place, size).await?),
         };
         Ok(MovableMail {
+            is_gmail: self.can.is_gmail,
             mail: FoundMail {
                 place,
                 raw_headers,
@@ -513,6 +516,9 @@ pub(crate) async fn move_mails<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
                 // The connection used to prepare the question is gone. Ask this server again.
                 let listed = list_folders(session, can_name_use(&capabilities));
                 let Ok(Ok(folders)) = timeout_at(last_start, listed).await else {
+                    tracing::warn!(
+                        "the mailbox did not return its folders before a move to the trash"
+                    );
                     break;
                 };
                 let Some(folder) = trash(&folders, can_move) else {

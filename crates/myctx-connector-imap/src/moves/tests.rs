@@ -749,6 +749,19 @@ async fn only_one_selectable_trash_folder_can_be_offered(
 }
 
 #[tokio::test]
+async fn trash_lookup_recognizes_gmail_labels() -> Result<()> {
+    let mut mailbox = server(GMAIL, r"\Trash");
+    mailbox.folders[1].mails.push(mail(6, "one@example.com"));
+    let wanted = [wanted("INBOX", 1)?, wanted("School", 6)?];
+    let (found, _) = find(mailbox, MoveAction::Delete, &wanted).await?;
+    let mails = found?.into_iter().collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(mails.len(), 2);
+    assert!(mails.iter().all(|one| one.is_gmail));
+    assert_eq!(mails[0].message_id, mails[1].message_id);
+    Ok(())
+}
+
+#[tokio::test]
 async fn trash_is_never_guessed_from_the_name() -> Result<()> {
     let mut server = server(MOVE, "");
     server.folders[2].name = "Trash";

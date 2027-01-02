@@ -870,6 +870,7 @@ impl ImapTransport for MockImapTransport {
                 };
                 let raw = mock_message(&place)?.raw_rfc822;
                 Ok(MovableMail {
+                    is_gmail: false,
                     message_id: Some(format!("mock-{}", place.uid)),
                     mail: FoundMail {
                         place,

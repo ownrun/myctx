@@ -35,6 +35,8 @@ pub enum TrashCheck {
     Ready(Vec<MailToMove>),
     /// There is no single known trash folder or the server cannot move a mail safely.
     Manual(Vec<Preview>),
+    /// Index in the lookup. Only the person who opened the list needs the position.
+    Missing(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +96,12 @@ impl MailConnector {
         let found = self
             .locate(connection, MoveAction::Delete, mails, time)
             .await?;
+        if let Some(index) = found
+            .iter()
+            .position(|one| matches!(one, Err(ConnectorError::NotFound)))
+        {
+            return Ok(TrashCheck::Missing(index));
+        }
         let found = found.into_iter().collect::<Result<Vec<_>, _>>()?;
         let items: Vec<_> = mails.iter().map(|one| one.item.clone()).collect();
         let (id, max_file_bytes) = (connection.id, connection.limits.max_file_bytes);
@@ -243,6 +251,7 @@ fn check_trash(
     }
     let manual = target.is_none();
     let mut seen = HashSet::new();
+    let mut labels = HashSet::new();
     let checked = items.iter().zip(found).map(|(item, one)| {
         let place = &one.mail.place;
         if one.to.as_ref() == Some(&place.folder) {
@@ -251,11 +260,12 @@ fn check_trash(
         // A list can omit the import key. If present, it must still name this mail.
         let bare = ItemRef::of(place)?;
         let identity = place.clone();
+        let is_gmail = one.is_gmail;
         let mut mail = read_mail(id, one, max_file_bytes)?;
         if *item != bare && *item != mail.item {
             return Err(ConnectorError::NotFound);
         }
-        if !seen.insert(identity) {
+        if !seen.insert(identity) || (is_gmail && !labels.insert(mail.preview.key.clone())) {
             return Err(ConnectorError::Invalid(
                 "This mail is in `items` twice.".to_owned(),
             ));
@@ -284,6 +294,7 @@ mod tests {
     fn mail(uid: u32, subject: &str, trash: Option<&str>) -> Result<MovableMail> {
         let raw = format!("From: Bob <bob@example.com>\r\nSubject: {subject}\r\n\r\nPrivate");
         Ok(MovableMail {
+            is_gmail: false,
             mail: FoundMail {
                 place: ImapMessageFetchRef::try_new("School", uid, 42)?,
                 raw_headers: raw.as_bytes().to_vec(),
@@ -324,6 +335,31 @@ mod tests {
                 Err(ConnectorError::Invalid(_))
             ));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn keeping_one_label_cannot_allow_another_to_trash_the_same_mail() -> Result<()> {
+        let id = ConnectedAccountUuid::now_v7();
+        let first = mail(7, "Trip", Some("Bin"))?;
+        let mut other = first.clone();
+        other.mail.place = ImapMessageFetchRef::try_new("INBOX", 3, 42)?;
+        let items = [
+            ItemRef::of(&first.mail.place)?,
+            ItemRef::of(&other.mail.place)?,
+        ];
+        let mut copies = vec![first, other];
+        assert!(matches!(
+            check_trash(id, &items, copies.clone(), 1024)?,
+            TrashCheck::Ready(_)
+        ));
+        for one in &mut copies {
+            one.is_gmail = true;
+        }
+        assert!(matches!(
+            check_trash(id, &items, copies, 1024),
+            Err(ConnectorError::Invalid(_))
+        ));
         Ok(())
     }
 
