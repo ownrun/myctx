@@ -3,7 +3,7 @@ name = "myctx"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "Self-hosted MCP server for private and shared notes and files"
+description = "Self-hosted shared memory for AI agents. Save and find notes and files over MCP."
 
 [dependencies]
 anyhow = { workspace = true }
