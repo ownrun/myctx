@@ -1249,6 +1249,39 @@ async fn file_accounts_wait_for_their_own_notice() -> Result<()> {
     .await
 }
 
+#[tokio::test]
+async fn an_older_server_cannot_show_what_an_assistant_hid() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect_owner(db).await?;
+        let before = RevertArgs {
+            steps: None,
+            to: Some(20270130000002),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &before).await?;
+        migrate(&owner).await?;
+        sqlx::raw_sql(
+            "INSERT INTO context.audit_log (table_name, action, space, call_action)
+             VALUES ('ingest.email_triage', 'INSERT', 'alice', 'dismiss')",
+        )
+        .execute(&owner)
+        .await?;
+        let refused = cmd_revert(&owner, &before)
+            .await
+            .err()
+            .context("lost the history")?;
+        assert!(
+            format!("{refused:#}").contains("items that assistants hid"),
+            "{refused:#}"
+        );
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
 // The person let assistants only read in the accounts from before. And only the rows know where a moved mail was.
 #[tokio::test]
 async fn an_old_account_waits_until_the_person_knows_about_changes() -> Result<()> {

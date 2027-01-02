@@ -825,13 +825,14 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 
 | Log | Records | Written by | Who can read it |
 | --- | --- | --- | --- |
-| `context.audit_log` | That a record was created, changed, shared, linked, archived, deleted or, if sensitive, opened, and that [`verify-blobs`](operations/storage.md#migrate-verify-and-collect-blobs) did not find its contents. Changes to circles and accounts. That an assistant [uploaded a file or moved files to the trash](#connected-files) or [moved mails or saved a draft](#move-mails), with its reason and the name of the account. Never a text, a description or the note of a link | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
+| `context.audit_log` | That a record was created, changed, shared, linked, archived, deleted or, if sensitive, opened, and that [`verify-blobs`](operations/storage.md#migrate-verify-and-collect-blobs) did not find its contents. Changes to circles and accounts. Items an assistant skipped or showed again, with the account and optional reason. That an assistant [uploaded a file or moved files to the trash](#connected-files) or [moved mails or saved a draft](#move-mails), with its reason and the name of the account. Never a text, a description or the note of a link | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
 | `mcp.auth_audit_log` | Sign-ins, sessions, changes to an assistant's limits, questions, requests, answers and the end of approvals. Never the title or the words of the assistant | Server and functions | The person, for their own entries. Server checks |
 | `ingest.audit_log` | Connected account changes, syncs and imports | Server, only for the person it acts for | Database owner only |
 
 - Server roles cannot change or delete entries in any of the three. The database owner can.
 - The texts are in the versions of a record, not in the log. The reason for a save is there too. When a version is removed for good, its text and reason go with it.
 - The version history shows versions only. The **Trash** page shows who deleted something. The page [What assistants did](sharing.md#what-assistants-did) shows the changes of the person's own assistants. No screen shows the other entries in `context.audit_log`.
+- When an assistant hides or shows items in a connected account, `context.audit_log` gets the name and ID of the account without the item keys. This entry has no record and stays. The keys stay in `ingest.audit_log`.
 - For a change by an assistant, the entry also says which assistant it was, what it did, in which call, and if the person allowed it with a click. No server role can read these columns. `context.assistant_actions` gives them only to the person whose assistant it is, and only in the console. Everybody else gets an empty list.
 - These entries have no title and no text. The list looks up the title when the person opens it, and leaves it out if they can neither find the record nor see it in the trash. The reason for a save comes from its version, as long as that is kept.
 - For a connected file, `ingest.file_changes` keeps a result per upload or selected file. Only the owner in the console sees that history. A function gives the requesting assistant only its own answer while it still has access. The pending list is encrypted and the audit entry holds no file name or contents. This entry has no record and stays.
@@ -856,7 +857,7 @@ Row rules decide this.
 | That a record was removed for good | The people who were its owners then, only in the console | All |
 | Circles and their members | Members, with `context:read`. A limited assistant only for its selected circles | All |
 | Accounts, invites and sign-ins | The person, only in the console | All |
-| Mails that an assistant [moved, and drafts that it saved](#move-mails) | Nobody directly. The person sees them under [what assistants did](sharing.md#what-assistants-did) | All |
+| Items that an assistant skipped or showed again, and [mails it moved or drafts it saved](#move-mails) | Nobody directly. The person sees them under [what assistants did](sharing.md#what-assistants-did) | All |
 
 <a name="checked-only-by-the-server"></a>
 

@@ -14,8 +14,8 @@ use myctx_console_tests::fixtures::{
 };
 use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
-    AgentId, CallAction, CallUuid, FileChangeState, LinkRelation, MailAddress, MailChangeState,
-    RecordKind, RecordUuid, Username,
+    AgentId, CallAction, CallUuid, ConnectedAccountUuid, FileChangeState, LinkRelation,
+    MailAddress, MailChangeState, RecordKind, RecordUuid, Username,
 };
 use serde_json::json;
 use tokio::sync::watch;
@@ -53,6 +53,8 @@ fn action(action: CallAction, records: Vec<ActionRecordView>) -> Result<ActionVi
         allowed: false,
         mails: Vec::new(),
         file_changes: Vec::new(),
+        item_count: None,
+        feed_account: None,
     })
 }
 
@@ -62,6 +64,44 @@ async fn sign_in(page: &Page) -> Result<()> {
         .await?;
     page.route_json("**/api/content/records?*", empty_records_response())
         .await
+}
+
+#[tokio::test]
+async fn skipped_items_lead_to_the_filtered_feed() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    sign_in(&page).await?;
+    let account = ConnectedAccountUuid::now_v7();
+    let mut skipped = action(CallAction::Dismiss, Vec::new())?;
+    skipped.item_count = Some(2);
+    skipped.feed_account = Some(account);
+    skipped.to = Some("Scans".into());
+    let mut shown = action(CallAction::Undismiss, Vec::new())?;
+    shown.item_count = Some(1);
+    shown.feed_account = Some(account);
+    shown.to = skipped.to.clone();
+    page.route_json(
+        "**/api/actions*",
+        ActionsResponse {
+            actions: vec![shown, skipped],
+            next_cursor: None,
+        },
+    )
+    .await?;
+    page.goto(&env.url("/?tab=actions")).await?;
+    for (text, label, suffix) in [
+        ("Skipped 2 items in Scans", "Skipped", "&status=dismissed"),
+        ("Showed 1 item again in Scans", "New", ""),
+    ] {
+        let row = page.locator(".action-row").filter_has_text(text);
+        row.wait_for().await?;
+        let link = row.get_by_role("link", Some(NameMatch::exact(label)));
+        assert_eq!(
+            link.get_attribute("href").await?,
+            Some(format!("/?tab=feed&connected_account={account}{suffix}"))
+        );
+    }
+    page.close().await
 }
 
 #[tokio::test]

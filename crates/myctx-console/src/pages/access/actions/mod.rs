@@ -17,7 +17,7 @@ use myctx_types::{
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{LoadMore, Loaded, PageFrame, RouteLink};
 use crate::pages::access::actions::model::Change;
-use crate::routes::{CircleRouteTarget, ConsoleRoute, FlashMessage};
+use crate::routes::{CircleRouteTarget, ConsoleRoute, FeedStatusFilter, FlashMessage};
 use crate::ui::{
     EmptyState, MascotScene, QuietCheckbox, format_relative_past_ts, format_ts_iso, try_focus,
 };
@@ -219,6 +219,25 @@ fn ActionRow(
     let restore_label = change.restore_label();
     let restore_name = change.restore_name();
     let move_back_label = change.move_back_label();
+    let feed = action.feed_account.map(|account| {
+        let status = if action.action == CallAction::Dismiss {
+            FeedStatusFilter::Dismissed
+        } else {
+            FeedStatusFilter::New
+        };
+        let route = ConsoleRoute::Feed {
+            connected_account: Some(account),
+            status,
+            query: None,
+            link: None,
+        };
+        view! {
+            <span class="row-sub">
+                "Open the feed under "
+                <RouteLink route on_navigate class="inline-link">{status.label()}</RouteLink>
+            </span>
+        }
+    });
     let call = action.id;
     let ActionAssistantView { id, name } = action.assistant;
     let only_this = ConsoleRoute::Actions {
@@ -229,6 +248,7 @@ fn ActionRow(
         <li class="flush-row record-row action-row">
             <div class="row-main">
                 <Sentence change on_navigate />
+                {feed}
                 {(!action.file_changes.is_empty()).then(|| view! {
                     <div class="row-sub">{file_results(&action.file_changes)}</div>
                 })}

@@ -15,6 +15,7 @@ pub struct Change {
     pub to: Option<String>,
     pub changed: Vec<String>,
     pub mails: Vec<ActionMailView>,
+    pub item_count: Option<i64>,
 }
 
 impl Change {
@@ -30,6 +31,7 @@ impl Change {
             to: action.to.clone(),
             changed: action.changed.clone(),
             mails: action.mails.clone(),
+            item_count: action.item_count,
         }
     }
 
@@ -45,6 +47,7 @@ impl Change {
             to: effect.to,
             changed: Vec::new(),
             mails: Vec::new(),
+            item_count: None,
         }
     }
 
@@ -80,6 +83,18 @@ impl Change {
             CallAction::Link if !self.changed.is_empty() => "Changed the note on the link from",
             CallAction::Link => "Linked",
             CallAction::Unlink => "Removed the link from",
+            CallAction::Dismiss | CallAction::Undismiss => {
+                let items = match self.item_count {
+                    Some(1) => "1 item".to_string(),
+                    Some(n) => format!("{n} items"),
+                    None => "items".to_string(),
+                };
+                return if self.action == CallAction::Dismiss {
+                    format!("Skipped {items}")
+                } else {
+                    format!("Showed {items} again")
+                };
+            }
             CallAction::ArchiveMail => return self.moved("Archived", "archive"),
             CallAction::UnarchiveMail => return self.moved("Moved back", "move back"),
             CallAction::SaveConnectedFile => "Tried to upload a file",
@@ -146,7 +161,9 @@ impl Change {
             | CallAction::DraftMail
             | CallAction::DeleteMail
             | CallAction::SaveConnectedFile
-            | CallAction::DeleteConnectedFile => to("in"),
+            | CallAction::DeleteConnectedFile
+            | CallAction::Dismiss
+            | CallAction::Undismiss => to("in"),
             CallAction::SendMail => to("from"),
         }
         .unwrap_or_default()
@@ -241,6 +258,7 @@ mod tests {
             to: None,
             changed: Vec::new(),
             mails: Vec::new(),
+            item_count: None,
         }
     }
 
@@ -376,6 +394,16 @@ mod tests {
                     vec![mail(MailChangeState::Done, false)],
                 ),
                 "Moved 1 mail to the trash in Gmail",
+                None,
+            ),
+            (
+                of(CallAction::Dismiss, Vec::new()),
+                "Skipped items in Gmail",
+                None,
+            ),
+            (
+                of(CallAction::Undismiss, Vec::new()),
+                "Showed items again in Gmail",
                 None,
             ),
             (

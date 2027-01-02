@@ -313,6 +313,7 @@ BEGIN
   NEW.call_id := call::uuid;
   NEW.allowed := own IS NULL;
   NEW.call_action := CASE
+    WHEN NEW.table_name = 'ingest.email_triage' THEN CASE WHEN is_gone THEN 'undismiss' ELSE 'dismiss' END
     WHEN NEW.table_name = 'ingest.file_changes' THEN NEW.new_data ->> 'action'
     WHEN NEW.table_name = 'ingest.mail_changes' THEN concat(NEW.new_data ->> 'action', '_mail')
     -- This trigger, and at most the one that writes the entry. Anything deeper followed from another change.
@@ -369,6 +370,7 @@ $$;
 --   records, circle, member, other: what and whom it was about. other is the second record of a link.
 --   was, became: the role or space before and after. For several records only the one after. For mails, became is the
 --     name of the account.
+--   item_count, feed_account: how many items were skipped or shown again and which feed can still show them.
 --   effects: what followed from the change, or came with it, such as new owners or a link. Not if the person
 --     can neither find a record of it nor see it in the trash: it may be one that they never saw.
 -- shortcut: with p_agent or p_access_only it reads the newer entries of the person until the page is full. Add an index
@@ -379,11 +381,12 @@ CREATE FUNCTION context.assistant_actions(
 ) RETURNS TABLE (
   call_id uuid, changed_at timestamptz, agent_id text, agent_name text, action text, allowed boolean, reason text,
   records jsonb, circle text, member text, other jsonb, relation text, was text, became text, changed text[],
-  effects jsonb
+  effects jsonb, item_count bigint, feed_account uuid
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH calls AS MATERIALIZED (
-    SELECT l.call_id FROM context.audit_log l
+    SELECT l.call_id, nullif(count(*) FILTER (WHERE l.table_name = 'ingest.email_triage'), 0) AS item_count
+    FROM context.audit_log l
     WHERE l.changed_by = (SELECT context.acting_user_id() WHERE context.is_console())
       AND l.call_id < coalesce(p_before, 'ffffffff-ffff-ffff-ffff-ffffffffffff') AND l.call_action IS NOT NULL
       AND (p_agent IS NULL OR l.agent_id = p_agent)
@@ -402,7 +405,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     context._action_record((v.data ->> 'to_id')::uuid), v.data ->> 'relation',
     CASE WHEN main.records_count <= 1 THEN f.old_data ->> v.field END,
     CASE WHEN f.call_action = 'create' AND f.record_id IS NOT NULL THEN f.space ELSE f.new_data ->> v.field END,
-    main.changed, also.effects
+    main.changed, also.effects, c.item_count,
+    CASE WHEN f.table_name = 'ingest.email_triage' THEN (
+      SELECT a.id FROM ingest.connected_accounts a WHERE a.id = (f.new_data ->> 'account_id')::uuid AND a.owner_user_id = f.changed_by AND a.enabled) END
   FROM calls c
   CROSS JOIN LATERAL (
     SELECT l.* FROM context.audit_log l
@@ -416,7 +421,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT coalesce(f.new_data, f.old_data) AS data, CASE f.table_name
       WHEN 'context.records' THEN 'space' WHEN 'context.record_circles' THEN 'access'
       WHEN 'context.record_members' THEN 'role' WHEN 'context.circle_members' THEN 'role'
-      WHEN 'ingest.mail_changes' THEN 'account' WHEN 'ingest.file_changes' THEN 'account' END AS field) v
+      WHEN 'ingest.mail_changes' THEN 'account' WHEN 'ingest.file_changes' THEN 'account'
+      WHEN 'ingest.email_triage' THEN 'account' END AS field) v
   CROSS JOIN LATERAL (
     SELECT coalesce(jsonb_agg(context._action_record(x.record_id, x.archived, x.version) ORDER BY x.first) FILTER (WHERE x.record_id IS NOT NULL), '[]') AS records,
       count(x.record_id) AS records_count, (

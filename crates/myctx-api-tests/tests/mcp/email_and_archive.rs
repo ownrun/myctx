@@ -111,18 +111,36 @@ pub async fn on_demand_email(
     )
     .await?;
 
+    for action in ["sync", "test", "setup_link"] {
+        let refused = env.tool_err(
+            alice_jwt, "manage_connected_account",
+            json!({ "action": action, "account_id": manual_connected_account_id, "reason": "Test" }),
+            "INVALID_INPUT",
+        ).await?;
+        assert_eq!(
+            refused["error"]["message"],
+            "`reason` is only valid for `dismiss` or `undismiss`."
+        );
+    }
     let dis_res = env
         .tool_ok(
             alice_jwt,
             "manage_connected_account",
             json!({
-                "action": "dismiss", "items": [listed]
+                "action": "dismiss", "items": [listed], "reason": "Filed already"
             }),
         )
         .await?;
     assert_eq!(dis_res["action"], "dismiss");
     assert_eq!(dis_res["import_statuses"], json!(["dismissed"]));
 
+    // Repeating the same call changes nothing and adds no second entry for the person.
+    env.tool_ok(
+        alice_jwt,
+        "manage_connected_account",
+        json!({ "action": "dismiss", "items": [listed] }),
+    )
+    .await?;
     let undis_res = env
         .tool_ok(
             alice_jwt,
@@ -134,6 +152,24 @@ pub async fn on_demand_email(
         .await?;
     assert_eq!(undis_res["action"], "undismiss");
     assert_eq!(undis_res["import_statuses"], json!(["new"]));
+
+    let history = alice_web.get_json("/api/actions").await?;
+    let changes: Vec<_> = json_arr(&history, "actions")?
+        .iter()
+        .filter(|entry| entry["to"] == "Alice On-Demand Gmail")
+        .collect();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0]["action"], "undismiss");
+    assert_eq!(changes[1]["action"], "dismiss");
+    assert_eq!(changes[1]["reason"], "Filed already");
+    assert!(changes[0]["reason"].is_null());
+    changes.iter().for_each(|entry| {
+        assert_eq!(entry["allowed"], false);
+        assert_eq!(entry["item_count"], 1);
+        assert_eq!(entry["feed_account"], manual_connected_account_id);
+        assert_eq!(entry["records"], json!([]));
+        assert!(!entry.to_string().contains(&listed));
+    });
 
     // 13.2 `get_connected_item` reads full body + attachment summary with ZERO DB writes
     let got_email = env
@@ -927,7 +963,7 @@ pub async fn on_demand_email(
     .await?;
     assert_eq!(
         dismiss_audit_details,
-        json!({ "external_key": feed_ext_key })
+        json!({ "external_key": feed_ext_key, "changed": true })
     );
 
     // Cache hit re-annotates fresh DB status -> `dismissed`
@@ -987,7 +1023,7 @@ pub async fn on_demand_email(
     .await?;
     assert_eq!(
         undismiss_audit_details,
-        json!({ "external_key": feed_ext_key })
+        json!({ "external_key": feed_ext_key, "changed": true })
     );
 
     // Re-dismiss before importing so we prove import auto-clears `ingest.email_triage`

@@ -141,9 +141,10 @@ Archiving a circle suspends access through it only. When a member leaves and no 
 **Assistants**, then **What assistants did**, lists what your assistants changed, the latest first: when, which one, what it did, why, and if you allowed it. What came through an upload link counts too. On the page of one assistant, **What it did** shows only that one.
 
 - **Only who can open what** leaves out edits and links. It shows sharing, moving, circles, new records in a circle, restoring, and making something sensitive or ordinary.
-- Each entry links to its documents, files or circle, or to the trash. If one call archived several records, **Restore all** brings back those that nobody has changed since, without another question.
+- For records and circles, the entry links to the documents, files or circle, or to the trash. If one call archived several records, **Restore all** brings back those that nobody has changed since, without another question.
+- When an assistant skips mail or scans or shows them again, you see how many items changed in each call and the reason if it gave one. For an active account, **Skipped** or **New** opens that list in the feed. A conversation with another new mail stays under **New**.
 - For mails that an assistant archived in your mailbox, it shows the subject and sender, and **Move back** puts them back where they were. Both work for 90 days. For a draft it shows the subject and who would get it, also for 90 days.
-- Only you see the list, and assistants cannot read it. It does not show what an assistant only read, what somebody else's assistant changed, and what is gone for good.
+- Only you see the list, and assistants cannot read it. It leaves out changes to search aliases and document keys alone. It does not show what an assistant only read, what somebody else's assistant changed, and what is gone for good.
 
 <a name="6-vault-access-and-attachments"></a>
 <a name="vault-access-and-attachments"></a>

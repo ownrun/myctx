@@ -51,7 +51,7 @@ pub async fn set_triage_with_audit(
     };
     let mut tx = pools.begin_write_tx(&auth.caller).await?;
     for external_key in external_keys {
-        sqlx::query(sql)
+        let result = sqlx::query(sql)
             .bind(connected_account_id.as_uuid())
             .bind(external_key.as_str())
             .execute(&mut *tx)
@@ -63,7 +63,7 @@ pub async fn set_triage_with_audit(
             connected_account_id,
             action,
             audit_meta,
-            serde_json::json!({ "external_key": external_key }),
+            serde_json::json!({ "external_key": external_key, "changed": result.rows_affected() > 0 }),
         )
         .await?;
     }

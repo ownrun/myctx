@@ -59,8 +59,7 @@ const EXPIRING: &str = "`expiring_within_days` of `search`, which includes what 
 const USE_ACCOUNT: &str = "`use_account` with the ID of one account of `connected_accounts` in `orient`, to ask for it. Only the person can take an account away, on its page";
 const ITEM: &str = "`item` from `search`";
 const ITEMS: &str = "`items` from `search`";
-const ACCOUNT_OR_ITEMS: &str =
-    "`account_id`, but for `dismiss` and `undismiss` only `items` from `search`";
+const ACCOUNT_OR_ITEMS: &str = "`account_id`, but for `dismiss` and `undismiss` only `items` from `search` and an optional `reason`";
 
 const INPUTS: &[OldName] = &[
     ("orient", "recent_limit", LISTS),

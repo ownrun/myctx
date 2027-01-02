@@ -78,6 +78,7 @@ INSERT INTO allowed VALUES
   ('context.trg_audit_acl()'),
   ('context.trg_audit_record_links()'),
   ('context.trg_audit_records()'),
+  ('context.trg_audit_triage()'),
   ('context.trg_audit_users()'),
   ('mcp.link_oidc_identity(uuid,text,text,text,boolean)'),
   ('mcp.provision_oidc_user(text,text,text,text,text,boolean,text[])'),

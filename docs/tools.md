@@ -412,6 +412,7 @@ Only the click starts the moves. While they run, `UNAVAILABLE` means to check la
 | `items` | - | list of texts | To dismiss or undismiss, of one connected account. |
 | `kind` | - | `imap`, `paperless` | For `setup_link`. |
 | `name` | - | text | For `setup_link`. |
+| `reason` | - | text | Only for `dismiss` and `undismiss`. The person sees it in [What assistants did](sharing.md#what-assistants-did). Leave out secrets. |
 | `sync_mode` | - | `manual`, `auto` | Default `manual`. `auto` only if the person asks. |
 | `username` | - | text | IMAP login, no passwords. |
 
