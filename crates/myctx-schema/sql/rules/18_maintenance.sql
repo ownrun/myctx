@@ -1,5 +1,5 @@
 -- One transaction at a time decides who may start, write, dispatch or finish.
--- Never read the clock before the row lock. A waiter may already have lost its ticket.
+-- For any change read the clock after locking the row. A waiter may already have lost its ticket.
 CREATE FUNCTION mcp.maintenance_step(action text, token uuid, args jsonb) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -15,7 +15,23 @@ DECLARE
   store text;
   upload mcp.blob_uploads;
 BEGIN
-  SELECT * INTO STRICT m FROM mcp.maintenance WHERE singleton FOR UPDATE;
+  IF action = 'status' THEN
+    -- Report the last committed state even during a long clean-up transaction.
+    SELECT * INTO STRICT m FROM mcp.maintenance WHERE singleton;
+  ELSIF action = 'claim' THEN
+    IF op IS NULL OR (op NOT IN ('daily', 'full', 'partial', 'expiry')
+      AND NOT (owner_login AND op IN ('backup', 'verify', 'drain', 'move', 'rotate'))) THEN
+      RAISE EXCEPTION 'Refused maintenance operation' USING ERRCODE = '42501';
+    END IF;
+    SELECT * INTO m FROM mcp.maintenance WHERE singleton FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN
+      -- Only report the conflict. The holder may be extending a ticket that looks expired.
+      SELECT operation INTO STRICT op FROM mcp.maintenance WHERE singleton;
+      RETURN jsonb_build_object('busy', coalesce(op, 'another maintenance transaction'));
+    END IF;
+  ELSE
+    SELECT * INTO STRICT m FROM mcp.maintenance WHERE singleton FOR UPDATE;
+  END IF;
   at_time := clock_timestamp();
   live := m.ticket IS NOT NULL AND m.expires > at_time;
   paused_job := m.paused AND m.operation NOT IN ('backup', 'verify');
@@ -40,10 +56,6 @@ BEGIN
       'requested', m.requested, 'targets', CASE WHEN owner_login THEN m.targets END);
   END IF;
   IF action = 'claim' THEN
-    IF op IS NULL OR (op NOT IN ('daily', 'full', 'partial', 'expiry')
-      AND NOT (owner_login AND op IN ('backup', 'verify', 'drain', 'move', 'rotate'))) THEN
-      RAISE EXCEPTION 'Refused maintenance operation' USING ERRCODE = '42501';
-    END IF;
     IF NOT live AND m.operation = 'daily' AND m.due IS DISTINCT FROM m.expires + interval '1 hour' THEN
       m.due := m.expires + interval '1 hour';
       UPDATE mcp.maintenance SET due = m.due WHERE singleton;
@@ -113,7 +125,7 @@ BEGIN
       UPDATE mcp.maintenance SET expires = at_time;
       RETURN jsonb_build_object('blocked', true);
     END IF;
-    IF args->>'success' = 'true' AND paused_job THEN RAISE EXCEPTION 'Maintenance paused'; END IF;
+    -- A pause prevents the next change, but the holder may release completed work.
     IF m.operation IN ('daily','full') AND args->>'success' = 'true' THEN
       UPDATE mcp.maintenance SET due = at_time + interval '24 hours', last_success = at_time;
     ELSIF m.operation = 'daily' THEN

@@ -349,13 +349,35 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires disposable PostgreSQL 18"]
-    async fn renewal_waits_for_a_cleanup_transaction() -> Result<()> {
+    async fn status_and_competing_claims_return_while_renewal_waits() -> Result<()> {
         isolated(async |db| {
             let runtime = Maintenance::new(PgPool::connect(&db.prepare().await?).await?);
             runtime
                 .run(Operation::Full, async {
                     let mut tx = runtime.begin().await?;
                     lock(&mut tx).await?;
+                    let status = runtime.status().await?;
+                    assert_eq!(status["operation"], "full");
+                    assert_eq!(status["active"], true);
+                    assert!(status.get("ticket").is_none());
+                    for op in [Operation::Daily, Operation::Expiry] {
+                        assert_eq!(runtime.try_run(op, async { Ok(()) }).await?, None);
+                    }
+                    let conflict = runtime.run(Operation::Partial, async { Ok(()) }).await;
+                    assert!(conflict.is_err_and(|err| err.to_string().contains("blocked by full")));
+                    let refused = runtime
+                        .run(Operation::Backup, async { Ok(()) })
+                        .await
+                        .err()
+                        .context("runtime claimed a backup")?
+                        .downcast::<sqlx::Error>()?;
+                    assert_eq!(
+                        refused
+                            .as_database_error()
+                            .and_then(|e| e.code())
+                            .as_deref(),
+                        Some("42501")
+                    );
                     let release = async {
                         until_blocked(&db.admin).await?;
                         // The runtime lock timeout is two seconds.
