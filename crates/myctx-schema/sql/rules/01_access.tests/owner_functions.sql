@@ -129,7 +129,7 @@ INSERT INTO allowed VALUES
   ('context.observe_agent(jsonb,bigint)'),
   ('context.check_sealed()'),
   ('context.texts_to_convert(uuid[],integer[],boolean)'),
-  ('mcp.sealed_database_key()'),
+  ('mcp.database_key_status(bytea)'),
   ('context.queue_embedding()'),
   ('context.queue_file_text()'),
   ('context.approved_history(uuid,integer)'),

@@ -7,13 +7,12 @@ use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_age_keys::AgeIdentities;
 use myctx_connector_host::{ConnectedAccountRecord, Connectors};
 use myctx_database::connected_accounts::accounts::parse_connected_account_row;
 use myctx_database::connected_accounts::logins::LoginBinding;
 use myctx_database::{RowTimestamp, RowValidated};
 use myctx_sealing::Keys;
-use myctx_types::{AclRole, UserId};
+use myctx_types::{AclRole, DatabaseKey, UserId};
 use serde::Serialize;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -772,7 +771,7 @@ async fn retire_merged_source_user_and_audit(
 pub async fn merge_users(
     pool: &PgPool,
     args: &UsersMergeArgs,
-    main_key: Option<&AgeIdentities>,
+    database_key: Option<&DatabaseKey>,
     systems: &Connectors,
 ) -> Result<MergeReport> {
     assert_owner(pool).await?;
@@ -785,7 +784,7 @@ pub async fn merge_users(
     .fetch_one(pool)
     .await?;
     let keys = if has_connected_accounts {
-        myctx_schema::open_data_key(pool, main_key).await?
+        myctx_schema::open_data_key(pool, database_key, myctx_schema::KeyUse::Check).await?
     } else {
         Keys::default()
     };

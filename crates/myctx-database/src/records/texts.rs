@@ -10,10 +10,10 @@ use crate::{RowValidated as _, ServiceError, from_sqlx};
 pub fn key_error(err: KeysError) -> ServiceError {
     match err {
         KeysError::NoDataKey => ServiceError::Unavailable(
-            "This server has no key for sensitive records and logins. Its administrator can add one with `myctx db migrate`.".into(),
+            "This server has no key for sensitive records and logins. Ask its administrator to set server.database_key.".into(),
         ),
-        KeysError::NoRestoreKey => ServiceError::Unavailable(
-            "Nothing can become sensitive on this server yet, because it has no restore key. Its administrator can make one with `myctx db key new`, set its public part as MYCTX_RESTORE_RECIPIENT and run `myctx db migrate`.".into(),
+        KeysError::CopyRequired => ServiceError::Unavailable(
+            "Ask the administrator to prove a copy of the database key with `myctx db key prove` before making records sensitive.".into(),
         ),
         KeysError::Seal(err) => ServiceError::Internal(err.into()),
         KeysError::Open(err) => ServiceError::Internal(err.into()),

@@ -16,6 +16,11 @@ use crate::secret_file::read_secret_file;
 use crate::secrets::SecretSetting;
 use crate::{Config, RawConfig, parse_toml};
 
+mod keys;
+
+pub use keys::KeySource;
+pub(crate) use keys::key_files;
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Envelope {
@@ -25,6 +30,10 @@ pub(crate) struct Envelope {
 }
 
 impl Envelope {
+    pub(crate) fn is_encrypted(&self) -> bool {
+        self.encrypted.is_some()
+    }
+
     pub(crate) fn key_files(&self) -> Vec<PathBuf> {
         if self.encrypted.is_some()
             || self.transport_key_file.is_some()
@@ -44,6 +53,16 @@ impl Envelope {
 }
 
 impl RawConfig {
+    fn visit_keys(&mut self, mut visit: impl FnMut(String, &mut KeySource)) {
+        if let Some(key) = self
+            .server
+            .as_mut()
+            .and_then(|server| server.database_key.as_mut())
+        {
+            visit("server.database_key".into(), key);
+        }
+    }
+
     fn visit_secrets(&mut self, mut visit: impl FnMut(String, &mut SecretSetting)) {
         if let Some(url) = self
             .server
@@ -124,6 +143,7 @@ impl StartupSettings {
     }
 
     pub fn from_toml(text: &str) -> Result<Self> {
+        key_files(text)?;
         Self::from_raw(parse_toml(text).context("failed to parse config.toml")?)
     }
 
@@ -131,6 +151,11 @@ impl StartupSettings {
         let mut mark = None;
         raw.visit_secrets(|name, setting| {
             if matches!(setting, SecretSetting::Encrypted) {
+                mark = Some(name);
+            }
+        });
+        raw.visit_keys(|name, source| {
+            if matches!(source, KeySource::Encrypted) {
                 mark = Some(name);
             }
         });
@@ -273,6 +298,14 @@ impl StartupSettings {
             if matches!(setting, SecretSetting::Encrypted) {
                 match entries.remove(&name) {
                     Some(text) => *setting = SecretSetting::Text(text),
+                    None => missing = Some(name),
+                }
+            }
+        });
+        raw.visit_keys(|name, key| {
+            if matches!(key, KeySource::Encrypted) {
+                match entries.remove(&name) {
+                    Some(text) => *key = KeySource::Opened(text),
                     None => missing = Some(name),
                 }
             }

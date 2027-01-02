@@ -15,7 +15,6 @@ hex = { workspace = true }
 http = { workspace = true }
 jiff = { workspace = true }
 jsonwebtoken = { workspace = true }
-myctx-age-keys = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-config = { workspace = true }
 myctx-connector-api = { workspace = true }

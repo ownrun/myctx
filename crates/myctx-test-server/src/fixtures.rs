@@ -11,7 +11,6 @@ use axum::{Router, body};
 use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
-use myctx_age_keys::AgeIdentities;
 use myctx_blobs::BlobStore;
 use myctx_config::stores::open_registry;
 use myctx_config::{Config, RuntimeSecrets};
@@ -28,9 +27,7 @@ use myctx_sealing::Keys;
 use myctx_server::options::{file_options, oauth_options, pool_options, sync_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_basics::TestTempDir;
-use myctx_test_database::{
-    TestDatabase, begin_role_tx, enroll_embeddings, isolated, new_data_key, store_blob,
-};
+use myctx_test_database::{TestDatabase, begin_role_tx, enroll_embeddings, isolated, store_blob};
 use myctx_transfers::{FileStore, FileTransfers};
 use myctx_types::{
     BlobPutResult, BlobRef, EmbeddingProfile, FILE_EXTRACTOR_VERSION, RecordUuid, Sha256Hex,
@@ -380,17 +377,19 @@ allowed_private_hosts = ["127.0.0.1"]
             blob_dir = blob_dir.display(),
         );
 
-        let secrets = RuntimeSecrets {
-            main_key: Some(add_data_key(&ephemeral_admin_pool).await?),
-            ..Default::default()
-        };
-        let mut config = Config::from_toml_and_secrets(&toml, secrets)?;
+        let mut config = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())?;
+        config.server.database_key = Some(Arc::new(add_data_key(&ephemeral_admin_pool).await?));
         config.embeddings.profiles = profiles;
         let config = Arc::new(config);
         config.verify_runtime_prereqs()?;
         let pools = DbPools::connect(&pool_options(&config)?).await?;
         // Without the checks of a start, because each test makes a server.
-        let keys = open_data_key(&ephemeral_admin_pool, config.secrets.main_key.as_ref()).await?;
+        let keys = open_data_key(
+            &ephemeral_admin_pool,
+            config.server.database_key.as_deref(),
+            myctx_schema::KeyUse::Check,
+        )
+        .await?;
         let registry = Arc::new(open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
@@ -898,15 +897,14 @@ pub struct NewFile<'a> {
     pub attach_to: Option<Uuid>,
 }
 
-/// Give the database a key, and return the main key that opens it.
-pub async fn add_data_key(admin: &PgPool) -> Result<AgeIdentities> {
-    let (key, _, main_key) = new_data_key()?;
-    sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
-        .bind(key.sealed)
-        .bind(key.proof)
+/// Register a disposable database key and simulate the owner's proof.
+async fn add_data_key(admin: &PgPool) -> Result<myctx_types::DatabaseKey> {
+    let key = myctx_types::DatabaseKey::generate();
+    open_data_key(admin, Some(&key), myctx_schema::KeyUse::Startup).await?;
+    sqlx::query("UPDATE mcp.database_key_id SET copy_proved = true")
         .execute(admin)
         .await?;
-    Ok(main_key)
+    Ok(key)
 }
 
 /// What the database gets as the text and the encrypted text of a record.

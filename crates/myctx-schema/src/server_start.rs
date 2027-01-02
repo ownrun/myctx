@@ -7,14 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use myctx_age_keys::AgeIdentities;
 use myctx_sealing::Keys;
 use myctx_secret::SecretText;
+use myctx_types::DatabaseKey;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 use crate::access_rules::check_access;
-use crate::data_key::open_data_key;
+use crate::data_key::{KeyUse, open_data_key};
 use crate::upgrade::check_version;
 
 /// PostgreSQL is unavailable for the startup checks. The driver error can contain a password.
@@ -68,7 +68,8 @@ fn unreachable(error: &sqlx::Error, unix_socket: bool) -> bool {
 /// login of the server.
 pub async fn check_and_open_keys(
     url: &SecretText,
-    main_key: Option<&AgeIdentities>,
+    database_key: Option<&DatabaseKey>,
+    usage: KeyUse,
 ) -> Result<Keys> {
     let options: PgConnectOptions = url
         .expose()
@@ -107,7 +108,7 @@ pub async fn check_and_open_keys(
         .connect_with(options)
         .await
         .map_err(|error| connection_error(error, unix_socket, refused.load(Ordering::Relaxed)))?;
-    let keys = check_and_open(&db, main_key).await;
+    let keys = check_and_open(&db, database_key, usage).await;
     db.close().await;
     keys.map_err(|error| {
         if !refused.load(Ordering::Relaxed)
@@ -122,14 +123,17 @@ pub async fn check_and_open_keys(
     })
 }
 
-async fn check_and_open(db: &PgPool, main_key: Option<&AgeIdentities>) -> Result<Keys> {
+async fn check_and_open(
+    db: &PgPool,
+    database_key: Option<&DatabaseKey>,
+    usage: KeyUse,
+) -> Result<Keys> {
     // An upgrade saves the version and a new key together. Reading the key first could miss it.
     check_version(db).await?;
-    let keys = open_data_key(db, main_key)
-        .await
-        .context("failed to open the data key")?;
     check_access(db).await?;
-    Ok(keys)
+    open_data_key(db, database_key, usage)
+        .await
+        .context("failed to check the database key")
 }
 
 #[cfg(test)]

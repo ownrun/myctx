@@ -1,19 +1,18 @@
 use std::io::{self, Read as _};
 
 use age::{DecryptError, Decryptor, EncryptError, Encryptor};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use hkdf::{Hkdf, InvalidLength};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use jiff::Timestamp;
 use myctx_age_keys::{AgeIdentities, AgePrivateKey, AgeRecipient, AgeRecipientError};
-use myctx_secret::{SecretBytes, SecretKey, SecretText, expose_in_json};
+use myctx_secret::{SecretBytes, SecretText, expose_in_json};
+use myctx_types::DatabaseKey;
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::data_key::{DataKey, KeyBytes, derive_key};
+use crate::data_key::{DataKey, derive_key};
 
 const FORMAT: u32 = 1;
 /// Far more than a sealed key needs.
@@ -61,7 +60,7 @@ pub struct OpenedKey {
     pub created_at: Timestamp,
     /// The main key, and the restore key behind it if there is one.
     pub recipients: Vec<AgeRecipient>,
-    bytes: KeyBytes,
+    bytes: DatabaseKey,
 }
 
 /// The bytes of the key in Base64.
@@ -90,7 +89,7 @@ impl SealedKey {
         main: &AgeIdentities,
         restore: Option<&AgeRecipient>,
     ) -> Result<(Self, OpenedKey), SealedKeyError> {
-        let bytes = KeyBytes::new(SecretKey::generate());
+        let bytes = DatabaseKey::generate();
         Self::seal(&bytes, Timestamp::now(), main, restore)
     }
 
@@ -146,11 +145,8 @@ impl SealedKey {
             recipients,
             key,
         } = serde_json::from_slice(&json).map_err(wrong)?;
-        let bytes = key
-            .as_ref()
-            .expose_to(|key| STANDARD.decode(key).ok()?.try_into().ok())
-            .map(KeyBytes::new)
-            .ok_or(SealedKeyError::Damaged(None))?;
+        let bytes =
+            DatabaseKey::parse(key.as_ref()).map_err(|_secret| SealedKeyError::Damaged(None))?;
         Ok(OpenedKey {
             key: DataKey::new(&bytes)?,
             created_at,
@@ -161,7 +157,7 @@ impl SealedKey {
 
     /// Also reads back what it sealed, because a key that does not open would lose everything that it encrypts.
     fn seal(
-        key: &KeyBytes,
+        key: &DatabaseKey,
         created_at: Timestamp,
         main: &AgeIdentities,
         restore: Option<&AgeRecipient>,
@@ -179,7 +175,7 @@ impl SealedKey {
             version: FORMAT,
             created_at,
             recipients,
-            key: KeyText::new(key.as_ref().expose_to(|key| STANDARD.encode(key).into())),
+            key: KeyText::new(key.encode()),
         }
         .encrypt()?;
         let proof = proof(secret, &sealed)?.expose().to_vec();
@@ -190,6 +186,11 @@ impl SealedKey {
 }
 
 impl OpenedKey {
+    /// The original database key for the move out of the database.
+    pub fn database_key(&self) -> &DatabaseKey {
+        &self.bytes
+    }
+
     /// Without one, the main key is the only key that opens it. Then it must not encrypt a text, because nothing brings
     /// a text back after the main key is lost.
     pub fn restore_key(&self) -> Option<&AgeRecipient> {
@@ -319,6 +320,10 @@ mod tests {
             opened.key.open_text(record, &text)?.as_ref().expose(),
             "DEMO"
         );
+        let external = DatabaseKey::parse(&opened.database_key().encode())?;
+        let external = DataKey::new(&external)?;
+        assert_eq!(external.id(), opened.key.id());
+        assert_eq!(external.open_text(record, &text)?.as_ref().expose(), "DEMO");
         assert_eq!(opened.created_at, "2026-12-27T00:00:00Z".parse()?);
         assert_eq!(opened.recipients, [main.public, restore.public.clone()]);
         let with_restore = saved.open_with_restore_key(&restore.opens)?;
@@ -352,7 +357,7 @@ mod tests {
     fn the_contents_stay_the_same() -> Result<()> {
         let (main, restore) = (fixed_person(1)?, fixed_person(2)?);
         let (sealed_now, _) = SealedKey::seal(
-            &KeyBytes::new(vec![7; 32].try_into()?),
+            &DatabaseKey::new(vec![7; 32].try_into()?),
             "2026-12-27T00:00:00Z".parse()?,
             &main.opens,
             Some(&restore.public),

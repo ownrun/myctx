@@ -39,16 +39,26 @@ async fn an_upgrade_keeps_what_people_saved_and_who_may_open_it() -> Result<()> 
     let (note, file) = save().await?;
 
     compose(&old, "down", b"")?;
-    let new = Settings::from([
-        ("MYCTX_MAIN_KEY", main_key.private),
-        ("MYCTX_RESTORE_RECIPIENT", restore_key.public),
-    ]);
+    let mut new = Settings::new();
     // The roles belong to the cluster. Rename them while all clients are stopped.
     compose(&new, "up -d --wait --wait-timeout 120 postgres", b"")?;
     compose(
         &new,
         "exec -T postgres psql -X -U postgres -d postgres -v ON_ERROR_STOP=1",
         include_bytes!("../../myctx-schema/sql/rename_roles.sql"),
+    )?;
+    let export = "run --rm -T bootstrap db key export --old-main-key-file /dev/stdin";
+    let key = String::from_utf8(compose(&new, export, main_key.private.as_bytes())?)?;
+    let config = CONFIG.replacen(
+        "[server]",
+        &format!("[server]\ndatabase_key = {:?}", key.trim()),
+        1,
+    );
+    new.insert("MYCTX_CONFIG_TOML", config);
+    compose(
+        &new,
+        "run --rm -T bootstrap db migrate --restore-key-file /dev/stdin",
+        restore_key.private.as_bytes(),
     )?;
     stack.start_all(&new).await?;
 

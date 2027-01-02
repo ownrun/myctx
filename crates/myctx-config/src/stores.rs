@@ -209,7 +209,6 @@ mod tests {
     fn config(files: &str, identities: HashMap<StoreName, AgeIdentities>) -> Result<Config> {
         let secrets = RuntimeSecrets {
             store_identities: identities,
-            ..Default::default()
         };
         crate::fixtures::test_config("", files, secrets)
     }

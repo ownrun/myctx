@@ -2,15 +2,8 @@
 //!
 //! Never knows: Where it is saved.
 //!
-//! Three keys, each with one role:
-//!
-//! - **The data key** ([`DataKey`]) encrypts the texts of sensitive records, the descriptions of their uploads, and the
-//!   logins and other secrets of connected accounts. It is random, and the database holds it only as a [`SealedKey`], an `age` file
-//!   that the other two keys open. Only a [`SealedKey`] makes and opens it.
-//! - **The main key** opens the data key at each start of the server. It also proves that a server with
-//!   this key sealed it.
-//! - **The restore key** opens the data key if the main key is lost. A person keeps it, and not on the server.
-//!   Without a restore key, myctx makes no data key.
+//! The configured database key gives the [`DataKey`] for texts and logins. The main key and restore key of an
+//! older installation can still open its [`SealedKey`] to move that same key out of the database.
 //!
 //! An encrypted value is a [`SealedValue`]. It belongs to a place and does not open at another one. The place of a text
 //! is its record, so all versions share it. That of a description is its upload, and that of a login or another secret is

@@ -335,7 +335,7 @@ pub fn build_backup_manifest_with_env(
             abs_config_path.display()
         )
     })?;
-    let (files, key_files) = Config::backup_settings(&toml_str).with_context(|| {
+    let (files, mut key_files) = Config::backup_settings(&toml_str).with_context(|| {
         format!(
             "backup-manifest: failed validating [files] in {}",
             abs_config_path.display()
@@ -381,6 +381,12 @@ pub fn build_backup_manifest_with_env(
     // Validate all configured private age identity file env vars and check fail-closed containment
     // against every backup path (both lexical and physical/symlink-resolved).
     let mut identity_entries: Vec<(&str, PathBuf, PathBuf)> = Vec::new();
+    if let Some((_, old)) = env_vars
+        .iter()
+        .find(|(name, path)| *name == "MYCTX_MAIN_KEY_FILE" && !path.trim().is_empty())
+    {
+        key_files.push(Path::new(old.trim()).with_file_name("database_key"));
+    }
     key_files.iter().try_for_each(|path| {
         let name = "key file in config.toml";
         let raw = path.to_str().context("key file path must be UTF-8")?;

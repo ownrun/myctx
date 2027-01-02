@@ -4,14 +4,14 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_sealing::{DataKey, LoginPlace, OpenError, SealedKey, SealedValue};
 use myctx_test_basics::TestTempDir;
 use myctx_test_database::{TestDatabase, describe, isolated, replace_db_and_creds};
 use myctx_types::{
-    ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, MailChangeUuid, RecordUuid,
-    UserId, VersionUuid,
+    ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, DatabaseKey, MailChangeUuid,
+    RecordUuid, UserId, VersionUuid,
 };
 use sqlx::{Connection as _, Executor as _, PgConnection};
 
@@ -100,17 +100,9 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
                 .context("public key")?;
             Ok((file.to_str().context("path")?.to_owned(), public.to_owned()))
         };
-        let (main_file, main_public) = make_key("main")?;
+        let (main_file, _) = make_key("main")?;
         let (restore_file, restore_public) = make_key("restore")?;
         let main_key = ("MYCTX_MAIN_KEY_FILE", main_file.as_str());
-        let same = ("MYCTX_RESTORE_RECIPIENT", main_public.as_str());
-        cli_with(db, &[main_key, same], &migrate, Some("the restore key is the main key"))?;
-        let old_name = ("MYCTX_RECOVERY_RECIPIENT", restore_public.as_str());
-        // There is no such setting, so it must not count as the new name.
-        let no_setting = ("MYCTX_RESTORE_RECIPIENT_FILE", "/gone");
-        cli_with(db, &[main_key, old_name, no_setting], &migrate, Some("MYCTX_RECOVERY_RECIPIENT has a new name"))?;
-        let restore = ("MYCTX_RESTORE_RECIPIENT", restore_public.as_str());
-
         let store = LocalPlaintextBlobStore::open(dir.join("blobs"))?;
         // An earlier version, the current one, a secret file and an archived one.
         let (mut sums, mut sizes, mut places) = (Vec::new(), Vec::new(), Vec::new());
@@ -148,7 +140,17 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
             .await?;
         // PostgreSQL cannot decrypt, so the way back would lose the texts.
         cli_with(db, &[], &["db", "revert", "--to", BEFORE_V0_2_0, "--yes"], Some("Restore the backup"))?;
-        let done = cli_with(db, &[main_key, restore], &migrate, None)?;
+        let database_file = dir.join("database_key");
+        let wrong = DatabaseKey::generate().encode();
+        fs::write(&database_file, wrong.expose())?;
+        fs::set_permissions(&database_file, fs::Permissions::from_mode(0o600))?;
+        let before = describe(&db.admin).await?;
+        let refused = cli_with(db, &[main_key], &migrate, Some("does not match the old sealed key"))?;
+        assert!(!refused.contains(wrong.expose()));
+        assert_eq!(fs::read_to_string(&database_file)?, wrong.expose());
+        assert_eq!(before, describe(&db.admin).await?);
+        fs::remove_file(&database_file)?;
+        let done = cli_with(db, &[main_key], &migrate, None)?;
         assert!(!done.contains("DEMO-"), "{done}");
         let (title, sensitive, text, sealed_text): (String, bool, String, Vec<u8>) = sqlx::query_as(
             "SELECT r.title, r.sensitive, t.body, t.sealed FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
@@ -181,68 +183,23 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
 
         // A later upgrade needs no key, and keeps the data key.
         cli_with(db, &[], &migrate, None)?;
-        let shown = cli_with(db, &[main_key], &["db", "key", "show"], None)?;
-        assert!(shown.contains(&main_public) && shown.contains(&restore_public), "{shown}");
-
-        // A new server has a new key, and the person has the restore key.
-        let (new_file, _) = make_key("new_server")?;
-        let new_key = ("MYCTX_MAIN_KEY_FILE", new_file.as_str());
-        let test = |file| ["db", "key", "test", "--restore-key-file", file];
-        cli_with(db, &[], &test(&restore_file), None)?;
-        cli_with(db, &[], &test(&new_file), Some("does not open the data key"))?;
-        cli_with(db, &[], &test(&main_file), Some("not the restore key"))?;
-        let warned = cli_with(db, &[new_key], &migrate, None)?;
-        assert!(warned.contains("Warning: this main key does not open"), "{warned}");
-        let reseal = ["db", "key", "reseal"];
-        cli_with(db, &[new_key, restore], &reseal, Some("--old-main-key-file"))?;
-        // It would open with the main key alone afterwards.
-        cli_with(db, &[main_key], &reseal, Some("missing --restore-recipient"))?;
-        let with_old = [&reseal[..], &["--old-main-key-file", &main_file]].concat();
-        // Someone who can write to the database put in a key that they know. The old main key notices.
-        let real: (Vec<u8>, Vec<u8>) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
-            .fetch_one(&db.admin)
-            .await?;
-        let (thief, _) = new_identity()?;
-        let (forged, _) = SealedKey::generate(
-            &AgeIdentities::parse(thief.as_ref(), ClassicalKeys::Refused)?,
-            Some(&AgeRecipient::try_new(&main_public)?),
-        )?;
-        let put = async |(sealed, proof): (Vec<u8>, Vec<u8>)| {
-            sqlx::query("UPDATE mcp.database_key SET sealed = $1, proof = $2")
-                .bind(sealed)
-                .bind(proof)
-                .execute(&db.admin)
-                .await
-        };
-        put((forged.sealed, forged.proof)).await?;
-        // Also when the old main key becomes the restore key.
-        let as_restore = [&with_old[..], &["--restore-recipient", &main_public]].concat();
-        cli_with(db, &[new_key], &as_restore, Some("was not sealed by a server with this main key"))?;
-        cli_with(db, &[new_key, restore], &with_old, Some("was not sealed by a server with this main key"))?;
-        put(real).await?;
-        cli_with(db, &[new_key, restore], &with_old, None)?;
-        cli_with(db, &[new_key], &["db", "key", "show"], None)?;
-
-        // Or the old main key is lost, and the restore key is there.
-        let (new_file, _) = make_key("newer_server")?;
-        let new_key = ("MYCTX_MAIN_KEY_FILE", new_file.as_str());
-        let (new_restore_file, new_restore) = make_key("newer_restore")?;
-        let with_restore = [&reseal[..], &["--restore-key-file", &restore_file]].concat();
-        // The restore key can change at the same time.
-        cli_with(db, &[new_key, ("MYCTX_RESTORE_RECIPIENT", &new_restore)], &with_restore, None)?;
-        cli_with(db, &[], &test(&new_restore_file), None)?;
-        // Later it needs a new main key too. Otherwise somebody could put back the row for the old restore key.
-        cli_with(db, &[new_key, restore], &reseal, Some("also needs a new main key"))?;
-        let with_old = [&reseal[..], &["--old-main-key-file", &new_file]].concat();
-        let (new_file, new_public) = make_key("newest_server")?;
-        let new_key = ("MYCTX_MAIN_KEY_FILE", new_file.as_str());
-        cli_with(db, &[new_key, restore], &with_old, None)?;
-        let shown = cli_with(db, &[new_key], &["db", "key", "show"], None)?;
-        assert!(shown.contains(&new_public) && !shown.contains(&main_public), "{shown}");
-        assert_eq!(data_key().await?.id(), key.id());
+        let shown = cli_with(db, &[], &["db", "key", "show"], None)?;
+        assert!(shown.contains(&key.id().to_string()) && shown.contains("Sensitive records: true"));
+        assert!(shown.contains("Copy proved: false"));
+        let remove = ["db", "key", "remove-sealed"];
+        cli_with(db, &[], &remove, Some("run myctx db key prove"))?;
+        let exported = cli_with(db, &[], &["db", "key", "export", "--restore-key-file", &restore_file], None)?;
+        assert_eq!(exported, fs::read_to_string(&database_file)?);
+        let original = DatabaseKey::parse(&exported.as_str().into())?;
+        assert_eq!(DataKey::new(&original)?.id(), key.id());
+        let copy = dir.join("copy");
+        fs::write(&copy, &exported)?;
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o400))?;
+        let prove = ["db", "key", "prove", "--database-key-file", copy.to_str().context("path")?];
+        cli_with(db, &[main_key], &prove, None)?;
         cli_with(db, &[], &["db", "check"], None)?;
 
-        // Somebody else had the main key, so everything gets a new data key.
+        // Somebody else had the main key, so everything gets a new database key.
         let columns: Vec<(String, String)> = sqlx::query_as(
             "SELECT table_schema || '.' || table_name, column_name::text FROM information_schema.columns
              WHERE domain_name = 'sealed_value' AND (table_schema, table_name) IN (
@@ -311,34 +268,37 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
         assert!(SEALED.iter().all(|(table, _)| before.iter().any(|(found, _)| found == table)), "{before:?}");
 
         let replace = ["db", "key", "replace-data-key"];
-        cli_with(db, &[new_key, restore], &replace, Some("this main key opens the present data key"))?;
-        let (last_file, last_public) = make_key("last_server")?;
-        let last_key = ("MYCTX_MAIN_KEY_FILE", last_file.as_str());
-        cli_with(db, &[last_key, restore], &replace, Some("--old-main-key-file"))?;
-        let with_old = [&replace[..], &["--old-main-key-file", &new_file]].concat();
-        cli_with(db, &[last_key], &with_old, Some("missing --restore-recipient"))?;
-        let old_main = ("MYCTX_RESTORE_RECIPIENT", new_public.as_str());
-        cli_with(db, &[last_key, old_main], &with_old, Some("this restore key is the old main key"))?;
+        let next = DatabaseKey::generate();
+        let pair = format!("{}\n{}", next.encode().expose(), original.encode().expose());
+        let config = format!("[server]\ndatabase_key = {pair:?}\n");
+        let settings = [("MYCTX_CONFIG_TOML", config.as_str())];
+        let show = ["db", "key", "show"];
+        assert!(cli_with(db, &settings, &show, None)?.contains("second key"));
+        // Until the old variable is removed, show and replacement must find the same pair.
+        fs::write(&database_file, &pair)?;
+        assert!(cli_with(db, &[main_key], &show, None)?.contains("second key"));
         let server = PgConnection::connect(&db.owner_url).await?;
-        cli_with(db, &[last_key, restore], &with_old, Some("another program uses this database"))?;
+        cli_with(db, &settings, &replace, Some("another program uses this database"))?;
         server.close().await?;
         // The uploads come last, so the texts and logins were encrypted again before this stops.
         let damage = "UPDATE mcp.blob_uploads SET sealed_description = set_byte(sealed_description, 40, get_byte(sealed_description, 40) # 1)";
         db.admin.execute(damage).await?;
-        cli_with(db, &[last_key, restore], &with_old, Some("the description of the upload"))?;
+        cli_with(db, &settings, &replace, Some("the description of the upload"))?;
         db.admin.execute(damage).await?;
         assert_eq!((values().await?, links().await?), (before.clone(), 1));
-        cli_with(db, &[new_key], &["db", "key", "show"], None)?;
-
-        let old_row: (Vec<u8>, Vec<u8>) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
-            .fetch_one(&db.admin)
-            .await?;
-        let done = cli_with(db, &[last_key, restore], &with_old, None)?;
+        assert!(cli_with(db, &settings, &show, None)?.contains("second key"));
+        let done = cli_with(db, &[main_key], &replace, None)?;
         assert!(done.contains("1 logins, 1 uploads and 1 moved mails") && !done.contains("DEMO-"), "{done}");
-        let shown = cli_with(db, &[last_key], &["db", "key", "show"], None)?;
-        assert!(shown.contains(&last_public) && shown.contains(&restore_public), "{shown}");
+        let shown = cli_with(db, &settings, &show, None)?;
+        assert!(shown.contains("first key") && shown.contains("Copy proved: false"));
+        assert!(!shown.contains(next.encode().expose()));
+        let fallback = cli_with(db, &[main_key], &show, None)?;
+        assert!(fallback.contains("first key"));
+        assert!(!fallback.contains(next.encode().expose()));
+        assert!(!fallback.contains(original.encode().expose()));
+        cli_with(db, &[], &remove, Some("run myctx db key prove"))?;
         let old = key;
-        let key = data_key().await?;
+        let key = DataKey::new(&next)?;
         assert_ne!(key.id(), old.id());
         assert!(!versions_before.is_empty());
         assert_eq!((versions(&key).await?, links().await?), (versions_before, 0));
@@ -385,19 +345,18 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
             .await?;
         let text = key.open_text(RecordUuid::parse(DOCUMENT)?, &SealedValue::try_new(text)?)?;
         assert!(text.as_ref().expose().contains("DEMO-maple-42"));
-        // Somebody puts the row with the leaked key back.
-        let new_row: (Vec<u8>, Vec<u8>) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
-            .fetch_one(&db.admin)
-            .await?;
-        put(old_row).await?;
-        cli_with(db, &[last_key], &["db", "key", "show"], Some("was not sealed by a server with this main key"))?;
-        put(new_row).await?;
-        // It can leak again.
-        let (again_file, _) = make_key("again_server")?;
-        let again_key = ("MYCTX_MAIN_KEY_FILE", again_file.as_str());
-        let with_last = [&replace[..], &["--old-main-key-file", &last_file]].concat();
-        cli_with(db, &[again_key, restore], &with_last, None)?;
-        cli_with(db, &[again_key], &["db", "key", "show"], None)?;
+        // The old sealed key can still be exported, but cannot replace the active ID.
+        assert_eq!(data_key().await?.id(), old.id());
+        cli_with(db, &settings, &replace, Some("second key must match"))?;
+        let next_config = format!("[server]\ndatabase_key = {:?}\n", next.encode().expose());
+        let settings = [("MYCTX_CONFIG_TOML", next_config.as_str())];
+        cli_with(db, &settings, &prove, Some("copy does not match"))?;
+        let new_copy = dir.join("new-copy");
+        fs::write(&new_copy, next.encode().expose())?;
+        fs::set_permissions(&new_copy, fs::Permissions::from_mode(0o400))?;
+        cli_with(db, &settings, &["db", "key", "prove", "--database-key-file", new_copy.to_str().context("path")?], None)?;
+        cli_with(db, &[], &remove, None)?;
+        assert!(data_key().await.is_err());
         cli_with(db, &[], &["db", "check"], None)?;
 
         // The clean-up needs the store of an unfinished upload, and this one never existed.
@@ -412,17 +371,11 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
         assert!(gc.contains("0 records and 0 earlier versions"), "{gc}");
         assert!(gc.contains("\"referenced\": 4") && gc.contains("\"deleted\": 0"), "{gc}");
 
-        // A restore that forgot the key must not end with another one.
-        db.admin.execute("DELETE FROM mcp.database_key").await?;
-        cli_with(db, &[new_key, restore], &migrate, Some("Restore that row from a backup"))?;
-
-        // If nothing is encrypted any more, a new data key works also after one was replaced.
-        db.admin.execute("TRUNCATE context.records, ingest.connected_accounts, mcp.blob_uploads CASCADE").await?;
-        cli_with(db, &[new_key, restore], &migrate, None)?;
-        let rule: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_constraint WHERE conname = 'sealed_value_data_key'")
-            .fetch_one(&db.admin)
-            .await?;
-        assert_eq!(rule, 0);
+        // A partial restore must not let a server claim the remaining ciphertext.
+        db.admin.execute("DELETE FROM mcp.database_key_id").await?;
+        let error = myctx_schema::open_data_key(&db.admin, Some(&original), myctx_schema::KeyUse::Startup)
+            .await.err().context("claimed an incomplete restore")?;
+        assert!(format!("{error:#}").contains("Restore the ID from backup"));
         Ok(())
     })
     .await
@@ -442,17 +395,21 @@ async fn a_database_from_before_v0_2_0_is_refused_before_anything_changes() -> R
             None,
         )?;
         let dir = TestTempDir::new("cli-too-old")?;
-        let main_file = dir.join("main_key");
-        // The setup makes a main key if this file is missing.
-        let main_key = ("MYCTX_MAIN_KEY_FILE", main_file.to_str().context("path")?);
+        let file = dir.join("database_key");
+        let migrate = [
+            "db",
+            "migrate",
+            "--create-database-key-file",
+            file.to_str().context("path")?,
+        ];
         let refuse = async |db: &TestDatabase| -> Result<()> {
             let before = describe(&db.admin).await?;
-            cli_with(db, &[main_key], &["db", "migrate"], Some(TOO_OLD))?;
+            cli_with(db, &[], &migrate, Some(TOO_OLD))?;
             assert!(
                 before == describe(&db.admin).await?,
                 "changed something before it refused"
             );
-            assert!(!main_file.exists(), "made a key before it refused");
+            assert!(!file.exists(), "made a key before it refused");
             Ok(())
         };
         refuse(db).await?;

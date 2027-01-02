@@ -633,7 +633,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             personal_documents: MergePersonalDocumentsPolicy::Move,
             dry_run: false,
         },
-        env.config.secrets.main_key.as_ref(),
+        env.config.server.database_key.as_deref(),
         &mock_connectors(),
     )
     .await;
@@ -754,7 +754,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             personal_documents: MergePersonalDocumentsPolicy::Move,
             dry_run: true,
         },
-        env.config.secrets.main_key.as_ref(),
+        env.config.server.database_key.as_deref(),
         &mock_connectors(),
     )
     .await?;
@@ -803,7 +803,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             personal_documents: MergePersonalDocumentsPolicy::Move,
             dry_run: false,
         },
-        env.config.secrets.main_key.as_ref(),
+        env.config.server.database_key.as_deref(),
         &mock_connectors(),
     )
     .await?;

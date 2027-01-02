@@ -235,10 +235,7 @@ max_proxied_chunks_per_part = 16
         rauthy = env.rauthy.addr,
     );
 
-    let secrets = RuntimeSecrets {
-        store_identities,
-        ..Default::default()
-    };
+    let secrets = RuntimeSecrets { store_identities };
 
     Config::from_toml_and_secrets(&toml, secrets)
 }

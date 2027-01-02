@@ -43,7 +43,7 @@ pub(super) async fn lock_alone(tx: &mut PgConnection) -> Result<()> {
         if alone {
             tx.execute("SET LOCAL lock_timeout = '5s'").await?;
             tx.execute(
-                "LOCK TABLE mcp.database_key, context.record_texts, context.record_versions, context.record_imports,
+                "LOCK TABLE mcp.database_key_id, mcp.database_key, context.record_texts, context.record_versions, context.record_imports,
                    ingest.connected_accounts, ingest.password_lists, ingest.password_sign_ins, ingest.mail_changes, mcp.blob_uploads,
                    mcp.file_links
                  IN ACCESS EXCLUSIVE MODE",

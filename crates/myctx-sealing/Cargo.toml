@@ -3,11 +3,10 @@ name = "myctx-sealing"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "The data key of myctx: encrypts sensitive texts and logins, and is sealed for the main and restore keys"
+description = "The data key of myctx: encrypts sensitive texts and logins, and opens legacy sealed keys"
 
 [dependencies]
 age = { workspace = true }
-base64 = { workspace = true }
 chacha20poly1305 = { workspace = true }
 hex = { workspace = true }
 hkdf = { workspace = true }

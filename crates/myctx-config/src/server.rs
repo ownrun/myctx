@@ -1,12 +1,16 @@
 use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_secret::SecretText;
+use myctx_types::DatabaseKey;
 use nutype::nutype;
 use serde::Deserialize;
 use url::{Origin, Url};
 
+use crate::encrypted::KeySource;
 use crate::entered::{
     AddressRefused, https_or_this_machine, no_login, no_path, no_query_or_fragment, url,
     web_address, without_repeats, without_slashes_at_the_end,
@@ -82,6 +86,7 @@ struct ServerOriginsConfig {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawServerConfig {
     pub(crate) db_url: Option<SecretSetting>,
+    pub(crate) database_key: Option<KeySource>,
     #[serde(default = "default_bind_addr")]
     pub(crate) bind_addr: SocketAddr,
     pub(crate) public_base_url: Option<PublicBaseUrl>,
@@ -153,6 +158,7 @@ fn default_trash_days() -> u16 {
 pub struct ServerConfig {
     /// The commands of the database owner have an address of their own and do without this one.
     pub db_url: Option<SecretText>,
+    pub database_key: Option<Arc<DatabaseKey>>,
     pub bind_addr: SocketAddr,
     pub public_base_url: PublicBaseUrl,
     /// Answer MCP `initialize` and `tools/list` without a token. Tool calls still require one.
@@ -190,7 +196,48 @@ impl ServerConfig {
     }
 }
 
-pub(crate) fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
+impl crate::Config {
+    /// During the move, the database key is next to the old main key. Never interpret a key as a path.
+    pub fn old_main_key_file() -> Result<Option<PathBuf>> {
+        let Some(file) = std::env::var_os("MYCTX_MAIN_KEY_FILE").filter(|v| !v.is_empty()) else {
+            return Ok(None);
+        };
+        let path = PathBuf::from(file);
+        anyhow::ensure!(
+            path.is_absolute() && path.file_name().is_some(),
+            "MYCTX_MAIN_KEY_FILE must name an absolute path"
+        );
+        Ok(Some(path))
+    }
+
+    /// Read the key as at startup, without requiring settings for unrelated services.
+    pub fn load_database_key() -> Result<Option<DatabaseKey>> {
+        let (source, encrypted) = Self::database_key_source()?.unwrap_or_default();
+        read_database_key(source, encrypted)
+    }
+}
+
+fn read_database_key(source: Option<KeySource>, encrypted: bool) -> Result<Option<DatabaseKey>> {
+    let source = match (source, crate::Config::old_main_key_file()?) {
+        (None, Some(old)) if !encrypted => {
+            tracing::warn!(
+                "set server.database_key to the database_key file beside the old main key and unset MYCTX_MAIN_KEY_FILE"
+            );
+            KeySource::File {
+                file: old.with_file_name("database_key"),
+            }
+        }
+        (_, Some(_)) => anyhow::bail!("unset MYCTX_MAIN_KEY_FILE and use server.database_key"),
+        (Some(source), None) => source,
+        (None, None) => return Ok(None),
+    };
+    let text = source.read().context("cannot read server.database_key")?;
+    Ok(Some(
+        DatabaseKey::parse(&text).context("invalid server.database_key")?,
+    ))
+}
+
+pub(crate) fn resolve_raw_server(raw: RawServerConfig, encrypted: bool) -> Result<ServerConfig> {
     let bundled = match raw.origins.base {
         OriginsBase::Bundled => DEFAULT_ALLOWED_ORIGINS,
         OriginsBase::None => &[],
@@ -215,6 +262,7 @@ pub(crate) fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
 
     Ok(ServerConfig {
         db_url,
+        database_key: read_database_key(raw.database_key, encrypted)?.map(Arc::new),
         bind_addr: raw.bind_addr,
         public_base_url: raw
             .public_base_url

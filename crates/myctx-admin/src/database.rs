@@ -6,13 +6,13 @@ use myctx_connector_host::Connectors;
 use myctx_database::options::DatabaseLogin;
 pub use myctx_database::options::DatabaseUrl;
 use myctx_schema::{
-    MIGRATOR, SETUP_SQL, UpgradeKey, applied_migrations, check_access, check_version,
-    refuse_old_database, up_migrations,
+    MIGRATOR, SETUP_SQL, applied_migrations, check_access, check_version, refuse_old_database,
+    up_migrations,
 };
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
-use crate::data_key::{KeyArgs, RestoreRecipientArg, add_restore_key, cmd_key, key_for_upgrade};
+use crate::data_key::{KeyArgs, OldKeyArg, cmd_key, key_for_upgrade};
 use crate::database::provision::{BootstrapArgs, cmd_bootstrap};
 use crate::owner::assert_owner;
 
@@ -47,7 +47,7 @@ pub enum DbCommand {
     SetupSql,
     /// Show applied and pending sqlx migrations
     Status,
-    /// Make, show, test, reseal or replace the key for sensitive records and logins
+    /// Make, show, prove, export or replace the key for sensitive records and logins
     Key(KeyArgs),
     /// Check the version, the roles, their rights and the access rules. Exits nonzero if something is wrong
     Check,
@@ -64,7 +64,7 @@ impl DbCommand {
                 Ok(())
             }
             Self::Migrate(args) => {
-                with_owner_pool(async |pool| cmd_migrate(pool, &args.restore).await).await
+                with_owner_pool(async |pool| cmd_migrate(pool, &args).await).await
             }
             Self::Key(args) => cmd_key(args, connected_accounts).await,
             Self::Status => with_owner_pool(cmd_status).await,
@@ -74,10 +74,13 @@ impl DbCommand {
     }
 }
 
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone, Default, Args)]
 pub struct MigrateArgs {
     #[command(flatten)]
-    restore: RestoreRecipientArg,
+    old: OldKeyArg,
+    /// On a fresh installation, write a new private database key here without replacing an existing file
+    #[arg(long)]
+    create_database_key_file: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -183,16 +186,14 @@ async fn refuse_old_roles(conn: &mut sqlx::PgConnection) -> Result<()> {
     Ok(())
 }
 
-pub async fn cmd_migrate(pool: &PgPool, restore: &RestoreRecipientArg) -> Result<()> {
+pub async fn cmd_migrate(pool: &PgPool, args: &MigrateArgs) -> Result<()> {
     let mut conn = pool.acquire().await?.detach();
-    // This comes first, because the next step can make a file with a main key.
+    // This comes first, because the next step can make a file with a database key.
     refuse_old_roles(&mut conn).await?;
     refuse_old_database(&mut conn).await?;
-    let key = key_for_upgrade(pool, restore).await?;
+    let key = key_for_upgrade(pool, &args.old, args.create_database_key_file.as_deref()).await?;
     myctx_schema::migrate(conn, key.as_ref()).await?;
     println!("Migrations and access rules are up to date.");
-    let made_key = matches!(key, Some(UpgradeKey::New(_)));
-    add_restore_key(pool, restore, made_key).await?;
     cmd_status(pool).await
 }
 

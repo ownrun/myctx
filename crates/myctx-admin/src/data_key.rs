@@ -1,53 +1,27 @@
-//! The key for sensitive texts and logins, which the database holds sealed for the main key and the restore key.
+//! Manage the database key and move a legacy key without changing the encrypted values.
 use std::fs::File;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
-use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
-use myctx_config::{load_main_key, missing_main_key_file, refuse_old_name};
+use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
+use myctx_config::{Config, KeySource, read_secret_file};
 use myctx_connector_host::Connectors;
 use myctx_schema::{UpgradeKey, allow_all_keys, allow_only_key, check_version};
-use myctx_sealing::Keys;
-use myctx_sealing::{OpenedKey, SealedKey, SealedKeyError};
+use myctx_sealing::{DataKey, Keys, OpenedKey, SealedKey};
 use myctx_secret::SecretText;
-use sqlx::{Executor as _, PgExecutor, PgPool};
+use myctx_types::DatabaseKey;
+use sqlx::{Executor as _, PgPool};
 use tempfile::NamedTempFile;
 
-use crate::database::{connect_same_version, owner_pool_options, resolve_owner_database_url};
-use crate::key_file::read_identities;
+use crate::database::{
+    connect, connect_same_version, owner_pool_options, resolve_owner_database_url,
+};
 use crate::owner::{OwnerTx, assert_owner, begin_owner_tx};
 
 mod encrypt_again;
-use encrypt_again::{encrypt_again, lock_alone};
-
-#[derive(Debug, Clone, Default, Args)]
-pub struct RestoreRecipientArg {
-    /// The public part (age1pq...) of the restore key. `myctx db key new` makes one. Whoever has the private part
-    /// can open every sensitive record without the server, so keep it offline.
-    // Someone can put the private key there by mistake.
-    #[arg(long, env = "MYCTX_RESTORE_RECIPIENT", hide_env_values = true)]
-    restore_recipient: Option<String>,
-}
-
-impl RestoreRecipientArg {
-    fn parse(&self) -> Result<Option<AgeRecipient>> {
-        let given = self.restore_recipient.as_deref().map(str::trim);
-        let Some(raw) = given.filter(|raw| !raw.is_empty()) else {
-            refuse_old_name(
-                "MYCTX_RECOVERY_RECIPIENT",
-                "MYCTX_RESTORE_RECIPIENT",
-                &[""],
-                |name| std::env::var(name).ok(),
-            )?;
-            return Ok(None);
-        };
-        AgeRecipient::try_new_pq(raw)
-            .context("invalid --restore-recipient or MYCTX_RESTORE_RECIPIENT")
-            .map(Some)
-    }
-}
+use crate::data_key::encrypt_again::{encrypt_again, lock_alone};
 
 #[derive(Debug, Clone, Args)]
 pub struct KeyArgs {
@@ -57,397 +31,415 @@ pub struct KeyArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 enum KeyAction {
-    /// Print a new private key with its public part. Make one as the main key and one as the restore key
+    /// Print a new post-quantum age private key with its public part
     New,
-    /// Show which keys open the data key. Needs the main key
+    /// Print a new database key. Save an offline copy before using it
+    NewDataKey,
+    /// Show the saved database key ID and the status of the proof
     Show,
-    /// Check that a restore key opens the data key. Do this once a year
+    /// Print the old sealed database key for the move to server.database_key
+    Export(OldKeyArg),
+    /// Test the old restore key without printing the database key
     Test {
-        /// File with the private restore key that only you can read
         #[arg(long)]
         restore_key_file: PathBuf,
     },
-    /// Seal the data key for the present main key and a restore key, after one of them was replaced
-    ///
-    /// Texts and logins stay as they are. Restart the server afterwards. This does not lock out someone who has opened the
-    /// data key with a stolen key: they can open every copy of the database, also later ones. `replace-data-key` does.
-    Reseal {
-        #[command(flatten)]
-        restore: RestoreRecipientArg,
-        #[command(flatten)]
-        old: OldKeyArg,
+    /// Prove an offline copy and allow sensitive records after restart
+    Prove {
+        /// The offline copy for a plain config. For an encrypted key use --key-file instead
+        #[arg(long)]
+        database_key_file: Option<PathBuf>,
     },
-    /// Make a new data key and encrypt all sensitive texts and logins again, after somebody else had one of the keys
-    ///
-    /// Stop the server and the worker first, and make a new main key. If the restore key leaked, make a new one too. If
-    /// this stops before the end, nothing has changed. Copies and backups from before still open with the old keys.
-    ReplaceDataKey {
-        #[command(flatten)]
-        restore: RestoreRecipientArg,
-        #[command(flatten)]
-        old: OldKeyArg,
-    },
+    /// Remove the legacy sealed copy after proving a copy of the database key
+    RemoveSealed,
+    /// Stop the server and worker first. Put the new key above the old one in server.database_key
+    ReplaceDataKey,
+    #[command(hide = true)]
+    Reseal,
 }
 
-/// What opens the present data key if the main key is a new one.
-#[derive(Debug, Clone, Args)]
-struct OldKeyArg {
-    /// File with the old main key, if it was replaced
+#[derive(Debug, Clone, Default, Args)]
+pub struct OldKeyArg {
+    /// For the move from a database with a sealed key, the old main key
     #[arg(long)]
     old_main_key_file: Option<PathBuf>,
-    /// File with the private restore key, if the old main key is lost. Nothing shows then whether someone has
-    /// replaced the key in the database
+    /// For the same move if the old main key is lost, the private restore key
     #[arg(long, conflicts_with = "old_main_key_file")]
     restore_key_file: Option<PathBuf>,
 }
 
 impl OldKeyArg {
-    fn open(&self, sealed: &SealedKey, main: &AgeIdentities) -> Result<OpenedKey> {
-        if let Some(file) = &self.restore_key_file {
-            let restore = read_identities("--restore-key-file", file, ClassicalKeys::Refused)?;
-            return open_with_restore_key(sealed, &restore);
+    fn open(&self, sealed: &SealedKey) -> Result<OpenedKey> {
+        let read = |path: &Path| -> Result<AgeIdentities> {
+            let text = read_secret_file(path).context("cannot read the old key file")?;
+            Ok(AgeIdentities::parse(&text, ClassicalKeys::Refused)?)
+        };
+        if let Some(path) = &self.restore_key_file {
+            return Ok(sealed.open_with_restore_key(&read(path)?)?);
         }
-        let old = self
+        let file = self
             .old_main_key_file
-            .as_ref()
-            .map(|file| read_identities("--old-main-key-file", file, ClassicalKeys::Refused))
-            .transpose()?;
-        // This fails if someone has replaced the key in the database.
-        sealed.open(old.as_ref().unwrap_or(main)).context(
-            "this main key does not open the data key. Name the old one with --old-main-key-file, or the restore key with --restore-key-file",
-        )
+            .as_deref()
+            .context("use --old-main-key-file or --restore-key-file to open the old sealed key")?;
+        Ok(sealed.open(&read(file)?)?)
     }
 }
 
-/// Otherwise the data key would silently open with one key less.
-fn require_restore_key(restore: Option<&AgeRecipient>, opened: &OpenedKey) -> Result<()> {
-    anyhow::ensure!(
-        restore.is_some() || opened.restore_key().is_none(),
-        "missing --restore-recipient or MYCTX_RESTORE_RECIPIENT"
-    );
-    Ok(())
-}
+const MOVE: &str = "run myctx db key export with --old-main-key-file or --restore-key-file, set server.database_key and run the upgrade with the same option";
+const NO_KEY: &str = "no database key ID yet. Start the server with server.database_key first";
 
-const NO_KEY: &str = "this database has no key yet. `myctx db migrate` makes one";
-
-fn main_identities() -> Result<AgeIdentities> {
-    load_main_key()?.context("missing MYCTX_MAIN_KEY_FILE or MYCTX_MAIN_KEY")
-}
-
-async fn sealed_key(db: impl PgExecutor<'_>) -> Result<Option<SealedKey>> {
+async fn sealed_key(pool: &PgPool) -> Result<Option<SealedKey>> {
     let row: Option<(Vec<u8>, Vec<u8>)> =
         sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
-            .fetch_optional(db)
+            .fetch_optional(pool)
             .await?;
     Ok(row.map(|(sealed, proof)| SealedKey { sealed, proof }))
 }
 
-/// A new private key, as the settings for a file with a key take it.
-fn new_key_file() -> Result<SecretText> {
-    let (private, public) = new_identity()?;
-    Ok(format!("# public key: {public}\n{}\n", private.as_ref().expose()).into())
+/// Publish a whole private file without overwriting another job's result. Read the winner back.
+fn move_to_file(old: &Path, key: &DatabaseKey) -> Result<DatabaseKey> {
+    let folder = old
+        .parent()
+        .context("missing folder for MYCTX_MAIN_KEY_FILE")?;
+    let file = old.with_file_name("database_key");
+    let original = old.metadata()?;
+    anyhow::ensure!(
+        original.is_file(),
+        "the old main key must be a regular file"
+    );
+    let new = NamedTempFile::new_in(folder)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        anyhow::ensure!(
+            original.uid() == new.as_file().metadata()?.uid() && original.mode() & 0o077 == 0,
+            "the old main key must be private and belong to the user running the upgrade"
+        );
+        new.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(original.mode() & 0o700))?;
+    }
+    publish(new, folder, &file, key)?;
+    let found = file.symlink_metadata()?;
+    anyhow::ensure!(found.is_file(), "database_key must be a regular file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+
+        anyhow::ensure!(
+            found.uid() == original.uid() && found.mode() & 0o777 == original.mode() & 0o777,
+            "database_key must have the owner and permissions of the old main key"
+        );
+    }
+    Ok(DatabaseKey::parse(&read_secret_file(&file)?)?)
 }
 
-/// Several setup jobs can run at the same time. The first key that gets the name counts for all of them, and nobody
-/// reads half of a file.
-fn make_main_key(file: &Path) -> Result<()> {
-    let folder = file
-        .parent()
-        .filter(|folder| !folder.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    // Only its owner can read it.
-    let mut new = NamedTempFile::new_in(folder)?;
-    new.write_all(new_key_file()?.expose().as_bytes())?;
+fn publish(mut new: NamedTempFile, folder: &Path, file: &Path, key: &DatabaseKey) -> Result<()> {
+    key.encode().expose_to(|text| writeln!(new, "{text}"))?;
     new.as_file().sync_all()?;
     match new.persist_noclobber(file) {
-        Ok(_) => println!("Made the main key in {}.", file.display()),
+        Ok(_) => {}
         Err(err) if err.error.kind() == ErrorKind::AlreadyExists => {}
         Err(err) => return Err(err.error.into()),
     }
-    // The database gets a data key that only this file opens, so the file must not be lost with the power. The job that
-    // made the file may not have come so far yet.
     File::open(folder)?.sync_all()?;
     Ok(())
 }
 
-/// A new key for a database without one, if there is a main key. It also makes that one if the settings name a file
-/// for it. Otherwise the key that the database has, if the main key opens it.
-pub(super) async fn key_for_upgrade(
+fn initial_key(file: &Path) -> Result<()> {
+    anyhow::ensure!(
+        file.is_absolute(),
+        "--create-database-key-file needs an absolute path"
+    );
+    let folder = file
+        .parent()
+        .context("missing folder for the database key")?;
+    publish(
+        NamedTempFile::new_in(folder)?,
+        folder,
+        file,
+        &DatabaseKey::generate(),
+    )?;
+    anyhow::ensure!(
+        file.symlink_metadata()?.is_file(),
+        "expected a regular database key file"
+    );
+    DatabaseKey::parse(&read_secret_file(file)?)?;
+    Ok(())
+}
+
+/// Ordinary migrations do not read the settings or any key. A legacy row needs a verified move.
+pub(crate) async fn key_for_upgrade(
     pool: &PgPool,
-    restore: &RestoreRecipientArg,
+    old: &OldKeyArg,
+    create: Option<&Path>,
 ) -> Result<Option<UpgradeKey>> {
-    let may_have_one: bool =
-        sqlx::query_scalar("SELECT to_regclass('mcp.database_key') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
-    let present = if may_have_one {
-        sealed_key(pool).await?
-    } else {
-        None
-    };
-    if let Some(file) = missing_main_key_file()? {
-        let path = file.display();
-        anyhow::ensure!(
-            present.is_none(),
-            "the main key is missing: there is no file {path}. The database has a data key that only this main key or the restore key opens, so no new one was made. Put the file back, or set the key as MYCTX_MAIN_KEY (before: MYCTX_SERVER_KEY). If it is lost, see docs/operations/secrets.md"
-        );
-        make_main_key(&file).with_context(|| format!("cannot make the main key in {path}"))?;
-    }
-    let main = load_main_key()?;
-    if let Some(present) = present {
-        // `reseal` needs a database of this version, so this must not stop the migration.
-        let opened = main.map(|main| present.open(&main));
-        if matches!(opened, Some(Err(_))) {
-            println!(
-                "Warning: this main key does not open the data key, so the server will not start with it. Use the right one, or replace it with `myctx db key reseal`."
-            );
+    let (table, ids): (bool, bool) = sqlx::query_as(
+        "SELECT to_regclass('mcp.database_key') IS NOT NULL, to_regclass('mcp.database_key_id') IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await?;
+    if !table {
+        if let Some(file) = create {
+            initial_key(file).context("cannot create a private database key file")?;
         }
-        let opened = opened.and_then(Result::ok);
-        return Ok(opened.map(|opened| UpgradeKey::Present(opened.key)));
+        return Ok(None);
     }
-    let restore = restore.parse()?;
-    let Some(main) = main else {
-        anyhow::ensure!(
-            restore.is_none(),
-            "a restore key alone is not enough. Set MYCTX_MAIN_KEY_FILE or MYCTX_MAIN_KEY too"
-        );
+    if ids
+        && sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT FROM mcp.database_key_id)")
+            .fetch_one(pool)
+            .await?
+    {
+        return Ok(None);
+    }
+    let Some(sealed) = sealed_key(pool).await? else {
         return Ok(None);
     };
-    let (sealed, _) = SealedKey::generate(&main, restore.as_ref())?;
-    Ok(Some(UpgradeKey::New(sealed)))
-}
-
-/// Seal the data key for the first restore key too. To replace a restore key, people also need a new main key, so that
-/// is `myctx db key reseal`.
-///
-/// The migration is done, so what is wrong with the keys is a warning. Otherwise nobody could start the new version.
-/// `made_key` says that this job wanted to save a new data key.
-pub(super) async fn add_restore_key(
-    pool: &PgPool,
-    restore: &RestoreRecipientArg,
-    made_key: bool,
-) -> Result<()> {
-    let mut tx = OwnerTx::begin(pool).await?;
-    // Another setup job can do the same.
-    sqlx::query("SELECT FROM mcp.database_key FOR UPDATE")
-        .execute(&mut *tx)
-        .await?;
-    let Some(sealed) = sealed_key(&mut *tx).await? else {
-        return Ok(());
-    };
-    let restore = match restore.parse() {
-        Ok(restore) => restore,
-        Err(err) => {
-            println!("Warning: {err:#}. No restore key was added.");
-            return Ok(());
-        }
-    };
-    let Some(main) = load_main_key()? else {
-        if restore.is_some() {
-            println!(
-                "Warning: without the main key, the restore key was neither checked nor added."
-            );
-        }
-        return Ok(());
-    };
-    let Ok(opened) = sealed.open(&main) else {
-        // For a key that was there before, `key_for_upgrade` has said it.
-        if made_key {
-            println!(
-                "Warning: another setup job with another main key has made the data key, so the server will not start with this one. Give all jobs and the server the same main key."
-            );
-        }
-        return Ok(());
-    };
-    if let Some(present) = opened.restore_key() {
-        if restore.is_some_and(|restore| restore != *present) {
-            println!(
-                "Warning: MYCTX_RESTORE_RECIPIENT is another restore key than the one that opens the data key, {present}. The new one opens nothing yet. To replace the restore key, use `myctx db key reseal`, see docs/operations/secrets.md."
-            );
-        }
-        return Ok(());
-    }
-    let Some(restore) = restore else {
-        println!(
-            "There is no restore key yet. Connected services work, and nothing can become sensitive. Make a restore key with `myctx db key new`, set its public part as MYCTX_RESTORE_RECIPIENT and run this again."
+    let (source, encrypted) = Config::database_key_source()?.unwrap_or_default();
+    let path = Config::old_main_key_file()?;
+    let auto = path.as_ref().is_some_and(|old| {
+        source.as_ref().is_none_or(|source| {
+            source.file_path() == Some(old.with_file_name("database_key").as_path())
+        })
+    });
+    let (opened, key) = if let Some(source) = source
+        && (!auto || encrypted || old.old_main_key_file.is_some() || old.restore_key_file.is_some())
+    {
+        let opened = old.open(&sealed).context(MOVE)?;
+        (opened, DatabaseKey::parse(&source.read()?)?)
+    } else {
+        anyhow::ensure!(
+            !encrypted
+                && old.old_main_key_file.is_none()
+                && old.restore_key_file.is_none()
+                && std::env::var_os("MYCTX_MAIN_KEY").is_none_or(|v| v.is_empty()),
+            MOVE
         );
-        return Ok(());
+        let path = path.context(MOVE)?;
+        anyhow::ensure!(
+            create.is_none_or(|target| target == path.with_file_name("database_key")),
+            MOVE
+        );
+        let args = OldKeyArg {
+            old_main_key_file: Some(path.clone()),
+            restore_key_file: None,
+        };
+        let opened = args.open(&sealed).context(MOVE)?;
+        let key = move_to_file(&path, opened.database_key()).context(MOVE)?;
+        (opened, key)
     };
-    let resealed = match opened.reseal(&main, Some(&restore)) {
-        Ok((resealed, _)) => resealed,
-        Err(err) => {
-            println!("Warning: {err}. No restore key was added.");
-            return Ok(());
-        }
-    };
-    replace_sealed_key(&mut *tx, &sealed, &resealed).await?;
-    tx.commit().await?;
-    println!(
-        "The restore key opens the data key now. Restart the server, then documents and files can become sensitive."
-    );
-    Ok(())
+    Ok(Some(UpgradeKey::checked(sealed, opened, &key)?))
 }
 
-async fn replace_sealed_key(
-    db: impl PgExecutor<'_>,
-    old: &SealedKey,
-    new: &SealedKey,
-) -> Result<()> {
-    let changed = sqlx::query(
-        "UPDATE mcp.database_key SET sealed = $1, proof = $2, updated_at = now() WHERE sealed = $3",
+async fn open_legacy(old: &OldKeyArg) -> Result<OpenedKey> {
+    // Export must also work before the upgrade, when the current version check would fail.
+    let pool = connect(&resolve_owner_database_url()?).await?;
+    let sealed = sealed_key(&pool).await?.context("no old sealed key")?;
+    old.open(&sealed)
+}
+
+fn source() -> Result<Option<KeySource>> {
+    let (source, encrypted) = Config::database_key_source()?.unwrap_or_default();
+    if source.is_none()
+        && !encrypted
+        && let Some(old) = Config::old_main_key_file()?
+    {
+        return Ok(Some(KeySource::File {
+            file: old.with_file_name("database_key"),
+        }));
+    }
+    Ok(source)
+}
+
+fn required_source() -> Result<KeySource> {
+    source()?.context("set server.database_key first")
+}
+
+fn proved_key(copy: Option<&Path>) -> Result<DataKey> {
+    let source = required_source()?;
+    let configured = DatabaseKey::parse(&source.read()?)?;
+    if source.was_encrypted() {
+        anyhow::ensure!(
+            copy.is_none(),
+            "use only --key-file for an encrypted database key"
+        );
+    } else {
+        let file = copy.context("give an offline copy with --database-key-file")?;
+        #[cfg(unix)]
+        if let Some(path) = source.file_path() {
+            use std::os::unix::fs::MetadataExt as _;
+
+            let original = path.metadata()?;
+            let supplied = file.metadata()?;
+            anyhow::ensure!(
+                (original.dev(), original.ino()) != (supplied.dev(), supplied.ino()),
+                "give a separate copy of the database key"
+            );
+        }
+        let copy = DatabaseKey::parse(&read_secret_file(file)?)?;
+        anyhow::ensure!(
+            copy == configured,
+            "the copy does not match server.database_key"
+        );
+    }
+    Ok(DataKey::new(&configured)?)
+}
+
+async fn prove(copy: Option<&Path>) -> Result<()> {
+    let key = proved_key(copy)?;
+    let pool = connect_same_version(&resolve_owner_database_url()?).await?;
+    let result = sqlx::query(
+        "UPDATE mcp.database_key_id SET copy_proved = true, sensitive = true WHERE key_id = $1",
     )
-    .bind(&new.sealed)
-    .bind(&new.proof)
-    .bind(&old.sealed)
-    .execute(db)
+    .bind(key.id().as_bytes())
+    .execute(&pool)
     .await?;
     anyhow::ensure!(
-        changed.rows_affected() == 1,
-        "the key changed at the same time. Try again"
+        result.rows_affected() == 1,
+        "the database has no matching key ID. Check server.database_key and start the server first"
     );
+    println!("Copy proved. Restart the server and worker to enable sensitive records.");
     Ok(())
 }
 
-fn describe(opened: &OpenedKey) {
+async fn remove_sealed() -> Result<()> {
+    let pool = connect_same_version(&resolve_owner_database_url()?).await?;
+    let mut tx = OwnerTx::begin(&pool).await?;
+    let result = sqlx::query("UPDATE mcp.database_key_id SET legacy = false WHERE copy_proved")
+        .execute(&mut *tx)
+        .await?;
+    anyhow::ensure!(result.rows_affected() == 1, "run myctx db key prove first");
+    tx.execute("DELETE FROM mcp.database_key").await?;
+    tx.commit().await?;
+    println!("No sealed key remains. Keep the old keys for earlier backups.");
+    Ok(())
+}
+
+fn replacement(text: &SecretText) -> Result<(DataKey, DataKey)> {
+    text.expose_to(|text| {
+        let mut lines = text.lines();
+        let (Some(new), Some(old), None) = (lines.next(), lines.next(), lines.next()) else {
+            anyhow::bail!(
+                "server.database_key must hold two lines, new key first and old key second"
+            );
+        };
+        let new = DataKey::new(&DatabaseKey::parse(&new.into())?)?;
+        let old = DataKey::new(&DatabaseKey::parse(&old.into())?)?;
+        anyhow::ensure!(new.id() != old.id(), "give two different database keys");
+        Ok((new, old))
+    })
+}
+
+async fn show() -> Result<()> {
+    let pool = connect_same_version(&resolve_owner_database_url()?).await?;
+    let (id, proved, enabled): (Vec<u8>, bool, bool) =
+        sqlx::query_as("SELECT key_id, copy_proved, sensitive FROM mcp.database_key_id")
+            .fetch_optional(&pool)
+            .await?
+            .context(NO_KEY)?;
     println!(
-        "Key {}, made at {}. It opens with:",
-        opened.key.id(),
-        opened.created_at
+        "Database key {}. Copy proved: {proved}. Sensitive records: {enabled}.",
+        hex::encode(&id)
     );
-    opened
-        .recipients
-        .iter()
-        .for_each(|recipient| println!("  {recipient}"));
-    if opened.restore_key().is_none() {
-        println!("There is no restore key.");
+    if let Some(source) = source()? {
+        let text = source.read()?;
+        if text.expose().lines().count() == 2 {
+            let (new, old) = replacement(&text)?;
+            if new.id().as_bytes() == id {
+                println!("The first key is in use.");
+            } else if old.id().as_bytes() == id {
+                println!("The second key is in use.");
+            } else {
+                anyhow::bail!("neither key matches the database");
+            }
+        } else {
+            let key = DataKey::new(&DatabaseKey::parse(&text)?)?;
+            anyhow::ensure!(
+                key.id().as_bytes() == id,
+                "server.database_key does not match this database"
+            );
+        }
     }
+    Ok(())
 }
 
-fn open_with_restore_key(sealed: &SealedKey, restore: &AgeIdentities) -> Result<OpenedKey> {
-    sealed
-        .open_with_restore_key(restore)
-        .map_err(|err| match err {
-            SealedKeyError::NotRestoreKey => err.into(),
-            err => anyhow::Error::new(err).context("this restore key does not open the data key"),
-        })
-}
-
-async fn open() -> Result<(PgPool, SealedKey)> {
-    let url = resolve_owner_database_url()?;
-    let pool = connect_same_version(&url).await?;
-    let sealed = sealed_key(&pool).await?.context(NO_KEY)?;
-    Ok((pool, sealed))
-}
-
-/// `connectors` say to which server a login goes.
+/// Only the commands that generate or export a key print its private part.
 pub async fn cmd_key(args: KeyArgs, connectors: &Connectors) -> Result<()> {
     match args.action {
         KeyAction::New => {
-            print!("{}", new_key_file()?.expose());
+            let (private, public) = new_identity()?;
+            println!("# public key: {public}\n{}", private.as_ref().expose());
         }
-        KeyAction::Show => {
-            let main = main_identities()?;
-            let (_pool, sealed) = open().await?;
-            describe(&sealed.open(&main)?);
+        KeyAction::NewDataKey => println!("{}", DatabaseKey::generate().encode().expose()),
+        KeyAction::Show => show().await?,
+        KeyAction::Export(old) => {
+            let opened = open_legacy(&old).await?;
+            println!("{}", opened.database_key().encode().expose());
         }
         KeyAction::Test { restore_key_file } => {
-            let restore = read_identities(
-                "--restore-key-file",
-                &restore_key_file,
-                ClassicalKeys::Refused,
-            )?;
-            let (_pool, sealed) = open().await?;
-            let opened = open_with_restore_key(&sealed, &restore)?;
-            println!("This restore key works.");
-            describe(&opened);
+            let opened = open_legacy(&OldKeyArg {
+                restore_key_file: Some(restore_key_file),
+                old_main_key_file: None,
+            })
+            .await?;
+            println!("The restore key opens database key {}.", opened.key.id());
         }
-        KeyAction::Reseal { restore, old } => {
-            let main = main_identities()?;
-            let restore = restore.parse()?;
-            let (pool, sealed) = open().await?;
-            let opened = old.open(&sealed, &main)?;
-            require_restore_key(restore.as_ref(), &opened)?;
-            // Otherwise somebody could put back the row for the old restore key, and the server would accept it.
-            anyhow::ensure!(
-                opened.restore_key().is_none()
-                    || opened.restore_key() == restore.as_ref()
-                    || !opened.opens_with(&main)?,
-                "another restore key also needs a new main key. Make one with `myctx db key new` first, and name the old one with --old-main-key-file"
-            );
-            let (resealed, opened) = opened.reseal(&main, restore.as_ref())?;
-            replace_sealed_key(&pool, &sealed, &resealed).await?;
-            describe(&opened);
-        }
-        KeyAction::ReplaceDataKey { restore, old } => {
-            replace_data_key(restore.parse()?.as_ref(), &old, connectors).await?
-        }
+        KeyAction::Prove { database_key_file } => prove(database_key_file.as_deref()).await?,
+        KeyAction::RemoveSealed => remove_sealed().await?,
+        KeyAction::ReplaceDataKey => replace_data_key(connectors).await?,
+        KeyAction::Reseal => anyhow::bail!("use myctx db key export and set server.database_key"),
     }
     Ok(())
 }
 
-/// All of it is one transaction, so after an interruption the old keys still open everything.
-async fn replace_data_key(
-    restore: Option<&AgeRecipient>,
-    old: &OldKeyArg,
-    connectors: &Connectors,
-) -> Result<()> {
-    let main = main_identities()?;
+/// All of it is one transaction, so after an interruption the old key still opens everything.
+async fn replace_data_key(connectors: &Connectors) -> Result<()> {
+    let (new, old) = replacement(&required_source()?.read()?)?;
     let url = resolve_owner_database_url()?;
-    // A single connection, because any other one of the owner stops this.
     let pool = owner_pool_options()
         .max_connections(1)
         .connect(url.as_ref().expose())
         .await
-        .map_err(|_secret| {
-            anyhow::anyhow!(
-                "cannot connect as myctx_owner using MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE"
-            )
-        })?;
+        .map_err(|_secret| anyhow::anyhow!("cannot connect as myctx_owner"))?;
     assert_owner(&pool).await?;
     check_version(&pool).await?;
     let mut tx = begin_owner_tx(&pool, "new data key").await?;
     lock_alone(&mut tx).await?;
-    let sealed = sealed_key(&mut *tx).await?.context(NO_KEY)?;
-    let opened = old.open(&sealed, &main)?;
-    require_restore_key(restore, &opened)?;
-    // Then the row from before does not open any more if somebody puts it back.
+    let id = new.id();
+    let changed = sqlx::query(
+        "UPDATE mcp.database_key_id SET key_id = $1, copy_proved = false, legacy = false,
+             sensitive = mcp.has_sensitive_records()
+         WHERE key_id = $2",
+    )
+    .bind(id.as_bytes())
+    .bind(old.id().as_bytes())
+    .execute(&mut *tx)
+    .await?;
     anyhow::ensure!(
-        !opened.opens_with(&main)?,
-        "this main key opens the present data key. Make a new one with `myctx db key new` first, and name the old one with --old-main-key-file"
+        changed.rows_affected() == 1,
+        "the second key must match the current database key"
     );
-    anyhow::ensure!(
-        restore.is_none_or(|restore| opened.recipients.first() != Some(restore)),
-        "this restore key is the old main key. Make a new one with `myctx db key new`"
-    );
-
-    let (new_sealed, new) = SealedKey::generate(&main, restore)?;
-    let id = new.key.id();
-    let (from, to) = (Keys::from(opened), Keys::from(new));
+    let from = Keys::registered(old, true, false);
+    let to = Keys::registered(new, true, false);
     allow_all_keys(&mut tx).await?;
     let done = encrypt_again(&mut tx, connectors, &from, &to).await?;
-    // They last only minutes, and can hold a description too.
     tx.execute("DELETE FROM mcp.file_links").await?;
-    replace_sealed_key(&mut *tx, &sealed, &new_sealed).await?;
     let opens = encrypt_again(&mut tx, connectors, &to, &to).await?;
     anyhow::ensure!(
         done == opens,
-        "not everything opens with the new data key. Nothing was changed"
+        "not everything opens with the new database key. Nothing was changed"
     );
     allow_only_key(&mut tx, id)
         .await
         .context("not everything was encrypted again. Nothing was changed")?;
-    let now = new_sealed.open(&main)?;
     tx.commit().await.context(
-        "the connection was lost while saving, so either key can be the right one now. Keep the old and the new main key, and ask `myctx db key show` with each of them",
+        "connection lost while saving. Keep both keys and run myctx db key show to see which one is in use",
     )?;
     pool.close().await;
     println!(
         "Encrypted again: {} texts, {} logins, {} uploads and {} moved mails. Upload and download links ended.",
         done.texts, done.logins, done.uploads, done.mail_changes
     );
-    describe(&now);
-    println!(
-        "If one of these keys leaked, replace it too. Start the server with the new main key, make a new backup, test it, and only then delete the old ones."
-    );
+    println!("Keep only the new key in server.database_key, prove its copy and make a new backup.");
     Ok(())
 }

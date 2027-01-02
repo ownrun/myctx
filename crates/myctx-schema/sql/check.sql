@@ -48,6 +48,9 @@ expected_table (role_name, name, rights) AS (
 
 expected_function (role_name, name, allowed) AS (
   VALUES
+    ('myctx_runtime', 'mcp.database_key_status(bytea)', true),
+    ('myctx_runtime', 'mcp.require_database_key(bytea)', false),
+    ('myctx_request', 'mcp.database_key_status(bytea)', false),
     ('myctx_runtime', 'mcp.maintenance_step(text, uuid, jsonb)', true),
     ('myctx_runtime', 'mcp.overdue()', true),
     ('myctx_runtime', 'mcp.purge_due(uuid)', true),
@@ -179,7 +182,10 @@ SELECT r.rolname || ' must not have direct access to ' || t.name
 FROM request_role r JOIN relation t
   ON
     CASE r.rolname
-      WHEN 'myctx_runtime' THEN t.schema_name <> 'mcp' OR t.name IN ('mcp.maintenance', 'mcp.maintenance_decisions')
+      WHEN 'myctx_runtime' THEN
+        t.schema_name <> 'mcp' OR t.name IN (
+          'mcp.maintenance', 'mcp.maintenance_decisions', 'mcp.database_key', 'mcp.database_key_id'
+        )
       ELSE t.schema_name = 'mcp' OR t.name = 'context.users'
     END
 WHERE

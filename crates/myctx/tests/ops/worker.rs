@@ -5,11 +5,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
-use myctx_sealing::SealedKey;
+use myctx_schema::{KeyUse, open_data_key};
 use myctx_test_basics::TestTempDir;
-use myctx_test_database::{begin_role_tx, isolated, new_data_key};
+use myctx_test_database::{begin_role_tx, isolated};
+use myctx_types::DatabaseKey;
 use myctx_types::blob::BlobPutResult;
 use sqlx::{Executor as _, PgPool};
 use tokio::process::Command;
@@ -140,7 +140,7 @@ async fn with_settings(
 #[tokio::test]
 async fn a_service_stops_while_waiting_for_its_main_key(#[case] service: &str) -> Result<()> {
     let dir = TestTempDir::new("cli-stop-waiting")?;
-    let (_, recipient) = new_identity()?;
+    let (_, recipient) = myctx_age_keys::new_identity()?;
     let encrypted = age::encrypt_and_armor(
         &recipient.to_age()?,
         b"server.db_url = 'postgres://127.0.0.1:1/test'",
@@ -265,11 +265,10 @@ async fn the_server_looks_at_its_jobs_only_after_it_has_the_port() -> Result<()>
         let address = taken.local_addr()?.to_string();
         let config = server_config(dir.path(), &url).replace("127.0.0.1:0", &address);
         // With a key, the sync of connected accounts is one of the jobs.
-        let main_key = add_data_key(&db.admin).await?;
+        let config = with_database_key(&db.admin, &config).await?;
         let refused = Command::new(env!("CARGO_BIN_EXE_myctx"))
             .env_clear()
             .env("MYCTX_CONFIG_TOML", config)
-            .env("MYCTX_MAIN_KEY", main_key)
             .current_dir(dir.path())
             .args(["serve", "--with-worker"])
             .output()
@@ -338,18 +337,15 @@ async fn the_jobs_stop_while_a_request_is_still_open() -> Result<()> {
     .await
 }
 
-/// Make a data key for the database. Returns the main key that opens it.
-async fn add_data_key(admin: &PgPool) -> Result<String> {
-    let (main, _) = new_identity()?;
-    let (_, restore) = new_identity()?;
-    let identities = AgeIdentities::parse(main.as_ref(), ClassicalKeys::Refused)?;
-    let (key, _) = SealedKey::generate(&identities, Some(&restore))?;
-    sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
-        .bind(key.sealed)
-        .bind(key.proof)
-        .execute(admin)
-        .await?;
-    Ok(main.as_ref().expose().to_owned())
+/// Only a server or worker may register a database key, so do that before management commands.
+async fn with_database_key(admin: &PgPool, config: &str) -> Result<String> {
+    let key = DatabaseKey::generate();
+    open_data_key(admin, Some(&key), KeyUse::Startup).await?;
+    Ok(config.replacen(
+        "[server]",
+        &format!("[server]\ndatabase_key = {:?}", key.encode().expose()),
+        1,
+    ))
 }
 
 #[tokio::test]
@@ -358,14 +354,13 @@ async fn a_mailbox_can_be_connected_and_changed_by_command() -> Result<()> {
     isolated(async |db| {
         let url = db.prepare().await?;
         let alice = db.create_user("alice").await?;
-        let main_key = add_data_key(&db.admin).await?;
         let dir = TestTempDir::new("cli-mailbox")?;
+        let config = with_database_key(&db.admin, &server_config(dir.path(), &url)).await?;
         fs::write(dir.join("password"), "secret\n")?;
         let upsert = async |user: &str, host: &str| -> Result<(bool, String)> {
             let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
                 .env_clear()
-                .env("MYCTX_CONFIG_TOML", server_config(dir.path(), &url))
-                .env("MYCTX_MAIN_KEY", &main_key)
+                .env("MYCTX_CONFIG_TOML", &config)
                 .current_dir(dir.path())
                 .args(["upsert-connected-account", "--no-test", "--password-stdin"])
                 .args(["--name", "Mail", "--username", "alice@example.com"])
@@ -443,19 +438,12 @@ async fn the_server_waits_for_the_migrated_database_only_if_asked() -> Result<()
     .await
 }
 
-/// Without the main key, the server would run and refuse every sensitive record. So it does not start, and `doctor` says
-/// why.
+/// A missing key stops the server and doctor. Doctor must never claim a fresh database.
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
-async fn nothing_starts_without_the_main_key_of_the_database() -> Result<()> {
+async fn nothing_starts_without_the_database_key() -> Result<()> {
     isolated(async |db| {
         let url = db.prepare().await?;
-        let (key, _, _) = new_data_key()?;
-        sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
-            .bind(key.sealed)
-            .bind(key.proof)
-            .execute(&db.admin)
-            .await?;
         let dir = TestTempDir::new("cli-worker")?;
         let refused_because = async |reason: &str| -> Result<()> {
             let ready = "myctx listening";
@@ -476,7 +464,29 @@ async fn nothing_starts_without_the_main_key_of_the_database() -> Result<()> {
             assert!(!doctor.status.success(), "{report}");
             Ok(())
         };
-        refused_because("MYCTX_MAIN_KEY_FILE and MYCTX_MAIN_KEY are missing").await?;
+        let key = DatabaseKey::generate();
+        let config = server_config(dir.path(), &url).replacen(
+            "[server]",
+            &format!("[server]\ndatabase_key = {:?}", key.encode().expose()),
+            1,
+        );
+        let doctor = Command::new(env!("CARGO_BIN_EXE_myctx"))
+            .env_clear()
+            .env("MYCTX_CONFIG_TOML", config)
+            .current_dir(dir.path())
+            .arg("doctor")
+            .output()
+            .await?;
+        assert!(!doctor.status.success());
+        assert!(String::from_utf8(doctor.stdout)?.contains("no database key ID"));
+        assert!(
+            open_data_key(&db.admin, None, KeyUse::Check)
+                .await?
+                .id()
+                .is_none()
+        );
+        open_data_key(&db.admin, Some(&key), KeyUse::Startup).await?;
+        refused_because("the database requires server.database_key").await?;
 
         // An upgrade can still add the key, so the version comes first.
         sqlx::query("UPDATE public._sqlx_migrations SET success = false")

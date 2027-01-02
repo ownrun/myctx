@@ -499,27 +499,26 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
             )
             .await?;
 
-        // Without the key nobody can read which mails the sensitive conversation has. The setup brings a new one if
-        // the row of the old one is lost.
-        for key in [None, Some(UpgradeKey::New(new_data_key()?.0))] {
-            let conn = PgConnection::connect(&db.owner_url).await?;
-            let error = myctx_schema::migrate(conn, key.as_ref())
-                .await
-                .err()
-                .context("the upgrade must fail")?;
-            let error = format!("{error:#}");
-            assert!(
-                error.contains("MYCTX_MAIN_KEY") && error.contains("Restore that row from a backup"),
-                "{error}"
-            );
-        }
+        let conn = PgConnection::connect(&db.owner_url).await?;
+        let error = myctx_schema::migrate(conn, None)
+            .await
+            .err()
+            .context("the upgrade must fail")?;
+        assert!(format!("{error:#}").contains("sensitive mails"), "{error:#}");
         let started: bool =
             sqlx::query_scalar("SELECT to_regclass('context.record_imports') IS NOT NULL")
                 .fetch_one(&db.admin)
                 .await?;
         assert!(!started, "changed something before it refused");
 
-        let present = UpgradeKey::Present(sealed_key.open(&main_key)?.key);
+        sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
+            .bind(&sealed_key.sealed)
+            .bind(&sealed_key.proof)
+            .execute(&db.admin)
+            .await?;
+        let opened = sealed_key.open(&main_key)?;
+        let configured = myctx_types::DatabaseKey::parse(&opened.database_key().encode())?;
+        let present = UpgradeKey::checked(sealed_key, opened, &configured)?;
         let conn = PgConnection::connect(&db.owner_url).await?;
         myctx_schema::migrate(conn, Some(&present)).await?;
         let found = sqlx::query_as::<_, (Uuid, String, Option<String>, Option<Vec<u8>>, bool)>(
@@ -1673,23 +1672,21 @@ async fn an_upgrade_never_replaces_the_key_of_the_database() -> Result<()> {
             )
         };
         assert!(upgrade(None).await?.is_empty());
-        let (first, _, main_key) = new_data_key()?;
+        let (first, opened, _) = new_data_key()?;
         let expected = [first.sealed.clone()];
-        let present = first.open(&main_key)?.key;
-        assert_eq!(
-            upgrade(Some(UpgradeKey::New(first))).await?,
-            expected
-        );
-        // As after `myctx db key replace-data-key`. Only a key that the database takes may end this rule.
-        db.admin
-            .execute("ALTER DOMAIN context.sealed_value ADD CONSTRAINT sealed_value_data_key CHECK (true)")
+        sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
+            .bind(&first.sealed)
+            .bind(&first.proof)
+            .execute(&db.admin)
             .await?;
-        let (second, _, _) = new_data_key()?;
-        assert_eq!(
-            upgrade(Some(UpgradeKey::New(second))).await?,
-            expected
-        );
-        assert_eq!(upgrade(Some(UpgradeKey::Present(present))).await?, expected);
+        assert!(upgrade(None).await.is_err());
+        let configured = myctx_types::DatabaseKey::parse(&opened.database_key().encode())?;
+        let present = UpgradeKey::checked(first, opened, &configured)?;
+        assert_eq!(upgrade(Some(present)).await?, expected);
+        let (second, other, _) = new_data_key()?;
+        let configured = myctx_types::DatabaseKey::parse(&other.database_key().encode())?;
+        let different = UpgradeKey::checked(second, other, &configured)?;
+        assert!(upgrade(Some(different)).await.is_err());
         assert_eq!(upgrade(None).await?, expected);
         let rules: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM pg_constraint WHERE conname = 'sealed_value_data_key'",

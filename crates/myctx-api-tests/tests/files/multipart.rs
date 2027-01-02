@@ -105,10 +105,7 @@ async fn start_s3_server(
 
     let mut store_identities = HashMap::new();
     store_identities.insert(opts.store_name.clone(), opts.main_keys.clone());
-    let secrets = RuntimeSecrets {
-        store_identities,
-        ..Default::default()
-    };
+    let secrets = RuntimeSecrets { store_identities };
 
     let toml = format!(
         r#"

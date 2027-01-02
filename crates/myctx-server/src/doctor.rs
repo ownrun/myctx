@@ -127,8 +127,8 @@ fn check_config_and_secrets(config: &Config) -> DoctorCheck {
         if config.auth.external_as.introspect {
             parts.push("introspection secret ok".to_string());
         }
-        if config.secrets.main_key.is_some() {
-            parts.push("main key ok".to_string());
+        if config.server.database_key.is_some() {
+            parts.push("database key ok".to_string());
         }
 
         // All other settings and secrets that stop the server when it starts.
@@ -147,8 +147,8 @@ fn check_config_and_secrets(config: &Config) -> DoctorCheck {
 /// `[2]` Connect to PostgreSQL with the same checks as at a start.
 async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
-        let main_key = config.secrets.main_key.as_ref();
-        let database = connect_database(pool_options(config)?, main_key, std::time::Duration::ZERO).await?;
+        let database_key = config.server.database_key.as_deref();
+        let database = connect_database(pool_options(config)?, database_key, myctx_schema::KeyUse::Check, std::time::Duration::ZERO).await?;
         let status=database.pools.maintenance().status().await;
         database.pools.close().await;
         let status=status?;
@@ -378,7 +378,7 @@ mod tests {
     use axum::{Json, Router};
     use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
     use jsonwebtoken::{Algorithm, EncodingKey};
-    use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
+    use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
     use myctx_config::RuntimeSecrets;
     use rstest::rstest;
     use tokio::net::TcpListener;
@@ -722,14 +722,12 @@ default_scopes = ["context:read", "context:write"]
     }
 
     #[test]
-    fn check_1_needs_a_main_key_for_connected_accounts() -> anyhow::Result<()> {
+    fn check_1_needs_a_database_key_for_connected_accounts() -> anyhow::Result<()> {
         let dir = myctx_test_basics::TestTempDir::new("doc-main-key")?;
-        let (private, _public) = new_identity()?;
-        let main_key = AgeIdentities::parse(private.as_ref(), ClassicalKeys::Refused)?;
-
-        let make_cfg = |enabled: bool, main_key: Option<AgeIdentities>| {
-            let toml = format!(
-                r#"
+        let make_cfg =
+            |enabled: bool, key: Option<myctx_types::DatabaseKey>| -> anyhow::Result<Config> {
+                let toml = format!(
+                    r#"
 [server]
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
@@ -750,24 +748,23 @@ blob_dir = "{}"
 [connectors]
 enabled = {enabled}
 "#,
-                dir.path().display()
-            );
-            let secrets = RuntimeSecrets {
-                main_key,
-                store_identities: Default::default(),
+                    dir.path().display()
+                );
+                let mut config = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())?;
+                config.server.database_key = key.map(std::sync::Arc::new);
+                Ok(config)
             };
-            Config::from_toml_and_secrets(&toml, secrets)
-        };
 
         // 1. connectors.enabled = true without key -> FAIL
         let c_missing = check_config_and_secrets(&make_cfg(true, None)?);
         assert!(!c_missing.passed);
-        assert!(c_missing.detail.contains("MYCTX_MAIN_KEY"));
+        assert!(c_missing.detail.contains("server.database_key"));
 
         // 2. connectors.enabled = true with a key -> PASS
-        let c_ok = check_config_and_secrets(&make_cfg(true, Some(main_key))?);
+        let c_ok =
+            check_config_and_secrets(&make_cfg(true, Some(myctx_types::DatabaseKey::generate()))?);
         assert!(c_ok.passed, "expected pass, got: {}", c_ok.detail);
-        assert!(c_ok.detail.contains("main key ok"));
+        assert!(c_ok.detail.contains("database key ok"));
 
         // 3. What only the start of the server checks -> FAIL
         let mut no_provider = make_cfg(false, None)?;
@@ -887,10 +884,7 @@ recipients = ["{pub_rec}"]
                     ClassicalKeys::Refused,
                 )?,
             );
-            let secrets = RuntimeSecrets {
-                store_identities,
-                ..Default::default()
-            };
+            let secrets = RuntimeSecrets { store_identities };
             Config::from_toml_and_secrets(&toml, secrets)
         };
 
