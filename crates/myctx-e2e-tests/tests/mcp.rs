@@ -119,7 +119,7 @@ async fn an_agent_can_send_and_replace_a_small_file(#[future] stack: Result<Stac
     assert_eq!(download(&agent, file).await?, "Rope");
 
     let next = json!({
-        "filename": "list.txt", "content_text": "Rope and lantern", "reason": "test",
+        "filename": "list.txt", "content_text": "Rope and twine", "reason": "test",
         "replace_file_id": file, "expected_revision": saved["revision"]
     });
     let replaced = agent.call("upload_file", next.clone()).await?;
@@ -129,7 +129,7 @@ async fn an_agent_can_send_and_replace_a_small_file(#[future] stack: Result<Stac
         agent.call_refused("upload_file", next).await?,
         "VERSION_CONFLICT"
     );
-    assert_eq!(download(&agent, file).await?, "Rope and lantern");
+    assert_eq!(download(&agent, file).await?, "Rope and twine");
     Ok(())
 }
 
