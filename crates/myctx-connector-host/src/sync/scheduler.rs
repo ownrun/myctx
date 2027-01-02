@@ -70,7 +70,7 @@ impl ConnectedAccountSyncEngine {
         }
     }
 
-    /// Sync the connected accounts whose turn it is, one after the other. The log says which ones failed.
+    /// For tests, sync the accounts that are due and return when none are left. The worker keeps looking.
     pub async fn sync_due_connected_accounts(&self) -> Result<Vec<SyncOutcome>> {
         let mut outcomes = Vec::new();
         while let Some(claim) = self.claims.take(None).await? {

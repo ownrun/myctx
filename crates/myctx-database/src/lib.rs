@@ -2,8 +2,8 @@
 //!
 //! Never knows: Which web addresses and tools there are, or what happens in the other systems that the server talks to.
 //!
-//! Each topic is a module: [`auth`], [`access`], [`records`], [`transfers`], [`connected_accounts`], [`changes`] and
-//! [`search`]. Each public function does one complete thing, so no transaction leaves this crate. Inside, its type says
+//! Each topic is a module: [`auth`], [`access`], [`records`], [`transfers`], [`connected_accounts`], [`changes`],
+//! [`search`] and [`maintenance`]. Each public function does one complete thing. No transaction leaves this crate. Its type says
 //! whose rights it has: a `UserTx` has the rights of one person or assistant, and a `SystemTx` has no person. One that is
 //! dropped is undone.
 //!
@@ -13,9 +13,9 @@
 //! functions check everything themselves. Only what `myctx-server` starts has [`DbPools`](db::DbPools), because those
 //! functions trust their caller.
 //!
-//! It also turns the rows and errors of PostgreSQL into our types. `myctx-admin` uses only this part, the address of
+//! It also turns the rows and errors of PostgreSQL into our types. `myctx-admin` uses this part, the address of
 //! the database, how [`records::texts`] reads encrypted columns, the [`TokenHash`] of an invitation, and the name of the
-//! lock of an upload in parts.
+//! lock of an upload in parts. It also uses [`maintenance`] for clean-up, file moves and backups.
 //!
 //! It logs what the answer to an error of PostgreSQL leaves out: that the database is down, which column cannot be
 //! read, or an error that has no answer of its own. It also logs the cause that a [`ServiceError`] hides, a failure to
