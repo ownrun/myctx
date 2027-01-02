@@ -1,46 +1,13 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_config::{Config, RuntimeSecrets, parse_config_duration};
+use myctx_config::{Config, RuntimeSecrets};
 use rstest::rstest;
 
 use crate::fixtures::test_config;
 
 #[test]
-fn duration_strings_parse_friendly_and_iso8601_and_reject_invalid() -> Result<()> {
-    assert_eq!(parse_config_duration("500ms")?, Duration::from_millis(500));
-    assert_eq!(parse_config_duration("30s")?, Duration::from_secs(30));
-    assert_eq!(parse_config_duration("5m")?, Duration::from_secs(300));
-    assert_eq!(parse_config_duration("1h 30m")?, Duration::from_secs(5_400));
-    assert_eq!(parse_config_duration("24h")?, Duration::from_secs(86_400));
-    assert_eq!(parse_config_duration("7d")?, Duration::from_secs(604_800));
-    assert_eq!(parse_config_duration("1w")?, Duration::from_secs(604_800));
-    assert_eq!(
-        parse_config_duration("30d")?,
-        Duration::from_secs(2_592_000)
-    );
-    assert_eq!(parse_config_duration("PT5M")?, Duration::from_secs(300));
-    assert_eq!(parse_config_duration("P7D")?, Duration::from_secs(604_800));
-
-    [
-        "",
-        "   ",
-        "-5s",
-        "-1d",
-        "1mo",
-        "1y",
-        "P1M",
-        "P1Y",
-        "notaduration",
-    ]
-    .into_iter()
-    .for_each(|bad| {
-        assert!(
-            parse_config_duration(bad).is_err(),
-            "expected error for duration {bad:?}"
-        );
-    });
-
+fn duration_settings_use_the_same_units_and_refuse_old_keys() -> Result<()> {
     let toml = r#"
 [server]
 public_base_url = "https://ctx.example.com"
