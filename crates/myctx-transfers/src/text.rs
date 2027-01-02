@@ -9,7 +9,7 @@ use myctx_database::records::files::text::{save_text, saved_text};
 use myctx_database::search::file_texts::{
     Claim, TextJob, claim_job, file_of_job, finish_job, queue_missing,
 };
-use myctx_types::{BlobError, EffectiveScopes, RecordText};
+use myctx_types::{BlobError, EffectiveScopes, RecordText, TextOf};
 use tokio::sync::watch;
 
 use crate::download::{find_contents, log_unreadable};
@@ -17,6 +17,8 @@ use crate::{FileStore, FileTransfers, TransferError};
 
 const MAX_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_TEXT: usize = 2 * 1024 * 1024;
+/// What `OfLargeText::Start` shows.
+const START_BYTES: usize = 64 * 1024;
 
 const RETRY_UNREADABLE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Longer than `AFTER_ERROR`, so that a damaged file does not stop the others again and again.
@@ -49,12 +51,55 @@ pub enum NoText {
     Unreadable,
 }
 
-/// The text of a version that the caller may read: that of a text file, or what Paperless read from a scan.
-pub async fn read_text(
+/// What to show of a text that is too large to read all of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfLargeText {
+    Start,
+    Nothing,
+}
+
+/// Which text of a version of a file to show.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TextToShow {
+    Contents(ContentsText),
+    /// With the reason if the contents would come first.
+    Description(Option<NoText>),
+    /// Somebody asked for the contents, and the description must not look like them.
+    Nothing(NoText),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ContentsText {
+    pub text: RecordText,
+    pub only_the_start: bool,
+}
+
+/// Choose between the two texts of a version that the caller may read. Without `wanted` the contents come first, and
+/// the description if there are none.
+pub async fn text_to_show(
     transfers: &FileTransfers,
     caller: &Caller,
     file: &FileContents,
-) -> Result<Result<RecordText, NoText>, TransferError> {
+    wanted: Option<TextOf>,
+    of_large: OfLargeText,
+) -> Result<TextToShow, TransferError> {
+    if wanted == Some(TextOf::Description) {
+        return Ok(TextToShow::Description(None));
+    }
+    Ok(match read_text(transfers, caller, file, of_large).await? {
+        Ok(contents) => TextToShow::Contents(contents),
+        Err(reason) if wanted.is_none() => TextToShow::Description(Some(reason)),
+        Err(reason) => TextToShow::Nothing(reason),
+    })
+}
+
+/// The contents as text: those of a text file, or what Paperless read from a scan.
+async fn read_text(
+    transfers: &FileTransfers,
+    caller: &Caller,
+    file: &FileContents,
+    of_large: OfLargeText,
+) -> Result<Result<ContentsText, NoText>, TransferError> {
     if file.is_text
         && let Some(stored) = transfers.find_contents(caller, file.version_id).await?
     {
@@ -65,11 +110,21 @@ pub async fn read_text(
                 return Ok(Err(NoText::Unreadable));
             }
         };
-        return Ok(bytes.ok_or(NoText::TooLarge).and_then(|bytes| {
-            readable_text(&bytes)
-                .and_then(|text| RecordText::try_new(text.into()).ok())
-                .ok_or(NoText::NoText)
-        }));
+        let (bytes, only_the_start) = match (bytes, of_large) {
+            (Some(bytes), _) => (bytes, false),
+            (None, OfLargeText::Nothing) => return Ok(Err(NoText::TooLarge)),
+            (None, OfLargeText::Start) => match stored.total_size().await? {
+                Some(total) => (stored.read_start(total, START_BYTES).await?, true),
+                None => return Ok(Err(NoText::NoText)),
+            },
+        };
+        return Ok(readable_text(&bytes)
+            .and_then(|text| RecordText::try_new(text.into()).ok())
+            .map(|text| ContentsText {
+                text,
+                only_the_start,
+            })
+            .ok_or(NoText::NoText));
     }
     let text = saved_text(&transfers.database, caller, file.version_id).await?;
     Ok(text
@@ -77,6 +132,10 @@ pub async fn read_text(
         .map(|text| RecordText::try_new(text.into()))
         .transpose()
         .map_err(|err| TransferError::Internal(err.into()))?
+        .map(|text| ContentsText {
+            text,
+            only_the_start: false,
+        })
         .ok_or(NoText::NoText))
 }
 

@@ -144,7 +144,7 @@ async fn read_sniff_prefix_preserves_exact_stream_bytes_for_all_lengths() -> any
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
-async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> anyhow::Result<()> {
+async fn a_file_without_a_known_size_gives_its_start_and_each_range() -> anyhow::Result<()> {
     use anyhow::Context as _;
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_test_basics::TestTempDir;
@@ -158,7 +158,8 @@ async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> any
     // A legacy row without a persisted size must fall back to the blob store.
     let [file] = stored_files(store, [(&put, None)]).await?;
     let blob = ManagedBlob::of(&file);
-    assert_eq!(blob.preview(4).await?, Some(b"%PDF".to_vec()));
+    let total = file.total_size().await?.context("missing file")?;
+    assert_eq!(file.read_start(total, 4).await?, b"%PDF");
     let fixture = local_files()?;
     for (range, expected) in [
         (None, &payload[..]),

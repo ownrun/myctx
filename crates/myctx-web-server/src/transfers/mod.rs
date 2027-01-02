@@ -15,7 +15,6 @@ use myctx_database::records::quotas::{QuotaResource, UploadBudget};
 use myctx_transfers::TransferError;
 use myctx_types::BlobError;
 
-pub(crate) use self::files::text_of_contents;
 use crate::ConsoleState;
 use crate::http::{ConsoleRouter, limited};
 use crate::session::protected;

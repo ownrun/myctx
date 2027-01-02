@@ -8,13 +8,11 @@ use axum::response::{IntoResponse, Response};
 use myctx_console_api::auth::ConsoleFlashError;
 use myctx_console_api::endpoints;
 use myctx_console_api::transfers::FileDownloadQuery;
+use myctx_database::ServiceError;
 use myctx_database::records::files::{FileContents, FileRow, load_file, open_file_contents};
-use myctx_database::{Caller, ServiceError};
 use myctx_identity::{ConsoleSessionError, WebSessionUser};
-use myctx_transfers::TransferError;
-use myctx_transfers::text::{NoText, read_text};
 use myctx_types::mime::{is_inline_preview_allowed, sniff_mime};
-use myctx_types::{RecordOrVersionUuid, RecordText, Sha256Hex};
+use myctx_types::{RecordOrVersionUuid, Sha256Hex};
 
 use crate::ConsoleState;
 use crate::cookies::read_session_token;
@@ -35,8 +33,6 @@ pub fn router() -> ConsoleRouter {
             .route_layer(crate::http::same_origin()),
     )
 }
-
-const MAX_TEXT_PREVIEW_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ContentFileDisposition {
@@ -352,56 +348,6 @@ async fn get_api_content_file(
         "served content preview file"
     );
     Ok(resp)
-}
-
-/// The text of a version of a file.
-pub struct ContentsText {
-    pub text: RecordText,
-    /// The file is too large to read all of it.
-    pub only_the_start: bool,
-}
-
-/// `None` if the version has no text.
-pub async fn text_of_contents(
-    state: &ConsoleState,
-    caller: &Caller,
-    file: &FileContents,
-) -> Result<Option<ContentsText>, TransferError> {
-    let _permit = state.transfers.acquire().await?;
-    match read_text(&state.transfers, caller, file).await? {
-        Ok(text) => {
-            return Ok(Some(ContentsText {
-                text,
-                only_the_start: false,
-            }));
-        }
-        Err(NoText::NoText) => return Ok(None),
-        Err(NoText::Unreadable) => {
-            return Err(TransferError::Unavailable(
-                "The contents of this file cannot be read now.".into(),
-            ));
-        }
-        Err(NoText::TooLarge) => {}
-    }
-    let stored = state
-        .transfers
-        .find_contents(caller, file.version_id)
-        .await?;
-    let Some(stored) = stored else {
-        return Ok(None);
-    };
-    let start = ManagedBlob::of(&stored)
-        .preview(MAX_TEXT_PREVIEW_BYTES)
-        .await?;
-    // Contents with a NUL byte are no text.
-    Ok(start
-        .and_then(|bytes| {
-            RecordText::try_new(String::from_utf8_lossy(&bytes).into_owned().into()).ok()
-        })
-        .map(|text| ContentsText {
-            text,
-            only_the_start: true,
-        }))
 }
 
 /// The ID of a file, or of one of its versions, as in links from before files had an ID of their own.
