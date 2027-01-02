@@ -584,15 +584,26 @@ mod tests {
     async fn a_filtered_document_needs_names_for_all_its_tags() -> anyhow::Result<()> {
         let server = connect(|path| {
             ok(if path.starts_with("/api/tags/") {
-                r#"{"count":1,"results":[{"id":1,"name":"Trip"}]}"#
-            } else {
-                // A second tag was added after the filter was resolved.
+                r#"{"count":2,"results":[{"id":1,"name":"Trip"},{"id":2,"name":"Travel"}]}"#
+            } else if path.contains("query=known") {
                 r#"{"count":1,"results":[{"id":4,"tags":[1,2]}]}"#
+            } else {
+                // A new tag was added after the filter was resolved. The counts still match.
+                r#"{"count":1,"results":[{"id":4,"tags":[1,3]}]}"#
             })
         })
         .await?;
-        let found = server.list(&["trip".to_owned()], None, FIRST).await;
-        assert!(matches!(found, Err(ConnectorError::Unavailable(_))));
+        let filter = ["trip".to_owned()];
+        let known = server.list(&filter, Some("known"), FIRST).await?;
+        assert_eq!(known.documents.len(), 1);
+        assert_eq!(known.documents[0].details.tags, ["Travel", "Trip"]);
+
+        for tags in [filter.as_slice(), &[]] {
+            let found = server.list(tags, None, FIRST).await;
+            assert!(
+                matches!(found, Err(ConnectorError::Unavailable(why)) if why.reason == Reason::Other)
+            );
+        }
         Ok(())
     }
 
