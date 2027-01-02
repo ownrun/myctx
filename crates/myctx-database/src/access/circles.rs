@@ -2,9 +2,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use jiff::Timestamp;
-use myctx_types::{AclRole, CircleName, RecordUuid, UserId, Username};
+use myctx_types::{AclRole, CircleName, RecordUuid, ShortDescription, UserId, Username};
 use sqlx::Row;
 
+use crate::access::assistant_action::AssistantAction;
 use crate::access::rights::needs_level_edit;
 use crate::access::{MemberOrder, check_access_each, check_access_once, resolve_enabled_user_id};
 use crate::tx::UserTx;
@@ -632,19 +633,54 @@ pub async fn create_circle(
         .await
 }
 
+/// What changes of a circle, at least one of the two.
+#[derive(Debug, Clone)]
+pub struct CircleSettings {
+    description: Option<ShortDescription>,
+    joint_ownership: Option<bool>,
+}
+
+impl CircleSettings {
+    pub fn new(
+        description: Option<ShortDescription>,
+        joint_ownership: Option<bool>,
+    ) -> Result<Self, ServiceError> {
+        if description.is_none() && joint_ownership.is_none() {
+            return Err(ServiceError::tool(
+                ErrorCode::InvalidInput,
+                "Provide `description` and/or `joint_ownership` to update a circle.",
+            ));
+        }
+        Ok(Self {
+            description,
+            joint_ownership,
+        })
+    }
+
+    /// What the person has to confirm. Joint ownership gives others the records for good, and the rest can be undone.
+    pub fn to_confirm(&self, circle: &CircleName) -> Option<AssistantAction> {
+        (self.joint_ownership == Some(true)).then(|| AssistantAction::JoinOwnership {
+            circle: circle.clone(),
+            description: self.description.clone(),
+        })
+    }
+}
+
+/// The console asks the person first if [`CircleSettings::to_confirm`] says so. PostgreSQL stops an assistant that does
+/// not ask.
 pub async fn update_circle(
     Database { pools, .. }: &Database,
     caller: &Caller,
     name: CircleName,
-    description: Option<String>,
-    auto_co_own: Option<bool>,
+    settings: CircleSettings,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                update_circle_in_tx(tx, &name, description, auto_co_own).await?;
+                let description = settings.description.map(ShortDescription::into_inner);
+                update_circle_in_tx(tx, &name, description, settings.joint_ownership).await?;
                 load_circle_detail(tx, &name, caller_user_id, detail_options).await
             })
         })
@@ -1052,6 +1088,28 @@ mod tests {
 
     use super::*;
     use crate::db::DbPools;
+
+    #[test]
+    fn only_joint_ownership_needs_the_person() -> anyhow::Result<()> {
+        let circle = CircleName::try_new("family")?;
+        let ours = || ShortDescription::try_new("Ours").map(Some);
+        let asks = |description, joint| {
+            CircleSettings::new(description, joint).map(|settings| settings.to_confirm(&circle))
+        };
+        assert!(asks(None, None).is_err());
+        assert_eq!(asks(ours()?, None)?, None);
+        assert_eq!(asks(ours()?, Some(false))?, None);
+        assert_eq!(asks(None, Some(false))?, None);
+        let joint = |description| {
+            Some(AssistantAction::JoinOwnership {
+                circle: circle.clone(),
+                description,
+            })
+        };
+        assert_eq!(asks(None, Some(true))?, joint(None));
+        assert_eq!(asks(ours()?, Some(true))?, joint(ours()?));
+        Ok(())
+    }
 
     /// The counts must not check the access to each record of the circle.
     #[tokio::test]

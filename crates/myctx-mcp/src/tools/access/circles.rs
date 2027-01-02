@@ -1,6 +1,6 @@
 use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::circles::{
-    CircleDetail, CircleDetailOptions, InviteCircleMemberParams,
+    CircleDetail, CircleDetailOptions, CircleSettings, InviteCircleMemberParams,
 };
 use myctx_database::access::{MemberOrder, circles as circles_domain};
 use myctx_database::{AuthUser, ServiceError};
@@ -46,10 +46,9 @@ fn circle_to_ask(input: &ManageCircleInput) -> Option<AssistantAction> {
         ManageCircleAction::Leave => return Some(AssistantAction::LeaveCircle { circle }),
         ManageCircleAction::Update => {
             let description = input.description.as_ref().map(ShortDescription::try_new);
-            return Some(AssistantAction::JoinOwnership {
-                circle,
-                description: description.transpose().ok()?,
-            });
+            let description = description.transpose().ok()?;
+            let settings = CircleSettings::new(description, input.joint_ownership).ok()?;
+            return settings.to_confirm(&circle);
         }
         _ => {}
     }
@@ -126,8 +125,7 @@ async fn change_circle(
     let description = input
         .description
         .map(ShortDescription::try_new)
-        .transpose()?
-        .map(ShortDescription::into_inner);
+        .transpose()?;
     let joint_ownership = input.joint_ownership;
     let role = input.role;
     let target_member = input
@@ -147,7 +145,7 @@ async fn change_circle(
                 &deps.database,
                 &caller,
                 circle,
-                description.unwrap_or_default(),
+                description.unwrap_or_default().into_inner(),
                 joint_ownership.unwrap_or(false),
                 MCP_CIRCLE_DETAIL,
             )
@@ -159,16 +157,11 @@ async fn change_circle(
                 target_member.is_some() || role.is_some(),
                 "`member` and `role` are not valid for `action: \"update\"`.",
             )?;
-            reject_if(
-                description.is_none() && joint_ownership.is_none(),
-                "Provide `description` and/or `joint_ownership` for `action: \"update\"`.",
-            )?;
             let detail = circles_domain::update_circle(
                 &deps.database,
                 &caller,
                 circle,
-                description,
-                joint_ownership,
+                CircleSettings::new(description, joint_ownership)?,
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
