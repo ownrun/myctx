@@ -24,26 +24,24 @@ pub struct SniffedMime {
 /// Returns `None` for HTML, SVG, scripts, ZIPs, executables, or unknown formats.
 pub fn sniff_mime(head: &[u8]) -> Option<SniffedMime> {
     if head.len() >= 5 && &head[0..5] == b"%PDF-" {
-        return Some(SniffedMime {
-            mime: "application/pdf",
-        });
+        return Some(SniffedMime::PDF);
     }
     if head.len() >= 3 && &head[0..3] == b"\xff\xd8\xff" {
-        return Some(SniffedMime { mime: "image/jpeg" });
+        return Some(SniffedMime::JPEG);
     }
     if head.len() >= 8 && &head[0..8] == b"\x89PNG\r\n\x1a\n" {
-        return Some(SniffedMime { mime: "image/png" });
+        return Some(SniffedMime::PNG);
     }
     if head.len() >= 6 && (&head[0..6] == b"GIF87a" || &head[0..6] == b"GIF89a") {
-        return Some(SniffedMime { mime: "image/gif" });
+        return Some(SniffedMime::GIF);
     }
     if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
-        return Some(SniffedMime { mime: "image/webp" });
+        return Some(SniffedMime::WEBP);
     }
     if head.len() >= 12 && &head[4..8] == b"ftyp" {
         let brand = &head[8..12];
         if matches!(brand, b"heic" | b"heix" | b"mif1" | b"msf1") {
-            return Some(SniffedMime { mime: "image/heic" });
+            return Some(SniffedMime::HEIC);
         }
     }
     None
@@ -54,6 +52,30 @@ pub fn sniff_mime(head: &[u8]) -> Option<SniffedMime> {
 pub fn is_inline_preview_allowed(mime_type: &str) -> bool {
     let normalized = mime_type.trim().to_ascii_lowercase();
     INLINE_PREVIEW_MIMES.contains(&normalized.as_str())
+}
+
+impl SniffedMime {
+    const PDF: Self = Self {
+        mime: "application/pdf",
+    };
+    const JPEG: Self = Self { mime: "image/jpeg" };
+    const PNG: Self = Self { mime: "image/png" };
+    const GIF: Self = Self { mime: "image/gif" };
+    const WEBP: Self = Self { mime: "image/webp" };
+    const HEIC: Self = Self { mime: "image/heic" };
+
+    /// Every type that the first bytes of a file can identify.
+    pub fn formats() -> impl Iterator<Item = (Self, &'static str)> {
+        [
+            (Self::PDF, "PDF"),
+            (Self::JPEG, "JPEG"),
+            (Self::PNG, "PNG"),
+            (Self::GIF, "GIF"),
+            (Self::WEBP, "WebP"),
+            (Self::HEIC, "HEIC"),
+        ]
+        .into_iter()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
