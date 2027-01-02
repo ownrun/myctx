@@ -174,7 +174,7 @@ FOR EACH ROW EXECUTE FUNCTION context.trg_record_circles_after_insert_co_own();
 CREATE FUNCTION context.trg_record_circles_before_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
-  v_actor    UUID := context.acting_person();
+  v_actor    UUID := context.acting_person(TG_OP = 'DELETE' AND pg_trigger_depth() > 1);
   v_archived TIMESTAMPTZ;
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -226,7 +226,7 @@ CREATE FUNCTION context.trg_record_members_before_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
   v_caller_id    UUID := context.acting_user_id();
-  v_actor        UUID := context.acting_person();
+  v_actor        UUID := context.acting_person(TG_OP = 'DELETE' AND pg_trigger_depth() > 1);
   v_other_owners INTEGER;
 BEGIN
   -- Nobody can take a record back from an owner. This also stops sharing with and moving to a circle with joint

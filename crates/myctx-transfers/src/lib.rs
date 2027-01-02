@@ -10,19 +10,20 @@
 //!
 //! It also reads the text of files, for a person or assistant who opens one and for the search.
 //!
-//! The caller runs two workers. [`FileTransfers::run_background_sweeper`] finishes or cancels uploads in parts that nobody
-//! completed. [`text::Extractor::run`] reads new files and saves their text for the search.
+//! The caller schedules three jobs. [`FileTransfers::run_background_sweeper`] finishes or cancels uploads in parts that nobody
+//! completed. [`text::Extractor::run`] saves text for search. [`gc::clean`] removes overdue trash and unused files.
 //!
 //! All transfers of one [`FileTransfers`] share a limit, so a server needs only one. The worker that reads texts does not
 //! count.
 //!
 //! It uses the database through `myctx-database`, and the stores through `myctx-blobs`. It logs what no caller hears: the
-//! two workers, a clean-up that failed after another error, and the cause of an error whose answer does not name it. No log
+//! background jobs, a clean-up that failed after another error, and the cause of an error whose answer does not name it. No log
 //! line has the text of a file.
 
 pub mod download;
 mod error;
 mod file_type;
+pub mod gc;
 mod link_uploads;
 mod links;
 mod multipart;

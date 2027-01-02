@@ -16,10 +16,14 @@ use crate::data_key::{KeyArgs, RestoreRecipientArg, add_restore_key, cmd_key, ke
 use crate::database::provision::{BootstrapArgs, cmd_bootstrap};
 use crate::owner::assert_owner;
 
+mod maintenance;
 mod provision;
 
 #[derive(Subcommand)]
 pub enum DbCommand {
+    /// Inspect or pause maintenance, reconcile one target or coordinate a backup.
+    #[command(subcommand)]
+    Maintenance(maintenance::Command),
     /// Prepare a dedicated PostgreSQL database, migrate it and verify it, then exit.
     ///
     /// Run as a one-shot job on a dedicated PostgreSQL 18 cluster with an existing
@@ -53,6 +57,7 @@ impl DbCommand {
     /// `connected_accounts` say to which server a login goes.
     pub async fn run(self, connected_accounts: &Connectors) -> Result<()> {
         match self {
+            Self::Maintenance(cmd) => maintenance::run(cmd).await,
             Self::Bootstrap(args) => cmd_bootstrap(args).await,
             Self::SetupSql => {
                 print!("{SETUP_SQL}");

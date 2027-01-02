@@ -513,9 +513,16 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
         fs::set_permissions(&p, fs::Permissions::from_mode(0o700))?;
         Ok(p)
     };
+    // The integration drill exercises lock exclusion. This test isolates the manifest parser.
+    write_stub("flock", "#!/bin/sh\nexit 0\n")?;
     let stub_lc = write_stub(
         "myctx",
         "#!/usr/bin/env bash\n\
+         if [[ \"$1\" == \"db\" ]]; then\n\
+           set -e\n\
+           pg_dump --no-unlogged-table-data -f \"${BACKUP_STAGING_DIR}/context.dump\"\n\
+           exec bash \"$5\" --capture\n\
+         fi\n\
          if [[ \"$1\" == \"backup-manifest\" ]]; then\n\
            for a in \"$@\"; do\n\
              if [[ \"$a\" == \"--restic-excludes-null\" ]]; then cat \"${MOCK_EXCLUDES_FILE}\"; exit 0; fi\n\
@@ -565,7 +572,6 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
             .env("RESTIC_REPOSITORY", "local:/tmp/unused-repo")
             .env("PGDATABASE", "context")
             .env("BACKUP_STAGING_DIR", &staging_dir)
-            .env("ALLOW_UNLOCKED_BACKUP", "1")
             .env("MYCTX_BIN", &stub_lc)
             .env("MOCK_MANIFEST_FILE", &manifest_src)
             .env("MOCK_EXCLUDES_FILE", &excludes_src)

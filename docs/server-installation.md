@@ -59,7 +59,7 @@ myctx uses a dedicated PostgreSQL 18 database. The administrator creates [three 
 
 All three need a direct connection or a pooler in session mode, because myctx uses prepared statements and session locks. The setup limits how many connections the server login may open. The [configuration](../crates/myctx-config/src/) refuses pool sizes above that limit.
 
-**One override per process.** Set `MYCTX_DATABASE_URL` to a complete PostgreSQL URL or `MYCTX_DATABASE_URL_FILE` to the path of a file containing it. Prefer a file for passwords. Setting both is an error. The command determines the login. Services use `server.db_url` by default. Owner commands, including `gc` and `gc-blobs`, require the override even with peer authentication. Keep it out of shared service environments. Commands without a database and the setup job ignore it.
+**One override per process.** Set `MYCTX_DATABASE_URL` to a complete PostgreSQL URL or `MYCTX_DATABASE_URL_FILE` to the path of a file containing it. Prefer a file for passwords. Setting both is an error. The command determines the login. Services use `server.db_url` by default. Owner commands require the override even with peer authentication. `gc` and `gc-blobs` use `myctx_runtime`. Only `gc --only trash` requires an explicit runtime URL because it needs no config. Keep it out of shared service environments. Commands without a database and the setup job ignore it.
 
 When a command uses stores, keep `server.db_url` in the config even with an override. Before using the stores, myctx checks that both connections see the same live PostgreSQL lock in the same database. Both logins must be able to connect. For peer authentication use `postgresql:///context?host=/run/postgresql` so the system account selects the login. With passwords the service could use `postgresql://myctx_runtime@db.example.com/context` and the migration job `postgresql://myctx_owner@db.example.com/context` with their respective credentials.
 
@@ -225,11 +225,11 @@ docker compose config -q
 docker compose up -d --wait postgres
 docker compose run --rm admin db migrate
 docker compose run --rm admin db check
-docker compose up -d --wait myctx worker gc
+docker compose up -d --wait myctx worker
 curl -fsS http://127.0.0.1:8090/readyz
 ```
 
-The server never gets `secrets/owner_url`. Only the one-off `admin` container and `gc` mount it. `myctx` and `worker` use the login `myctx_runtime`, which has few rights. `worker` and `gc` run the [background jobs](operations.md#background-jobs).
+Only the one-off `admin` container mounts `secrets/owner_url`. Both services use `myctx_runtime`. The worker runs the [background jobs](operations.md#background-jobs), including daily clean-up.
 
 <a name="enable-https"></a>
 
@@ -387,14 +387,7 @@ Stopping or restarting `myctx` also stops or restarts the worker. After a stop, 
 
 <a name="systemd-gc"></a>
 
-A timer empties the trash and deletes files that nothing uses, once a day. The [service](../self-hosting/systemd/myctx-gc.service) runs as the database owner `myctx_owner`. If your files are not under `/var/lib/myctx`, add their directory to `ReadWritePaths`.
-
-```sh
-sudo install -m 0644 self-hosting/systemd/myctx-gc.service \
-  self-hosting/systemd/myctx-gc.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now myctx-gc.timer
-```
+The worker [empties the trash daily](operations.md#daily-clean-up). When upgrading, disable the old `myctx-gc.timer` and wait for any running job to finish before starting the worker.
 
 Then [enable HTTPS](#enable-https) and [sign in](#first-sign-in).
 

@@ -20,10 +20,13 @@ pub fn cli_with(
     args: &[&str],
     error: Option<&str>,
 ) -> Result<String> {
-    let result = Command::new(env!("CARGO_BIN_EXE_myctx"))
-        .env_clear()
+    let mut command = Command::new(env!("CARGO_BIN_EXE_myctx"));
+    command.env_clear();
+    if !matches!(args.first(), Some(&"gc" | &"gc-blobs")) {
+        command.env("MYCTX_DATABASE_URL", &db.owner_url);
+    }
+    let result = command
         .env("PATH", env::var_os("PATH").context("PATH")?)
-        .env("MYCTX_DATABASE_URL", &db.owner_url)
         .envs(settings.iter().copied())
         .args(args)
         .output()?;
@@ -90,6 +93,14 @@ async fn cli_lifecycle() -> Result<()> {
         run(&["db", "migrate"])?;
         run(&["db", "check"])?;
 
+        let runtime=db.prepare().await?;
+        db.admin.execute("REVOKE MAINTAIN ON context.records FROM myctx_runtime").await?;
+        check_failure("wrong MAINTAIN rights on context.records")?;
+        db.admin.execute("GRANT MAINTAIN ON context.records TO myctx_runtime; GRANT MAINTAIN ON context.records TO myctx_request").await?;
+        check_failure("wrong MAINTAIN rights on context.records")?;
+        db.admin.execute("REVOKE MAINTAIN ON context.records FROM myctx_request").await?;
+        run(&["db","check"])?;
+
         // With other tables, `gc-blobs` could miss files that are in use and delete them.
         db.admin
             .execute("COMMENT ON SCHEMA context IS 'access rules of another version'")
@@ -97,8 +108,7 @@ async fn cli_lifecycle() -> Result<()> {
         let other_version = "not the ones of this myctx version";
         check_failure(other_version)?;
         [
-            &["gc", "--only", "trash"][..],
-            &["users", "list"],
+            &["users", "list"][..],
             &["ownership", "orphans"],
             &["embeddings"],
             &["search-languages"],
@@ -107,7 +117,8 @@ async fn cli_lifecycle() -> Result<()> {
         .try_for_each(|command| cli(db, command, Some(other_version)).map(drop))?;
         let dir = TestTempDir::new("cli-other-version")?;
         LocalPlaintextBlobStore::open(dir.join("blobs"))?;
-        let toml = server_config(dir.path(), &db.owner_url);
+        let toml = server_config(dir.path(), &runtime);
+cli_with(db,&[("MYCTX_DATABASE_URL",&runtime)],&["gc","--only","trash"],Some(other_version))?;
         [&["gc"][..], &["gc-blobs", "--all-stores"]]
             .into_iter()
             .try_for_each(|command| {
@@ -184,12 +195,17 @@ async fn override_selects_the_login_but_cannot_move_the_stores() -> Result<()> {
             &gc,
             Some("server.db_url"),
         )?;
-        cli(db, &["gc", "--only", "trash", "--dry-run"], None)?;
         cli_with(
             db,
-            &[settings, ("MYCTX_DATABASE_URL", &runtime)],
+            &[("MYCTX_DATABASE_URL", &runtime)],
+            &["gc", "--only", "trash", "--dry-run"],
+            None,
+        )?;
+        cli_with(
+            db,
+            &[settings, ("MYCTX_DATABASE_URL", &db.owner_url)],
             &gc,
-            Some("myctx_owner"),
+            Some("myctx_runtime"),
         )?;
         db.with_sibling(async |other| {
             let wrong = ("MYCTX_DATABASE_URL", other.owner_url.as_str());

@@ -31,7 +31,7 @@ async fn check_opens(env: &TestServer, jwt: &str, file: Uuid) -> Result<()> {
 pub async fn remove_unused_contents(env: &TestServer) -> Result<()> {
     run_gc_blobs_with_options(
         &env.config,
-        &env.context_url,
+        &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
         GcBlobsOptions {
             all_stores: true,
             store: None,

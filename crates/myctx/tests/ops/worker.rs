@@ -88,9 +88,6 @@ pub async fn while_running(
     let log = dir.join("log");
     let mut command = Command::new(env!("CARGO_BIN_EXE_myctx"));
     command.env_clear();
-    if args.first() == Some(&"gc") {
-        command.env("MYCTX_DATABASE_URL", database);
-    }
     let mut process = command
         .env("MYCTX_CONFIG_TOML", server_config(dir, database))
         .current_dir(dir)

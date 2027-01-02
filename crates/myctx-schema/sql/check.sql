@@ -48,6 +48,16 @@ expected_table (role_name, name, rights) AS (
 
 expected_function (role_name, name, allowed) AS (
   VALUES
+    ('myctx_runtime', 'mcp.maintenance_step(text, uuid, jsonb)', true),
+    ('myctx_runtime', 'mcp.overdue()', true),
+    ('myctx_runtime', 'mcp.purge_due(uuid)', true),
+    ('myctx_runtime', 'mcp.refresh_search(uuid, boolean)', true),
+    ('myctx_runtime', 'mcp.live_copies(uuid)', true),
+    ('myctx_request', 'mcp.maintenance_step(text, uuid, jsonb)', false),
+    ('myctx_request', 'mcp.overdue()', false),
+    ('myctx_request', 'mcp.purge_due(uuid)', false),
+    ('myctx_request', 'mcp.refresh_search(uuid, boolean)', false),
+    ('myctx_request', 'mcp.live_copies(uuid)', false),
     ('myctx_runtime', 'context.assert_upload_publishable(uuid, text)', false),
     ('myctx_runtime', 'context.note_upload_published(uuid, uuid)', false),
     ('myctx_runtime', 'ingest.claim_sync(integer, uuid)', true),
@@ -169,7 +179,7 @@ SELECT r.rolname || ' must not have direct access to ' || t.name
 FROM request_role r JOIN relation t
   ON
     CASE r.rolname
-      WHEN 'myctx_runtime' THEN t.schema_name <> 'mcp'
+      WHEN 'myctx_runtime' THEN t.schema_name <> 'mcp' OR t.name IN ('mcp.maintenance', 'mcp.maintenance_decisions')
       ELSE t.schema_name = 'mcp' OR t.name = 'context.users'
     END
 WHERE
@@ -222,3 +232,16 @@ UNION ALL
 SELECT 'row-level security is off for ' || name
 FROM relation
 WHERE relkind IN ('r', 'p') AND schema_name <> 'mcp' AND name <> 'context.users' AND NOT relrowsecurity
+
+UNION ALL
+SELECT r.rolname || ' has wrong MAINTAIN rights on ' || n.nspname || '.' || c.relname
+FROM request_role r CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE
+  c.relkind IN ('r', 'p', 'm', 'v', 'f')
+  AND has_table_privilege(r.oid, c.oid, 'MAINTAIN') IS DISTINCT FROM (
+    r.rolname = 'myctx_runtime' AND c.relkind IN ('r', 'p') AND n.nspname IN ('context', 'ingest', 'mcp')
+    AND c.relowner = (
+      SELECT oid FROM role
+      WHERE rolname = 'myctx_owner'
+    )
+  )

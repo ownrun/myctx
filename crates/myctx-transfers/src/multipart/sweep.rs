@@ -52,7 +52,18 @@ fn count_or_warn(upload_id: UploadUuid, saved: Result<bool, ServiceError>) -> u6
 impl FileTransfers {
     /// Looks once at the uploads that nobody works on any more, and finishes them or cleans them up. One pass takes only
     /// some of those that need S3, and the next pass takes more.
-    pub async fn run_sweeper_once(&self) -> Result<MultipartSweepStats, ServiceError> {
+    pub async fn run_sweeper_once(&self) -> anyhow::Result<MultipartSweepStats> {
+        Ok(self
+            .pools
+            .maintenance()
+            .try_run(myctx_database::maintenance::Operation::Expiry, async {
+                Ok(Box::pin(self.sweep_claimed()).await?)
+            })
+            .await?
+            .unwrap_or_default())
+    }
+
+    async fn sweep_claimed(&self) -> Result<MultipartSweepStats, ServiceError> {
         let mut stats = MultipartSweepStats {
             // 1. Stale `initializing` (> 15m): no s3_upload_id stored -> `aborted`, clear encrypted_dek.
             initializing_aborted: abort_stale_reservations(&self.pools).await?,
@@ -242,76 +253,104 @@ impl FileTransfers {
             return;
         };
 
-        // Step 5a: Abort multipart upload if an s3_upload_id exists (tolerates NoSuchUpload).
-        if let Some(ref s3_upload_id) = session.upload.s3_upload_id
-            && let Err(err) = upload_store
-                .abort_upload(&session.upload.s3_key, s3_upload_id)
-                .await
-        {
-            tracing::warn!(
-                upload_id = %session.id,
-                error = %format!("{:#}", anyhow::Error::from(err)),
-                "sweeper AbortMultipartUpload failed; preserving abort_requested"
-            );
-            stats.abort_requested_deferred += 1;
-            return;
+        match settle_session(&self.pools, session, Unpublished::Keep).await {
+            Ok(Some(Settled {
+                before: MultipartUploadStatus::AbortRequested,
+                now: MultipartUploadStatus::AbortRequested,
+            })) => {}
+            Ok(Some(Settled {
+                now: MultipartUploadStatus::Published,
+                ..
+            })) => {
+                stats.object_committed_published += 1;
+                return;
+            }
+            _ => {
+                stats.abort_requested_deferred += 1;
+                return;
+            }
         }
-
-        // Step 5b: If all parts were sent, S3 may have joined them. So check under the lock of the upload that it is still
-        // `abort_requested` and that nobody published the file, BEFORE the object is deleted.
-        if session.all_parts_sent() {
-            let settled = settle_session(&self.pools, session, Unpublished::Keep).await;
-            match settled {
-                Ok(Some(Settled {
-                    before: MultipartUploadStatus::AbortRequested,
-                    now: MultipartUploadStatus::AbortRequested,
-                })) => {
-                    if let Err(err) = upload_store
-                        .delete_uploaded_object(&session.upload.s3_key)
+        if let Err(err) = crate::gc::recorded(
+            &session.store_name,
+            Some(session.upload.store_id),
+            None,
+            async {
+                // Step 5a: Abort multipart upload if an s3_upload_id exists (tolerates NoSuchUpload).
+                if let Some(ref s3_upload_id) = session.upload.s3_upload_id
+                    && let Err(err) = upload_store
+                        .abort_upload(&session.upload.s3_key, s3_upload_id)
                         .await
-                    {
-                        tracing::warn!(
-                            upload_id = %session.id,
-                            s3_key = %session.upload.s3_key,
-                            error = %format!("{:#}", anyhow::Error::from(err)),
-                            "sweeper DeleteObject failed; preserving abort_requested"
-                        );
-                        stats.abort_requested_deferred += 1;
-                        return;
-                    }
-                }
-                Ok(Some(Settled {
-                    before: MultipartUploadStatus::AbortRequested,
-                    ..
-                })) => {
-                    // The file is published, so its object in S3 must stay.
-                    stats.object_committed_published += 1;
-                    return;
-                }
-                Ok(_) => return,
-                Err(err) => {
+                {
                     tracing::warn!(
                         upload_id = %session.id,
                         error = %format!("{:#}", anyhow::Error::from(err)),
-                        "sweeper check_file_published failed; preserving abort_requested"
+                        "sweeper AbortMultipartUpload failed; preserving abort_requested"
                     );
                     stats.abort_requested_deferred += 1;
                     return;
                 }
-            }
-        }
 
-        // Step 5c: Cleanup succeeded -> mark terminal `aborted` and clear `encrypted_dek`.
-        match note_session_aborted(&self.pools, session.id).await {
-            Ok(aborted) => stats.abort_requested_finalized += u64::from(aborted),
-            Err(err) => {
-                tracing::warn!(
-                    upload_id = %session.id,
-                    error = %format!("{:#}", anyhow::Error::from(err)),
-                    "sweeper failed finalizing aborted status"
-                );
-                stats.abort_requested_deferred += 1;
-            }
+                // Step 5b: If all parts were sent, S3 may have joined them. So check under the lock of the upload that it is still
+                // `abort_requested` and that nobody published the file, BEFORE the object is deleted.
+                if session.all_parts_sent() {
+                    let settled = settle_session(&self.pools, session, Unpublished::Keep).await;
+                    match settled {
+                        Ok(Some(Settled {
+                            before: MultipartUploadStatus::AbortRequested,
+                            now: MultipartUploadStatus::AbortRequested,
+                        })) => {
+                            if let Err(err) = upload_store
+                                .delete_uploaded_object(&session.upload.s3_key)
+                                .await
+                            {
+                                tracing::warn!(
+                                    upload_id = %session.id,
+                                    s3_key = %session.upload.s3_key,
+                                    error = %format!("{:#}", anyhow::Error::from(err)),
+                                    "sweeper DeleteObject failed; preserving abort_requested"
+                                );
+                                stats.abort_requested_deferred += 1;
+                                return;
+                            }
+                        }
+                        Ok(Some(Settled {
+                            before: MultipartUploadStatus::AbortRequested,
+                            ..
+                        })) => {
+                            // The file is published, so its object in S3 must stay.
+                            stats.object_committed_published += 1;
+                            return;
+                        }
+                        Ok(_) => return,
+                        Err(err) => {
+                            tracing::warn!(
+                                upload_id = %session.id,
+                                error = %format!("{:#}", anyhow::Error::from(err)),
+                                "sweeper check_file_published failed; preserving abort_requested"
+                            );
+                            stats.abort_requested_deferred += 1;
+                            return;
+                        }
+                    }
+                }
+
+                // Step 5c: Cleanup succeeded -> mark terminal `aborted` and clear `encrypted_dek`.
+                match note_session_aborted(&self.pools, session.id).await {
+                    Ok(aborted) => stats.abort_requested_finalized += u64::from(aborted),
+                    Err(err) => {
+                        tracing::warn!(
+                            upload_id = %session.id,
+                            error = %format!("{:#}", anyhow::Error::from(err)),
+                            "sweeper failed finalizing aborted status"
+                        );
+                        stats.abort_requested_deferred += 1;
+                    }
+                }
+            },
+        )
+        .await
+        {
+            tracing::error!(error=%err,"could not record upload cleanup");
         }
     }
 
@@ -333,7 +372,7 @@ impl FileTransfers {
                         }
                         Ok(_) => {}
                         Err(err) => {
-                            tracing::warn!(error = %format!("{:#}", anyhow::Error::from(err)), "multipart upload sweeper pass failed");
+                            tracing::warn!(error = %format!("{err:#}"), "multipart upload sweeper pass failed");
                         }
                     }
                 }

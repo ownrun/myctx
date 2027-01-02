@@ -89,7 +89,7 @@ For bundled sign-in, retrieve the initial password privately from `RAUTHY_ADMIN_
 
 Keep passwords and door codes in a sensitive document. These are off until you [make a restore key](../../docs/operations/secrets.md#turn-on-encryption) and put its public part into `.env` as `MYCTX_RESTORE_RECIPIENT`. The setup job makes the other key, the main key, in a volume of its own. A stack from before v0.2.0 [goes through v0.2.0 first](../../docs/operations/secrets.md#secret-fields).
 
-The `gc` service deletes old records from the trash and their files once a day.
+The worker deletes overdue records and unused files daily. Remove any old `gc` service before upgrading.
 
 [Verify the public endpoint](../../docs/server-installation.md#42-verify-the-public-endpoint) and complete [first sign-in](../../docs/server-installation.md#first-sign-in). Add rate limiting at the edge as described in setup. The supplied Caddy overlay handles certificates and readiness filtering.
 

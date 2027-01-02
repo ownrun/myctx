@@ -124,11 +124,16 @@ impl DbPools {
 
     /// A transaction without a person, for sign-in, links, uploads and the queues of background work.
     pub(crate) async fn begin_system_tx(&self) -> Result<SystemTx, ServiceError> {
-        self.main
-            .begin()
+        let mut tx = self.main.begin().await.map_err(from_sqlx)?;
+        crate::maintenance::lock_if_claimed(&mut tx)
             .await
-            .map(SystemTx::new)
-            .map_err(from_sqlx)
+            .map_err(from_sqlx)?;
+        Ok(SystemTx::new(tx))
+    }
+
+    #[must_use]
+    pub fn maintenance(&self) -> crate::maintenance::Maintenance {
+        crate::maintenance::Maintenance::new(self.main.clone())
     }
 
     /// The same pools with more time for a statement, for work with the contents of files.

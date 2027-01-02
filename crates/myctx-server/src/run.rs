@@ -216,6 +216,32 @@ impl Runtime {
                 .clone()
                 .run_background_sweeper(Duration::from_secs(3600), shutdown.clone()),
         );
+        if config.worker.clean_up {
+            let config = config.clone();
+            let db = pools.maintenance();
+            let mut stop = shutdown.clone();
+            jobs.spawn(async move {
+                while !*stop.borrow() {
+                    let result = myctx_transfers::gc::clean(
+                        &db,
+                        myctx_database::maintenance::Operation::Daily,
+                        true,
+                        false,
+                        Some(&stop),
+                        || myctx_config::gc::open(&config.files, Default::default()).map(Some),
+                    ).await;
+                    match result {
+                        Err(error) => tracing::error!(error = %format_args!("{error:#}"), "daily clean-up failed"),
+                        Ok(Some(_)) => tracing::info!("daily clean-up finished"),
+                        Ok(None) => {}
+                    }
+                    tokio::select! {
+                        _=stop.changed()=>break,
+                        ()=tokio::time::sleep(Duration::from_secs(60))=>{}
+                    }
+                }
+            });
+        }
         if let Some(sync) = &self.sync {
             jobs.spawn(
                 sync.clone()

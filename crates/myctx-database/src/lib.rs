@@ -33,6 +33,7 @@ mod conflict;
 pub mod connected_accounts;
 pub mod db;
 mod error;
+pub mod maintenance;
 pub mod options;
 pub mod records;
 mod row;

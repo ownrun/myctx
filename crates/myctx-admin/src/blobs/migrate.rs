@@ -4,8 +4,8 @@ use anyhow::{Context as _, Result};
 use clap::Args;
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::{BlobRangeStream, StoreRegistry, copy_file, read_back, save_copy};
+use myctx_config::Config;
 use myctx_config::stores::registry_options;
-use myctx_config::{Config, StoreConfig};
 use myctx_types::{BlobRef, Sha256Hex, StoreName};
 use serde::Serialize;
 use sqlx::PgPool;
@@ -28,12 +28,7 @@ pub struct MigrateBlobsOptions {
     pub from_store: StoreName,
     pub to_store: StoreName,
     pub dry_run: bool,
-    /// Optional explicit readback verification override:
-    /// - `None`: defaults to `true` for plaintext (`LocalPlaintext`) -> encrypted migrations AND for
-    ///   encrypted -> plaintext (`LocalPlaintext`) rollbacks (verifying CAS destination content), and
-    ///   `false` for encrypted -> encrypted migrations.
-    /// - `Some(true)`: force full destination readback verification (`--verify`).
-    /// - `Some(false)`: explicitly disable readback verification (`--no-verify`).
+    /// Every copy is read back. An explicit refusal is an error.
     pub verify: Option<bool>,
     pub concurrency: usize,
 }
@@ -46,16 +41,6 @@ impl MigrateBlobsOptions {
             dry_run: false,
             verify: None,
             concurrency: DEFAULT_MIGRATE_CONCURRENCY,
-        }
-    }
-
-    /// Resolve the effective verification flag for the given `(from_cfg, to_cfg)` store pair.
-    pub fn resolve_verify(&self, from_cfg: &StoreConfig, to_cfg: &StoreConfig) -> bool {
-        match self.verify {
-            Some(explicit) => explicit,
-            None => {
-                (from_cfg.is_plaintext() && to_cfg.encryption().is_some()) || to_cfg.is_plaintext()
-            }
         }
     }
 }
@@ -126,6 +111,27 @@ pub async fn run_migrate_blobs(
     pool: &PgPool,
     opts: MigrateBlobsOptions,
 ) -> Result<MigrateBlobsReport> {
+    anyhow::ensure!(
+        opts.verify != Some(false),
+        "--no-verify is no longer supported. Each copy must be read back before changing its address"
+    );
+    if opts.dry_run {
+        return claimed(registry, config, pool, opts).await;
+    }
+    assert_owner(pool).await?;
+    myctx_database::maintenance::Maintenance::new(pool.clone())
+        .run(myctx_database::maintenance::Operation::Move, async {
+            claimed(registry, config, pool, opts).await
+        })
+        .await
+}
+
+async fn claimed(
+    registry: &StoreRegistry,
+    config: &Config,
+    pool: &PgPool,
+    opts: MigrateBlobsOptions,
+) -> Result<MigrateBlobsReport> {
     if opts.concurrency == 0 || opts.concurrency > MAX_MIGRATE_CONCURRENCY {
         anyhow::bail!(
             "migrate-blobs concurrency ({}) must be between 1 and {MAX_MIGRATE_CONCURRENCY}",
@@ -181,10 +187,7 @@ pub async fn run_migrate_blobs(
     .context("migrate-blobs failed querying context.blobs")?;
 
     let total_candidates = candidates.len() as u64;
-    let verify = match from_cfg {
-        Some(cfg) => opts.resolve_verify(cfg, to_cfg),
-        None => opts.verify.unwrap_or(true),
-    };
+    let verify = true;
     if opts.dry_run {
         return Ok(MigrateBlobsReport {
             from_store: opts.from_store,
@@ -203,7 +206,7 @@ pub async fn run_migrate_blobs(
     let to_store = opts.to_store.clone();
 
     let outcomes: Vec<RowMigrateOutcome> = stream::iter(candidates)
-        .map(|row| migrate_one_row(registry, pool, row, &to_store, verify))
+        .map(|row| migrate_one_row(registry, pool, row, &to_store))
         .buffer_unordered(opts.concurrency)
         .collect()
         .await;
@@ -264,6 +267,7 @@ pub(crate) async fn record_file_sizes(pool: &PgPool) -> Result<()> {
     let mut tx = begin_owner_tx(pool, "Recorded the size of the stored contents")
         .await
         .context(context)?;
+    myctx_database::maintenance::lock(&mut tx).await?;
     sqlx::query(
         "UPDATE context.record_versions f SET size_bytes = b.size_bytes FROM context.blobs b
          WHERE b.sha256 = f.checksum AND f.size_bytes IS NULL AND b.size_bytes IS NOT NULL",
@@ -279,9 +283,8 @@ async fn migrate_one_row(
     pool: &PgPool,
     row: Candidate,
     to_store: &StoreName,
-    verify: bool,
 ) -> RowMigrateOutcome {
-    match migrate_one_row_inner(registry, pool, &row, to_store, verify).await {
+    match migrate_one_row_inner(registry, pool, &row, to_store).await {
         Ok(outcome) => outcome,
         Err(err) => {
             tracing::warn!(sha256 = %row.sha256, uri = ?row.uri, error = %format!("{err:#}"), "migrate-blobs failed");
@@ -299,7 +302,6 @@ async fn migrate_one_row_inner(
     pool: &PgPool,
     row: &Candidate,
     to_store: &StoreName,
-    verify: bool,
 ) -> Result<RowMigrateOutcome> {
     let size = row.size_bytes.map(u64::try_from).transpose()?;
     let sha256 = Sha256Hex::try_new(&row.sha256).context("invalid sha256")?;
@@ -307,6 +309,7 @@ async fn migrate_one_row_inner(
         .store(to_store)
         .with_context(|| format!("store {to_store:?} is not open"))?;
 
+    myctx_database::maintenance::check().await?;
     let put = if let Some(uri) = &row.uri {
         let source = BlobRef::parse(uri).with_context(|| format!("invalid address {uri:?}"))?;
         copy_file(registry, &source, store.as_ref(), size, &sha256).await?
@@ -327,11 +330,11 @@ async fn migrate_one_row_inner(
         };
         save_copy(store.as_ref(), stream, size, &sha256).await?
     };
-    if verify {
-        read_back(store.as_ref(), &put).await?;
-    }
+    read_back(store.as_ref(), &put).await?;
 
     // A newer upload of the same contents may have moved them already.
+    let mut tx = crate::owner::OwnerTx::begin(pool).await?;
+    myctx_database::maintenance::lock(&mut tx).await?;
     let res = sqlx::query(
         "UPDATE context.blobs SET uri = $1, size_bytes = $2, data = NULL
          WHERE sha256 = $3 AND uri IS NOT DISTINCT FROM $4",
@@ -340,10 +343,11 @@ async fn migrate_one_row_inner(
     .bind(i64::try_from(put.size_bytes)?)
     .bind(&row.sha256)
     .bind(&row.uri)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .context("failed updating context.blobs")?;
 
+    tx.commit().await?;
     if res.rows_affected() == 0 {
         Ok(RowMigrateOutcome::SkippedAlreadyMigrated)
     } else {
@@ -364,11 +368,10 @@ pub struct MigrateBlobsArgs {
     /// Run preflight checks and count candidate rows without copying blobs or modifying PostgreSQL
     #[arg(long)]
     dry_run: bool,
-    /// Perform full destination readback verification (decryption and/or SHA-256 check) after each copy (defaults to true for plaintext -> encrypted and for LocalPlaintext destinations; disable with --no-verify)
+    /// Read every copy back before publishing it (always enabled)
     #[arg(long, conflicts_with = "no_verify")]
     verify: bool,
-    /// Skip destination readback verification after each copy (overrides default verification for plaintext -> encrypted and LocalPlaintext destinations)
-    #[arg(long, conflicts_with = "verify")]
+    #[arg(long, hide = true, conflicts_with = "verify")]
     no_verify: bool,
     /// Bounded concurrent row migration workers (`1..=16`, default `4`)
     #[arg(long, default_value_t = DEFAULT_MIGRATE_CONCURRENCY)]
@@ -376,6 +379,10 @@ pub struct MigrateBlobsArgs {
 }
 
 pub async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
+    anyhow::ensure!(
+        !args.no_verify,
+        "--no-verify is no longer supported. Each copy must be read back before changing its address"
+    );
     let from_store = StoreName::parse_strict(&args.from)
         .map_err(|e| anyhow::anyhow!("invalid --from {:?}: {e}", args.from))?;
     let to_store = StoreName::parse_strict(&args.to)
@@ -428,76 +435,11 @@ mod tests {
 
     use myctx_blobs::options::RecipientPolicy;
     use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
-    use myctx_config::{LocalPlaintextConfig, RuntimeSecrets};
-    use myctx_test_stores::{DEFAULT_MOCK_MIN_PART_BYTES, TestS3Fixture};
+    use myctx_config::RuntimeSecrets;
     use myctx_types::{BlobError, StoreName};
 
     use super::*;
-    use crate::blobs::tests::test_s3_store_cfg;
 
-    #[tokio::test]
-    async fn a_copy_is_read_back_unless_both_stores_are_encrypted() -> Result<()> {
-        let local_root = myctx_test_basics::TestTempDir::uncreated("mig-verify");
-        let s3 = TestS3Fixture::open_new(
-            "mig-all-s3",
-            "my_s3",
-            "prod",
-            1024 * 1024,
-            5,
-            DEFAULT_MOCK_MIN_PART_BYTES,
-        )
-        .await?;
-        let enc_a_fx = myctx_test_stores::TestLocalEncFixture::open_new(
-            "mig-verify-enc",
-            "local_enc_a",
-            RecipientPolicy::PqRequired,
-        )
-        .await?;
-        let local_name = StoreName::try_new("local")?;
-        let enc_a_name = enc_a_fx.store_name.clone();
-        let enc_files = Config::from_toml_files_only(&format!(
-            "[files]\ndefault_store = \"local_enc_a\"\n\n{}",
-            enc_a_fx.toml_block()
-        ))?;
-
-        let cas_cfg = StoreConfig::LocalPlaintext(LocalPlaintextConfig {
-            blob_dir: local_root.path().to_path_buf(),
-        });
-        let enc_cfg = enc_files
-            .store(&enc_a_name)
-            .context("missing local_enc_a")?;
-        let s3_keys = &s3.options.encryption;
-        let s3_cfg = StoreConfig::S3Encrypted(Box::new(test_s3_store_cfg(
-            "https://s3.example.com".to_string(),
-            "mig-all-s3",
-            "prod",
-            s3_keys.store_id,
-            s3_keys.generations[0].commitment.clone(),
-            s3_keys.recipients[0].clone(),
-        )?));
-        let default_opts = MigrateBlobsOptions::new(local_name, enc_a_name.clone());
-        assert!(default_opts.resolve_verify(&cas_cfg, enc_cfg));
-        assert!(default_opts.resolve_verify(&cas_cfg, &s3_cfg));
-        assert!(
-            default_opts.resolve_verify(enc_cfg, &cas_cfg),
-            "reverse migration local_enc -> local CAS must default verify to true"
-        );
-        assert!(
-            default_opts.resolve_verify(&s3_cfg, &cas_cfg),
-            "reverse migration s3 -> local CAS must default verify to true"
-        );
-        assert!(!default_opts.resolve_verify(enc_cfg, &s3_cfg));
-        let no_verify_opts = MigrateBlobsOptions {
-            verify: Some(false),
-            ..default_opts
-        };
-        assert!(!no_verify_opts.resolve_verify(&cas_cfg, enc_cfg));
-        assert!(!no_verify_opts.resolve_verify(enc_cfg, &cas_cfg));
-
-        Ok(())
-    }
-
-    #[cfg(unix)]
     #[tokio::test]
     async fn open_registry_for_migrate_blobs_dry_run_does_not_mutate_0500_local_plaintext()
     -> Result<()> {

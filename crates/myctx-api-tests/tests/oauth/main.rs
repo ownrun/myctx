@@ -717,7 +717,11 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     assert_eq!(orient["payload"]["level"], "read");
 
     // 8. `gc-blobs` preserves the referenced blob.
-    let gc = run_gc_blobs(&srv.config, &env.context_url).await?;
+    let gc = run_gc_blobs(
+        &srv.config,
+        &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
+    )
+    .await?;
     assert!(gc.referenced >= 1);
     assert_eq!(gc.deleted, 0);
 

@@ -3,7 +3,7 @@
 
 # Separate database responsibilities and move clean-up into the worker
 
-**Stage 1 implements the [database roles](../permissions.md#database-roles) and connection settings.** Daily clean-up still runs as `myctx_owner` on the existing schedule. The remaining stages propose moving clean-up to the worker and coordinating it with backups in PostgreSQL. Continue to follow the [current backup procedure](../operations/backup-and-restore.md#back-up-the-instance).
+**Decision.** Ship the [database roles](../permissions.md#database-roles), maintenance controls, [backup procedure](../operations/backup-and-restore.md#back-up-the-instance) and worker schedule together. Stop old jobs before the upgrade. The owner provisions the database and runs backup and recovery. The worker uses the runtime login.
 
 This changes the role names in [0010](0010-database-setup.md), the connection settings in [0024](0024-one-settings-file.md), [who cleans up in 0019](0019-standalone-files.md) and [which crate does the work in 0021](0021-crate-layering.md#3-where-does-it-go). It extends [the locking rules in 0018](0018-locking.md).
 
@@ -11,11 +11,11 @@ This changes the role names in [0010](0010-database-setup.md), the connection se
 
 ## 1. Problem and objectives
 
-Today `myctx gc` runs every day as the database owner. On a host it can open every file on the machine. On Railway the separate job cannot reach the files. With [a key from outside](0025-key-from-outside.md), nobody is there each day to unlock a separate service.
+Previously `myctx gc` ran every day as the database owner. On a host it could open every file on the machine. On Railway the separate job could not reach the files. With [a key from outside](0025-key-from-outside.md), nobody is there each day to unlock a separate service.
 
 The worker already has the store settings, access to the files and a database connection. It can run the clean-up without keeping the owner's credentials on the server.
 
-Today's names make it hard to tell which credentials belong in a service. `myctx_mcp` also serves the console and runs the worker. `myctx_user` cannot log in. The name `context` stands for the owner, the database and a schema.
+The old names made it hard to tell which credentials belonged in a service. `myctx_mcp` also served the console and ran the worker. `myctx_user` could not log in. The name `context` stood for the owner, the database and a schema.
 
 The [roles](#2-database-roles) determine what a connection can do. The [URL](#database-addresses) determines how to connect. The [worker](#4-worker-clean-up) decides when to start, and a [shared claim](#51-one-claim-per-database) keeps clean-up, file moves and backups apart.
 
@@ -26,7 +26,7 @@ The [roles](#2-database-roles) determine what a connection can do. The [URL](#da
 
 **Keep three application roles and two logins.** The operator chooses how PostgreSQL authenticates them and where to run each program. Both logins are required, even on one host. Only the runtime login belongs in a running service.
 
-| Before stage 1 | From stage 1 | Can log in | Responsibility |
+| Previous name | New name | Can log in | Responsibility |
 | --- | --- | --- | --- |
 | `context` | `myctx_owner` | Yes | Own the database and tables, migrate, restore and manage accounts |
 | `myctx_mcp` | `myctx_runtime` | Yes | Run the server and worker, handle sign-in, sessions and queues |
@@ -60,7 +60,7 @@ Use the override when supplied. Otherwise use the default in the table. Loading 
 
 **Every owner command except `db bootstrap` requires an explicit URL**, even with peer authentication. Supply it through one of the two forms above. Reading a key or a store setting never makes `server.db_url` the default for the owner. The provisioning job has its own connection rules.
 
-The table describes the final state. During the [first two stages](#8-implementation-order-and-verification), `gc` and `gc-blobs` still need the owner and an explicit URL. Aliases use the same rules as the command they name.
+Aliases use the same rules as the command they name.
 
 | Program | Login | URL source | Other settings needed |
 | --- | --- | --- | --- |
@@ -77,9 +77,10 @@ The table describes the final state. During the [first two stages](#8-implementa
 | `keys drain-uploads` | `myctx_owner` | Explicit | S3 settings and credentials |
 | `db maintenance status`, `pause`, `resume` | `myctx_owner` | Explicit | None |
 | `db maintenance reconcile` | `myctx_owner` | Explicit | Affected store and recovery evidence |
+| `db maintenance pair` | `myctx_owner` | Explicit | Unlocked config and backup job settings |
 | `db maintenance backup` | `myctx_owner` | Explicit | [Backup settings and manifest](#53-a-backup-must-finish-before-it-can-be-selected) |
 
-The `db maintenance` commands are proposed names. For brevity, `keys` commands omit the required `--store STORE` in the table and below. A command with no other settings can run without `config.toml`. Under [0025](0025-key-from-outside.md), `--key-file` opens encrypted settings when needed. Each service unlocks its own config at startup.
+For brevity, `keys` commands omit the required `--store STORE` in the table and below. A command with no other settings can run without `config.toml`. Under [0025](0025-key-from-outside.md), `--key-file` opens encrypted settings when needed. Each service unlocks its own config at startup.
 
 **Commands without a database connection** ignore the URL override. These include `db setup-sql`, `db key new`, `healthcheck`, `backup-manifest`, `embeddings check`, `local-qualify`, `s3-qualify`, `recover-blob`, `keys init`, `keys inspect`, `keys rewrap` and `keys rotate-gen --init-only`. Some still need settings or keys.
 
@@ -193,7 +194,7 @@ Read-only estimates such as `gc --dry-run` need no claim. Ordinary uploads still
 
 **Keep transactions short.** Acquire only when the operation is allowed, the claim is free or expired and no destructive request is pending. Renew before expiry in a separate short transaction. Each maintenance transaction that writes data must lock the row and check the live ticket again. Reject stale writes, renewals and releases. On loss of the ticket stop starting work. Hold no database connection or lock while waiting for a store. On a serialization failure, roll back and repeat the database step with a fresh ticket check. Never repeat an external deletion as part of that retry.
 
-The runtime login uses functions to claim hourly expiry and, from stage 3, clean-up. The owner claims moves, verification, draining and backups. In stage 2 it also claims clean-up. Only the owner may pause, resume or reconcile a stuck operation. The request role has no access. Check these permissions in `db check`.
+The runtime login uses functions to claim hourly expiry and clean-up. The owner claims moves, verification, draining and backups. Only the owner may pause, resume or reconcile a stuck operation. The request role has no access. Check these permissions in `db check`.
 
 **Verify each copy before publishing its address.** Under the same claim, read the destination back in full, decrypt if needed and compare its size and checksum with the source. This applies to plaintext stores, encrypted stores, generation changes and files moved out of PostgreSQL. Check the live ticket and the unchanged source address in the transaction that switches the reference or clears the inline bytes. On failure leave that reference and its source intact. A new unused copy can be collected later.
 
@@ -245,13 +246,9 @@ A third-party backup must follow the same claim and completion rules or run offl
 
 ### 6.1 Prepare the services
 
-**Keep the existing schedule through the first three stages.** During the rename, move scheduled jobs to the new owner name and replace `DATABASE_URL`, `DATABASE_URL_FILE` and `--database-url` with the [single override](#database-addresses).
+Stop all clients and the old clean-up job. Wait for deletion and backup requests to finish. Remove the Compose `gc` service, Railway job or systemd timer. Replace `DATABASE_URL`, `DATABASE_URL_FILE` and `--database-url` with the [single override](#database-addresses). Remove `--no-verify` from scripts and allow time for full readback on every move.
 
-**At stage 2**, update backup jobs and remove `--no-verify` from migration scripts. Allow time and bandwidth for full readback of every destination.
-
-**When the grants are ready in stage 3**, switch the scheduled clean-up jobs to the runtime login. Remove the owner secret from their environment and mounts. Keep the owner connection for separate administration and backup jobs.
-
-**Before starting the stage 4 worker**, check that all backup jobs use the new coordination rules. Stop the old clean-up job and wait for it to finish. Remove the Compose clean-up service, Railway job or systemd timer before enabling the new schedule. Retire `--daily` with an error pointing to the worker setting.
+Rename the roles, migrate and check the database as described below. Provision [the backup job](../operations/backup-and-restore.md#back-up-the-instance) before starting a worker. Remove the owner secret from service environments and mounts. If cleanup must wait, set `clean_up = false` under `[worker]` on every worker. The first run is otherwise due immediately.
 
 On a host run manual clean-up as the runtime system account. Other commands that need owner and store access remain a [separate issue](https://github.com/ownrun/myctx/issues/943). On Railway run the worker in the process with the volume.
 
@@ -259,7 +256,7 @@ Follow [the restore procedure](#54-restore-and-return-to-service) before enablin
 
 ### 6.2 Rename the roles
 
-**Ship the rename separately from changes to grants and tables.** [Roles belong to the whole cluster](https://www.postgresql.org/docs/18/database-roles.html). A fresh installation creates only the new names. Bootstrap must detect the old names and explain the upgrade before creating anything.
+**Rename the roles before migrating tables and grants.** [Roles belong to the whole cluster](https://www.postgresql.org/docs/18/database-roles.html). A fresh installation creates only the new names. Bootstrap must detect the old names and explain the upgrade before creating anything.
 
 1. Check all databases that use these roles. Schedule their upgrades together. Take a verified backup and save the old settings and service units. Stop the services, jobs, timers and other clients. Run the old `db check` as the old owner. Require the three old roles and none of the new ones. Stop on a mixed set or a name collision.
 2. As a separate cluster administrator, run [the rename transaction](../../crates/myctx-schema/sql/rename_roles.sql) in the administrator's maintenance database. Use a superuser or an administrator with `CREATEROLE` and `ADMIN OPTION` on all three roles. The administrator never has to connect to the application database.
@@ -272,6 +269,8 @@ Follow [the restore procedure](#54-restore-and-return-to-service) before enablin
 4. With the new binary, run `myctx db migrate` as `myctx_owner` to reload rules that compare role names as text. Run `myctx db check` as the owner and `myctx doctor` as `myctx_runtime`. Restart only after both pass.
 
 ### 6.3 Roll back the rename
+
+**After migration**, restore the matching pre-upgrade backup in isolation or revert the new migration with the new binary before reversing the rename. Never discard an unresolved request or its evidence.
 
 **To undo just the rename**, stop all clients again. As the same administrator run [the reverse transaction](../../crates/myctx-schema/sql/restore_role_names.sql).
 
@@ -313,18 +312,11 @@ Restore the old settings, authentication and units. With the old binary reload t
 
 ## 8. Implementation order and verification
 
-Use four pull requests in order. Each stage must work on its own. Test the upgrade from the previous stage with scheduled clean-up enabled. Earlier trials cover only parts of the design.
-
-| Stage | Who schedules clean-up | Login for `gc` and `gc-blobs` | Coordination |
-| --- | --- | --- | --- |
-| 1. Names and connections | Existing service or timer | `myctx_owner` | Existing backup exclusion |
-| 2. Maintenance and backups | Existing service or timer | `myctx_owner` | Shared PostgreSQL claim |
-| 3. Grants and manual commands | Existing service or timer | `myctx_runtime` | Shared PostgreSQL claim |
-| 4. Daily run | Worker | `myctx_runtime` | Shared PostgreSQL claim |
+One pull request contains all four parts. The deployment order matters because an older job cannot see a database claim. Use the [upgrade sequence](#61-prepare-the-services) even if only one worker runs.
 
 ### 8.1 Roles and database connections
 
-Rename roles without changing their grants. Update connection settings, command help, templates and guides together. Keep `gc --daily` available. Check the owner login for both `gc` and `gc-blobs`. Apply the explicit URL requirement to those jobs. Test the host timer, Compose service and Railway trash-only job with the new owner login.
+Test the rename independently of migration. Check that scheduled jobs no longer have owner credentials and manual clean-up refuses the owner login.
 
 Test fresh setup, an upgrade with records, refusal of mixed names, rollback and restore. Test peer and password authentication. Check allowed and denied actions, including a reused connection after rollback. Test the configured URL, each override form, both together, empty or invalid values, unreadable files and old names. Try two logins on one database, another database on the same cluster and a restored copy elsewhere. Check that errors expose no secret.
 
@@ -332,7 +324,7 @@ Test fresh setup, an upgrade with records, refusal of mixed names, rollback and 
 
 ### 8.2 Storage maintenance and backups
 
-Install the claim, pause and recovery functions. Update every maintenance client, including the existing scheduled job and upload sweeper. Stop old jobs before switching. Keep external backup exclusion until all clients participate. Ship the backup helper, third-party instructions and restore procedure together.
+Install the claim, pause and recovery functions. Update every maintenance client, including the worker and upload sweeper. Stop old jobs before switching. Keep external backup exclusion until all clients participate. Ship the backup helper, third-party instructions and restore procedure together.
 
 - Make a claimant wait on a locked row until its ticket expires. Reject renewal, publication and release. Test simultaneous acquisition and a late acknowledgement.
 - Split a deletion into multiple S3 requests. Lose a reply midway and return a partial result in another test. Check that no automatic retry or next request runs, backups report the block and only the matching evidence resolves it. Interrupt a local move and recover the displaced file.
@@ -348,7 +340,7 @@ Install the claim, pause and recovery functions. Update every maintenance client
 
 1. Install the functions and grants before changing the command login. Extend `check.sql` to compare effective `MAINTAIN` rights against the exact table set and check who can call each function. Test missing and extra grants, request access, a new table and direct deletion attempts. Keep `context` inaccessible to the runtime login.
 2. Allow the two sharing triggers to handle purges through the function. Test overdue records shared with owners and a circle, files that several people still use, unfinished uploads and a failed reference scan.
-3. Switch `gc` and `gc-blobs` to the runtime login. Keep the existing schedule and `--daily`. Update job credentials, file permissions and system accounts in this release. Test the manual options and confirm that a dry run changes nothing.
+3. Switch `gc` and `gc-blobs` to the runtime login. Reject the old `--daily` option with instructions for enabling the worker. Update job credentials, file permissions and system accounts in this release. Test the manual options and confirm that a dry run changes nothing.
 
 **Trial of clean-up.** With three records on PostgreSQL 18, the server login could empty the trash of a file and a document shared with two people and a circle after changing the two triggers. Before that it failed. With `MAINTAIN`, vacuuming removed samples of the deleted texts except the title in the log. The login could neither delete a row directly nor become the owner. Locking `context.records` failed because it lacked schema access. This trial did not cover the application or large tables.
 

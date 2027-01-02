@@ -149,7 +149,11 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
         let main_key = config.secrets.main_key.as_ref();
         let database = connect_database(pool_options(config)?, main_key, std::time::Duration::ZERO).await?;
+        let status=database.pools.maintenance().status().await;
         database.pools.close().await;
+        let status=status?;
+        anyhow::ensure!(status["blocked"]!=true,"A deletion needs confirmation. Run myctx db maintenance status before resuming maintenance");
+        let pause=status["pause"].as_str().unwrap_or("unknown");
         let users = database.enabled_users;
         let usernames: Vec<&str> = users.iter().map(|u| u.username.as_str()).collect();
         let users_summary = if usernames.is_empty() {
@@ -162,7 +166,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
             )
         };
         Ok::<String, anyhow::Error>(format!(
-            "connected as myctx_runtime; roles and rights ok, row-level security is on; {users_summary}"
+            "connected as myctx_runtime; roles and rights ok, row-level security is on; maintenance pause {pause}; {users_summary}"
         ))
     }
     .await;

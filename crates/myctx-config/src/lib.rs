@@ -17,6 +17,7 @@ mod files;
 #[cfg(test)]
 #[path = "../tests/config/fixtures.rs"]
 mod fixtures;
+pub mod gc;
 mod limits;
 mod old_variables;
 mod prereqs;
@@ -176,6 +177,8 @@ impl Default for ConnectorsConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkerConfig {
+    /// Run daily trash and file collection.
+    pub clean_up: bool,
     /// Between two looks into a queue when nothing is due.
     pub poll_interval: WorkerPollInterval,
 }
@@ -186,6 +189,7 @@ impl Default for WorkerConfig {
             poll_interval: const {
                 unwrap_in_const(&WorkerPollInterval::try_new(Duration::from_secs(2)))
             },
+            clean_up: true,
         }
     }
 }

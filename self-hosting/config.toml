@@ -126,6 +126,7 @@ fresh_auth_ttl = "10m"               # fresh-auth window for sensitive Account a
 # The worker looks into PostgreSQL for new files, changed texts and connected accounts whose turn it is, also with
 # `serve --with-worker`. A longer time saves a few small queries, and new work waits longer.
 # [worker]
+# clean_up = true  # Collect overdue trash and unused files daily. Upload expiry runs independently.
 # poll_interval = "2s"               # from "1s" to "30s"
 
 # Optional semantic search. See docs/operations/search.md#optional-semantic-search.

@@ -65,11 +65,11 @@ enum Command {
     Users(UsersArgs),
     /// Inspect and transfer circle/document ownership and locate orphaned resources (must run as `myctx_owner`)
     Ownership(OwnershipArgs),
-    /// Empty the trash of what is overdue, then delete stored contents that nothing uses (must run as DB owner `myctx_owner`)
+    /// Empty the trash of what is overdue, then delete stored contents that nothing uses (as `myctx_runtime`)
     ///
-    /// Run it once a day, and never during a backup. Nobody can restore what it removes.
+    /// The worker already does this daily. Nobody can restore what it removes.
     Gc(GcArgs),
-    /// Reap unreferenced orphan blobs across local and S3 stores (must run as DB owner `myctx_owner`)
+    /// Collect unused files across local and S3 stores as `myctx_runtime`
     ///
     /// The second step of `myctx gc` alone. The trash stays as it is.
     GcBlobs(GcBlobsArgs),
@@ -195,7 +195,7 @@ async fn main() -> Result<()> {
         Command::SearchLanguages(args) => run_search_languages_cmd(args).await,
         Command::Users(args) => run_users_cmd(args, &myctx_server::connectors()).await,
         Command::Ownership(args) => run_ownership_cmd(args).await,
-        Command::Gc(args) => cmd_gc(&args, shutdown_signal()).await,
+        Command::Gc(args) => cmd_gc(&args).await,
         Command::GcBlobs(args) => cmd_gc_blobs(&args).await,
         Command::MigrateBlobs(args) => cmd_migrate_blobs(args).await,
         Command::S3Qualify(args) => cmd_s3_qualify(args).await,

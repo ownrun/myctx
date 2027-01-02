@@ -2,10 +2,11 @@
 //!
 //! Never knows: The running server, its routes and tools.
 //!
-//! Everything that works as the database owner `myctx_owner`, so the access rules do not limit it: the commands for the
-//! database, people, circles, the trash and stored contents. Also the commands for the file stores that need no
-//! database, such as most of those for their keys. Nothing that answers requests may use this crate. `myctx` reads the
-//! command line and calls one function for each command. The rest is public only for tests.
+//! The database owner `myctx_owner` manages the schema, accounts, file moves and backups. Manual
+//! clean-up runs as `myctx_runtime` and uses the same workflow as the worker. Most commands for
+//! file keys need no database. Nothing that answers requests may use this crate.
+//!
+//! `myctx` reads the command line and calls one function per command. The rest is public only for tests.
 //!
 //! It logs what a command goes on after, such as a file or a store that it could not clean up, because the report of the
 //! command comes only at its end.

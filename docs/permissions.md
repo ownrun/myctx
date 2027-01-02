@@ -195,10 +195,10 @@ flowchart LR
 | Role | Can log in | Documents and files (`context`) | Connected accounts (`ingest`) | Sign-ins (`mcp`) |
 | --- | --- | --- | --- | --- |
 | `myctx_owner` | Yes, for operators | All rows | All rows | All rows |
-| `myctx_runtime` | Yes, the server | No | Only functions that say which connected accounts to sync and whose they are, reserve one for a sync, and set when its next sync is due | Yes, all people's rows |
+| `myctx_runtime` | Yes, server and worker | No direct data access. Maintenance functions can purge overdue items and list stored addresses | Only functions that say which connected accounts to sync and whose they are, reserve one for a sync, and set when its next sync is due | Session and upload rows for everyone. Maintenance state through functions only |
 | `myctx_request` | No | Rows the row rules allow | Rows the row rules allow | No |
 
-- `myctx_owner` owns the tables, so the row rules do not apply to it. The same is true inside the functions it owns. Those functions must check access themselves.
+- `myctx_owner` owns the tables. It bypasses row rules except on `context.preview_passages`, where an explicit policy allows all rows. The same applies inside its functions with owner rights. Those functions must check access themselves.
 - Documents and files need different scopes. [A test](../crates/myctx-schema/sql/rules/01_access.tests/notes_only.sql) checks every table and function for what a token without file scopes gets.
 - `myctx_request` can change only the space, the import key and the archive date of a record directly. Everything else goes through functions that check the caller, the revision and the archive state, and write the version and the log.
 - No server role can delete a document, a file or a version for good. [The trash](#trash) says how that works. Circles can only be archived.
@@ -442,7 +442,7 @@ Only owners can delete, and only what they can see. An assistant can ask for it,
 | **Delete now** is refused if somebody restored it and deleted it again after you opened the page. | Function |
 | **Delete now** is refused if another owner can restore it too. Then it stays until its days are over. | Function |
 | How many days it stays is fixed when it is deleted. | Function. The number comes from the server's settings |
-| Only the database owner removes something for good. The daily [`myctx gc`](operations.md#background-jobs) does it, also after **Delete now**. | Grant |
+| The runtime login can purge overdue records through a checked function, including after **Delete now**. The [worker](operations.md#daily-clean-up) does this daily. | Function |
 | Afterwards one log entry stays, with the title, for the people who were its owners. | Row rule |
 
 Deleting a document does not delete its files. The console offers that.
@@ -785,7 +785,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 
 - A mail sync uses its own scopes. An assistant that starts one with `manage_connected_account` therefore needs the level Edit and the scopes for what the sync creates: `context:write`, and `vault:write` if the connected account saves attachments. The server asks for both before it starts, and the sync itself does not check them again.
 - Background work has no assistant, so assistant limits do not apply to it. The server labels it, and PostgreSQL trusts the label.
-- `myctx gc` is not part of the worker. It runs as the [database owner](#operator-commands).
+- `myctx gc` and the daily job use `myctx_runtime`. A live claim permits bounded purges, search maintenance and a complete list of stored addresses. The runtime login has `MAINTAIN` on application tables. The request role cannot do this work.
 
 <a name="operator-commands"></a>
 
@@ -796,7 +796,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | Access | What it allows | Row rules apply |
 | --- | --- | --- |
 | Database administrator (`postgres`) | Setting up the database. `myctx` commands for the database owner refuse it | No |
-| Database owner (`myctx_owner`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment, blob maintenance and removing what is due in the trash. It can read every text, but sensitive ones only encrypted | No |
+| Database owner (`myctx_owner`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment, moves, verification, backups and maintenance recovery. It can read every text, but sensitive ones only encrypted | No |
 | Server login and the main key | `sync-connected-accounts` and `upsert-connected-account`: syncing, connecting or changing the mailboxes of any enabled person | Yes, as the owner of the connected account |
 | Encryption keys and the blob store | Creating keys and decrypting any file in an encrypted store, without the database. Moving stored files to a new key also needs the database owner | No database involved |
 

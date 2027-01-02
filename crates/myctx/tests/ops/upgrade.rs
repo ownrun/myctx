@@ -402,7 +402,7 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
 
         // The clean-up needs the store of an unfinished upload, and this one never existed.
         db.admin.execute("DELETE FROM mcp.blob_uploads").await?;
-        let toml = server_config(dir.path(), &db.owner_url);
+        let toml = server_config(dir.path(), &db.prepare().await?);
         let gc = cli_with(
             db,
             &[("MYCTX_CONFIG_TOML", &toml)],

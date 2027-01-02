@@ -112,7 +112,7 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
         let moved = Some("MYCTX_S3_ACCESS_KEY_ID_FILE is no longer read");
         cli_with(db, &[from_file, old], &["gc-blobs"], moved)?;
         // A wrong setting stops before anything is deleted. As a service too, it ends and does not try again for ever.
-        let no_folder = server_config(&dir.join("elsewhere"), &db.owner_url);
+        let no_folder = server_config(&dir.join("elsewhere"), &runtime);
         [
             (&toml, &["--store", "elsewhere"][..], "\"elsewhere\" is not configured"),
             (&toml, &["--store", "Not A Name"], "invalid --store"),
@@ -125,7 +125,7 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
             let settings = [("MYCTX_CONFIG_TOML", toml.as_str())];
             cli_with(db, &settings, &[&["gc"], wrong].concat(), Some(reason))?;
             assert_eq!(run(&[&["gc", "--dry-run"][..], &at_once].concat())?, dry);
-            cli_with(db, &settings, &[&["gc", "--daily"], wrong].concat(), Some(reason)).map(drop)
+            cli_with(db, &settings, &[&["gc", "--daily"], wrong].concat(), Some("myctx worker")).map(drop)
         })?;
         // The old command leaves the trash alone.
         run(&[&["gc-blobs"][..], &at_once].concat())?;
@@ -133,7 +133,7 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
         assert_eq!(disk(), [true; 5]);
 
         // The first step works where no store is configured.
-        let first = cli_with(db, &[], &["gc", "--only", "trash"], None)?;
+        let first = cli_with(db, &[("MYCTX_DATABASE_URL",&runtime)], &["gc", "--only", "trash"], None)?;
         assert!(first.contains("2 records and 1 earlier versions"), "{first}");
         assert_eq!(disk(), [true; 5]);
         assert_eq!(sampled().await?, "audit_log.old_data");
@@ -160,12 +160,12 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
         tx.commit().await?;
         while_running(
             dir.path(),
-            &db.owner_url,
-            &["gc", "--daily"],
-            "\"totals\"",
-            async |log| {
-                let log = fs::read_to_string(log)?;
-                assert!(log.contains("1 records and 0 earlier versions"), "{log}");
+            &runtime,
+            &["worker"],
+            "daily clean-up finished",
+            async |_| {
+                let done:bool=sqlx::query_scalar("SELECT last_success IS NOT NULL AND due>now() FROM mcp.maintenance").fetch_one(&db.admin).await?;
+                assert!(done);
                 Ok(())
             },
         )

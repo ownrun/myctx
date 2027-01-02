@@ -40,6 +40,26 @@ pub async fn run_keys_drain_uploads(
     pool: &PgPool,
     gen_filter: Option<GenerationId>,
 ) -> Result<DrainUploadsReport> {
+    assert_owner(pool).await?;
+    myctx_database::maintenance::Maintenance::new(pool.clone())
+        .run(myctx_database::maintenance::Operation::Drain, async {
+            myctx_transfers::gc::recorded(
+                store_name,
+                Some(store.encryption.require_store_id()?),
+                None,
+                Box::pin(claimed(store_name, store, pool, gen_filter)),
+            )
+            .await?
+        })
+        .await
+}
+
+async fn claimed(
+    store_name: &StoreName,
+    store: &S3StoreConfig,
+    pool: &PgPool,
+    gen_filter: Option<GenerationId>,
+) -> Result<DrainUploadsReport> {
     assert_owner(pool)
         .await
         .context("keys drain-uploads MUST connect as PostgreSQL owner role `myctx_owner`")?;
@@ -86,6 +106,7 @@ pub async fn run_keys_drain_uploads(
         let mut tx = OwnerTx::begin(pool)
             .await
             .context("failed starting drain-uploads transaction")?;
+        myctx_database::maintenance::lock(&mut tx).await?;
         tx.lock_upload(file_id)
             .await
             .context("failed acquiring drain-uploads advisory lock")?;

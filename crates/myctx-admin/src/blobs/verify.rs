@@ -112,6 +112,19 @@ pub async fn run_verify_blobs_encrypted(
     pool: &PgPool,
     opts: VerifyBlobsOptions,
 ) -> Result<VerifyBlobsReport> {
+    assert_owner(pool).await?;
+    myctx_database::maintenance::Maintenance::new(pool.clone())
+        .run(myctx_database::maintenance::Operation::Verify, async {
+            Box::pin(claimed(store, pool, opts)).await
+        })
+        .await
+}
+
+async fn claimed(
+    store: &EncryptedStore,
+    pool: &PgPool,
+    opts: VerifyBlobsOptions,
+) -> Result<VerifyBlobsReport> {
     if let Some(0) = opts.sample {
         anyhow::bail!("--sample must be >= 1");
     }
@@ -153,6 +166,7 @@ pub async fn run_verify_blobs_encrypted(
     let mut missing = Vec::new();
 
     for row in rows {
+        myctx_database::maintenance::check().await?;
         checked = checked.saturating_add(1);
         let sha256: String = row.get("sha256");
         let uri: String = row.get("uri");
@@ -255,6 +269,7 @@ pub async fn run_verify_blobs_encrypted(
 /// entry.
 async fn log_missing(pool: &PgPool, uris: &[String]) -> Result<()> {
     let mut tx = begin_owner_tx(pool, "verify-blobs").await?;
+    myctx_database::maintenance::lock(&mut tx).await?;
     sqlx::query(
         "SELECT context.log_change(v.record_id, 'MISSING', '{}', v.id)
          FROM context.record_versions v JOIN context.blobs b ON b.sha256 = v.checksum
@@ -345,30 +360,26 @@ pub async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
     config.secrets.drop_private_keys();
 
     let pool = connect_same_version(&db_url).await?;
-    if let Err(err) = validate_all_referenced_encrypted_stores(&config.files, &pool).await {
-        pool.close().await;
-        return Err(err);
-    }
-    let mut reports = Vec::with_capacity(opened.len());
-    let mut total_checked = 0u64;
-    let mut total_verified = 0u64;
-    let mut total_failed = 0u64;
-    for (_name, store) in &opened {
-        match run_verify_blobs_encrypted(store, &pool, opts.clone()).await {
-            Ok(report) => {
+    let maintenance = myctx_database::maintenance::Maintenance::new(pool.clone());
+    let result = maintenance
+        .run(myctx_database::maintenance::Operation::Verify, async {
+            validate_all_referenced_encrypted_stores(&config.files, &pool).await?;
+            let mut reports = Vec::with_capacity(opened.len());
+            let mut total_checked = 0u64;
+            let mut total_verified = 0u64;
+            let mut total_failed = 0u64;
+            for (_name, store) in &opened {
+                let report = claimed(store, &pool, opts.clone()).await?;
                 total_checked = total_checked.saturating_add(report.checked);
                 total_verified = total_verified.saturating_add(report.verified);
                 total_failed = total_failed.saturating_add(report.failed);
                 reports.push(report);
             }
-            Err(err) => {
-                pool.close().await;
-                return Err(err);
-            }
-        }
-    }
+            Ok((reports, total_checked, total_verified, total_failed))
+        })
+        .await;
     pool.close().await;
-
+    let (reports, total_checked, total_verified, total_failed) = result?;
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({

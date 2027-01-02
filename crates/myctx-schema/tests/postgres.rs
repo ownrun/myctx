@@ -1704,8 +1704,7 @@ async fn administrator_never_runs_owner_code() -> Result<()> {
         admin.execute(myctx_schema::SETUP_SQL).await?;
         admin.close().await?;
 
-        // `gc-blobs` opens its own connection and relies on the check of the login alone. This command
-        // starts with the same check.
+        // An operator command must check the login even on a connection opened by its caller.
         let pool = sqlx::PgPool::connect_with((*db.admin.connect_options()).clone()).await?;
         let error = myctx_admin::users::list_users(&pool)
             .await
