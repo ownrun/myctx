@@ -181,7 +181,7 @@ Files on a sensitive document are separate, so mark them too. A new file that an
 
 If the record came from your mailbox or Paperless, an assistant also has to ask before it opens or imports the original there. A search there still finds it, also by a word in its text, and shows its sender, subject or title. This has [some limits](permissions.md#mail-and-paperless-sources). If the original must stay private, connect the mailbox or server only while you need it.
 
-The text or description is encrypted in the database. So nobody finds the record by its text any more, also not you in the console. The person who runs the server has to [make the keys](operations/secrets.md#turn-on-encryption) for this first.
+The text or description is encrypted in the database. So nobody finds the record by its text any more, also not you in the console. The person who runs the server has to [set the database key and prove a copy](operations/secrets.md#turn-on-encryption) for this first.
 
 <a name="42-approve-a-field"></a>
 

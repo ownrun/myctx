@@ -207,7 +207,9 @@ flowchart LR
 - At startup the server and worker require both the login and the active role to be `myctx_runtime`. They also [try](../crates/myctx-database/src/self_check.rs) to read and write as `myctx_request` without a person.
 - Startup and `myctx db check` [check the database roles and rights](../crates/myctx-schema/sql/check.sql). The server login must be able to switch to `myctx_request` but must have neither its rights by default nor permission to grant it.
 
-Anyone who has the `myctx_runtime` password can act as any enabled person and read all their documents, file records and connected accounts, including sensitive ones. Sensitive texts and the logins of connected accounts are [encrypted](operations/secrets.md#what-is-encrypted), so they also need the main key to read those. The database owner can read everything else too. Protect both passwords like the data itself.
+Anyone who has the `myctx_runtime` password can act as any enabled person and read all their documents, file records and connected accounts, including sensitive ones. Sensitive texts and the logins of connected accounts are [encrypted](operations/secrets.md#what-is-encrypted), so they also need the database key to read those. The database owner can read everything else too. Protect both passwords like the data itself.
+
+The runtime login can check the database key ID and proof status through `mcp.database_key_status`. It can register the first ID only if there is no old sealed key or encrypted data. Only the owner can record proof of a copy, read or remove the old sealed key and replace the database key. See [key management](operations/secrets.md#test-the-recovery-key).
 
 <a name="tables-without-row-rules"></a>
 
@@ -800,7 +802,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | --- | --- | --- |
 | Database administrator (`postgres`) | Setting up the database. `myctx` commands for the database owner refuse it | No |
 | Database owner (`myctx_owner`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment, moves, verification, backups and maintenance recovery. It can read every text, but sensitive ones only encrypted | No |
-| Server login and the main key | `sync-connected-accounts` and `upsert-connected-account`: syncing, connecting or changing the mailboxes of any enabled person | Yes, as the owner of the connected account |
+| Server login and the database key | `sync-connected-accounts` and `upsert-connected-account`: syncing, connecting or changing the mailboxes of any enabled person | Yes, as the owner of the connected account |
 | Encryption keys and the blob store | Creating keys and decrypting any file in an encrypted store, without the database. Moving stored files to a new key also needs the database owner | No database involved |
 
 Assigning an owner adds one. It does not remove the previous owner. See `myctx --help` for the commands.

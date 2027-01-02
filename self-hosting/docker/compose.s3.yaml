@@ -2,8 +2,6 @@
 # See docs/server-installation.md#encrypted-s3-storage before starting the app.
 services:
   myctx: &myctx
-    environment:
-      MYCTX_STORE_MYB2_IDENTITIES_FILE: /etc/myctx/blobs-pq.key
     secrets:
       - source: s3_identity
         target: /etc/myctx/blobs-pq.key

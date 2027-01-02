@@ -20,6 +20,7 @@ def main():
     parser.add_argument("host", help="public DNS name, without https://")
     parser.add_argument("issuer", help="exact HTTPS issuer from the identity provider")
     parser.add_argument("client_id", help="public OIDC client ID")
+    parser.add_argument("--no-database-key", action="store_true", help="leave the database key to the operator")
     args = parser.parse_args()
     label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
     if not re.fullmatch(rf"{label}(?:[.]{label})+", args.host):
@@ -37,7 +38,7 @@ def main():
     if not args.client_id.strip():
         parser.error("provide the client ID from the OIDC registration")
 
-    for name in ("POSTGRES_PASSWORD", "CONTEXT_OWNER_PASSWORD", "MYCTX_MCP_PASSWORD"):
+    for name in ("COMPOSE_PROJECT_NAME", "POSTGRES_PASSWORD", "CONTEXT_OWNER_PASSWORD", "MYCTX_MCP_PASSWORD"):
         if name in os.environ:
             parser.error(f"unset {name} so Compose uses the generated .env value")
 
@@ -61,6 +62,15 @@ def main():
         )
         if count != 1:
             parser.error(f"expected one {key} in the configuration template")
+    if not args.no_database_key:
+        if re.search(r"^\s*(?:server\.)?database_key\b", config, re.MULTILINE):
+            parser.error("the template already sets database_key. Use --no-database-key to keep it.")
+        config, count = re.subn(
+            r"^\[server\]$", '[server]\ndatabase_key = { file = "/var/lib/myctx-keys/database_key" }',
+            config, flags=re.MULTILINE,
+        )
+        if count != 1:
+            parser.error("expected one [server] in the configuration template")
     proxy = Path("../caddy/Caddyfile").read_text(encoding="utf-8")
     os.umask(0o077)
     # Compose bind-mounts each file individually. Only the operator can enter
@@ -68,6 +78,7 @@ def main():
     Path("secrets").mkdir(mode=0o700)
     write_new(Path("secrets/owner_url"), f"postgresql://myctx_owner:{owner}@postgres:5432/context\n", 0o444)
     write_new(Path(".env"), (
+        f"COMPOSE_PROJECT_NAME=myctx-{secrets.token_hex(6)}\n"
         f"POSTGRES_PASSWORD={admin}\n"
         f"CONTEXT_OWNER_PASSWORD={owner}\n"
         f"MYCTX_MCP_PASSWORD={runtime}\n"

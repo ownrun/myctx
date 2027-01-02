@@ -42,7 +42,9 @@ With existing sign-in, use your exact issuer and public client ID. Append `--ext
 python3 install.py ctx.example.com --issuer https://id.example.com --client myctx-console
 ```
 
-The installer writes a private `myctx/` directory and starts Compose. Use `--prepare-only` to review files or set `MYCTX_IMAGE` in the generated `.env` to a reviewed release tag or digest before starting. With the files of the last release, the installer writes the image of the same release there, so nothing upgrades on its own. With `--ref` or adjacent files, the default is `ghcr.io/ownrun/myctx:latest`.
+The installer writes a private `myctx/` directory and starts Compose. With the templates of this version, it sets `MYCTX_CREATE_DATABASE_KEY=1` in the new `.env`. On an empty database the setup job writes a key on the private volume. Pass `--no-database-key` to leave that setting out, for example to supply your own key. With a custom key use `--prepare-only` too and set `server.database_key` and its mount before starting.
+
+Use `--prepare-only` to review files or set `MYCTX_IMAGE` in the generated `.env` to a reviewed release tag or digest before starting. With the files of the last release, the installer writes the image of the same release there, so nothing upgrades on its own. With `--ref` or adjacent files, the default is `ghcr.io/ownrun/myctx:latest`.
 
 ## 2. Cloud-init
 
@@ -64,6 +66,7 @@ For a standalone Docker endpoint, paste [compose.yaml](compose.yaml) into the st
 
 | Input | Value |
 | --- | --- |
+| `MYCTX_CREATE_DATABASE_KEY` | Set to `1` only for a new installation with empty volumes that needs a generated key. Do not add it during upgrades or for keys you supply. Any nonempty value enables it. |
 | `PUBLIC_URL` | HTTPS origin without a trailing slash, such as `https://ctx.example.com` |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID` | Registered issuer and client |
 | `POSTGRES_PASSWORD`, `CONTEXT_OWNER_PASSWORD`, `MYCTX_MCP_PASSWORD` | Run `openssl rand -hex 32` independently for each and save the values privately |
@@ -72,7 +75,7 @@ Route the host's loopback port from the [proxy](../../docs/server-installation.m
 
 ## 4. Dokploy and Coolify
 
-These are manual imports for an existing sign-in provider. Route only the `myctx` service. Apply the [proxy requirements](../../docs/server-installation.md#enable-https), including blocking public readiness. Configure the final HTTPS domain before starting. The bootstrap job should exit successfully. Exclude it from ongoing platform health monitoring.
+These are manual imports for an existing sign-in provider. For a fresh database use the [same key setting](#3-portainer-and-dockge) as for Portainer. Route only the `myctx` service. Apply the [proxy requirements](../../docs/server-installation.md#enable-https), including blocking public readiness. Configure the final HTTPS domain before starting. The bootstrap job should exit successfully. Exclude it from ongoing platform health monitoring.
 
 - **Dokploy**. Paste [docker-compose.yml](providers/dokploy/blueprints/myctx/docker-compose.yml) into a Compose project and set the [stack variables](#3-portainer-and-dockge). Enable HTTPS on the domain and keep `PUBLIC_URL` in sync. For a [catalog import](#7-template-maintenance), use the exported blueprint. It generates independent database passwords. Fill in the blank issuer and client fields.
 - **Coolify**. Paste [myctx.yaml](providers/coolify/myctx.yaml) into a Docker Compose Empty service. Assign the domain to the app's internal port shown in the template. Set `OIDC_ISSUER` and `OIDC_CLIENT_ID`. Check the [generated variables](https://coolify.io/docs/services/configuration/docker-compose) for an HTTPS origin without the internal port and distinct passwords before deploying.
@@ -87,7 +90,7 @@ Run commands inside the deployment directory. Check `docker compose ps -a` and `
 
 For bundled sign-in, retrieve the initial password privately from `RAUTHY_ADMIN_PASSWORD` in `.env`. Visit `https://auth.example.com/auth/v1/account` and enroll a passkey. Open `https://auth.example.com/auth/v1/admin`, change the initial password and assign the `myctx` group to the account you will use. The login site includes the admin UI. Keep admin MFA enabled. Configure mail delivery before relying on email recovery. No demo users are created.
 
-Keep passwords and door codes in a sensitive document. These are off until you [make a restore key](../../docs/operations/secrets.md#turn-on-encryption) and put its public part into `.env` as `MYCTX_RESTORE_RECIPIENT`. The setup job makes the other key, the main key, in a volume of its own. A stack from before v0.2.0 [goes through v0.2.0 first](../../docs/operations/secrets.md#secret-fields).
+After setup [save an offline copy of the database key](../../docs/operations/secrets.md#turn-on-encryption) apart from backups. To enable sensitive records, [prove the copy](../../docs/operations/secrets.md#test-the-recovery-key) and restart. Keep `MYCTX_CREATE_DATABASE_KEY` if the installer set it. It also tells the app where to read the key. On later starts the job checks the file. If the file is missing, restore the copy. A stack from before v0.2.0 [goes through v0.2.0 first](../../docs/operations/secrets.md#secret-fields).
 
 The worker deletes overdue records and unused files daily. Remove any old `gc` service before upgrading.
 

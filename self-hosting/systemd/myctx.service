@@ -15,8 +15,6 @@ ConfigurationDirectory=myctx
 # Passwordless Unix-socket `peer` auth works out of the box with 1 file (/etc/myctx/config.toml).
 Environment="MYCTX_CONFIG=/etc/myctx/config.toml"
 Environment="RUST_LOG=info,myctx=info,sqlx=warn"
-# Optional: uncomment for MYCTX_MAIN_KEY_FILE.
-# EnvironmentFile=-/etc/myctx/env
 ExecStart=/usr/local/bin/myctx serve
 Restart=on-failure
 RestartSec=3s

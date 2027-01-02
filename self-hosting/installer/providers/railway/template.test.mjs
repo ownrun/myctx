@@ -43,10 +43,10 @@ test("generate credentials inside Railway and isolate the runtime login", () => 
 
 test("the worker runs in the application with its state volume", () => {
   assert.match(myctx.deploy.startCommand, /serve --with-worker/);
-  for (const key of ["MYCTX_MAIN_KEY", "MYCTX_RESTORE_RECIPIENT"]) {
-    assert.equal(bootstrap.variables[key].value.isOptional, true);
+  for (const service of [bootstrap, myctx]) {
+    assert.equal(service.variables.MYCTX_MAIN_KEY, undefined);
+    assert.equal(service.variables.MYCTX_RESTORE_RECIPIENT, undefined);
   }
-  assert.equal(myctx.variables.MYCTX_MAIN_KEY.value, "${{bootstrap.MYCTX_MAIN_KEY}}");
 });
 
 test("composer keeps references and generators unresolved", async () => {
