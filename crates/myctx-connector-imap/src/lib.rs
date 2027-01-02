@@ -11,6 +11,7 @@
 //! mail that it left out, or a connection that broke during a move. No log has the text of a mail.
 
 mod client;
+mod compose;
 mod connection;
 mod connector;
 mod conversation;
@@ -29,15 +30,18 @@ mod place;
 mod search;
 mod session;
 mod settings;
+pub mod submission;
 
 pub use client::{ImapTransport, LiveImapTransport};
+pub use compose::WrittenMail;
 pub use connector::MailConnector;
 pub use connector::drafts::PreparedDraft;
 pub use connector::moves::{MailToFind, MailToMove, Moved, PlannedMove, TrashCheck};
 pub use connector::news::{FIND_NEW_TIMEOUT, Found, NewItem, News};
+pub use connector::submission::{OutgoingMail, PreparedSubmission};
 pub use connector::thread::{Thread, ThreadMessage};
 pub use conversation::FoundConversation;
-pub use drafts::{DraftPlace, ReadyMail, SavedDraft, WrittenMail};
+pub use drafts::{DraftPlace, ReadyMail, SavedDraft};
 pub use fetch::FetchedSingleMessage;
 pub use folder_pass::{FetchedMessage, FolderFetchResult};
 pub use login::validate as check_login;

@@ -1,6 +1,7 @@
 pub(crate) mod drafts;
 pub(crate) mod moves;
 pub(crate) mod news;
+pub(crate) mod submission;
 pub(crate) mod thread;
 
 use std::sync::Arc;

@@ -42,6 +42,7 @@ fn entity_uuid_types_validate_and_roundtrip_strictly() -> anyhow::Result<()> {
     assert_entity_uuid_roundtrip!(UploadUuid, UploadUuidError);
     assert_entity_uuid_roundtrip!(ConnectedAccountUuid, ConnectedAccountUuidError);
     assert_entity_uuid_roundtrip!(FileChangeUuid, FileChangeUuidError);
+    assert_entity_uuid_roundtrip!(MailSetupUuid, MailSetupUuidError);
     assert_entity_uuid_roundtrip!(MailChangeUuid, MailChangeUuidError);
     assert_entity_uuid_roundtrip!(SessionUuid, SessionUuidError);
     assert_entity_uuid_roundtrip!(RecordOrVersionUuid, RecordOrVersionUuidError);

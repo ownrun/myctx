@@ -71,7 +71,7 @@ CREATE TABLE context.action_requests (
   -- Of the records those where somebody keeps a higher role, and of the files those that the person could not change.
   kept uuid[] DEFAULT '{}' NOT NULL,
   files_stuck uuid[] DEFAULT '{}' NOT NULL,
-  -- The ordered list of items for a click, sealed for this request, and the account revision the assistant read.
+  -- The sealed list of items in order or one mail to send, and the account revision the assistant read.
   item_list context.sealed_value,
   account_revision timestamptz,
   -- After the click, one change ID per item in the same order. A null entry means the person kept that item.

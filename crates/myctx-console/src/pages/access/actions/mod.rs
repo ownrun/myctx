@@ -346,6 +346,10 @@ fn file_results(changes: &[FileChangeState]) -> String {
 
 fn mail_lines(action: CallAction, mails: Vec<ActionMailView>) -> impl IntoView {
     let (failed, unknown) = match action {
+        CallAction::SendMail => (
+            " (was not sent)",
+            " (the server may have accepted this mail. Check before sending again.)",
+        ),
         CallAction::DraftMail => (" (was not saved)", " (nobody knows if it was saved)"),
         _ => (" (did not move)", " (nobody knows if it moved)"),
     };

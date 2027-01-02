@@ -674,6 +674,10 @@ To move files to the trash the person must [choose them and click](sharing.md#co
 | The server keeps the folder, ID, subject and sender of a moved mail encrypted for 90 days, and of a draft the subject and the addresses, but never its text. The daily clean-up then removes them, and nobody can move the mail back in myctx. If the person deletes the connected account, they go at once. | Function. The encryption: server |
 | When it was, which assistant did it, its reason and the name of the account stay for good. The result stays until the person deletes the account. None of this is encrypted. | Function |
 
+**Sending remains off.** The database requires a separate setup by the owner for each mailbox. Neither the notice for drafts and moves nor Allow turns it on. There is no way to set it up in the console yet.
+
+A request to send one mail holds the [encrypted message](operations/secrets.md#what-is-encrypted) until the owner answers or the request expires. Only the owner can confirm the preview. The database checks the assistant, account, outgoing setup and access to the original again. It records the attempt as unknown before any delivery. A second click cannot start it again. Only the assistant that asked can check the result, while it still has access. The log keeps the same details as for a draft, plus the sender.
+
 The automatic sync of a mailbox treats a move like one in a mail program. It can import a mail that was moved back as a new one, if it was never imported. It does not import a mail that was archived before the next sync, unless it also reads the archive.
 
 <a name="use-passwords"></a>

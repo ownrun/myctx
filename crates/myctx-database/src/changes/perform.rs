@@ -123,7 +123,9 @@ pub(super) async fn perform(
         }
         // The person allows it here. The phone opens the vault later.
         AssistantAction::ShowPassword(_) => {}
-        AssistantAction::DeleteMail { .. } | AssistantAction::DeleteConnectedFile { .. } => {
+        AssistantAction::DeleteMail { .. }
+        | AssistantAction::SendMail { .. }
+        | AssistantAction::DeleteConnectedFile { .. } => {
             return Err(ServiceError::person_required());
         }
         AssistantAction::SetAssistantAccess { assistant, limits } => {

@@ -1,7 +1,7 @@
 //! What an assistant can ask for. `requests` keeps it until the person answers, and `changes` makes the change.
 use myctx_types::{
-    AclRole, AgentId, CircleAccess, CircleName, ConnectedAccountUuid, ExternalKey, RecordLevel,
-    RecordUuid, Sha256Hex, ShortDescription, SpaceName, Username,
+    AclRole, AgentId, CircleAccess, CircleName, ConnectedAccountUuid, ExternalKey, MailSetupUuid,
+    RecordLevel, RecordUuid, Sha256Hex, ShortDescription, SpaceName, Username,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -105,6 +105,11 @@ pub enum AssistantAction {
     },
     /// Give the assistant one secret of a password manager, once. PostgreSQL never learns what the item is called.
     ShowPassword(AskedSecret),
+    /// Only the IDs. The mail is sealed separately.
+    SendMail {
+        connected_account_id: ConnectedAccountUuid,
+        setup_id: MailSetupUuid,
+    },
     /// The list that the person sees is sealed separately. These are account-bound keys.
     DeleteConnectedFile {
         connected_account_id: ConnectedAccountUuid,
@@ -162,6 +167,7 @@ impl AssistantAction {
             | Self::LeaveCircle { .. }
             | Self::SetAssistantAccess { .. }
             | Self::UseAccount { .. }
+            | Self::SendMail { .. }
             | Self::DeleteMail { .. }
             | Self::DeleteConnectedFile { .. }
             | Self::ShowPassword(_) => &[],
@@ -188,6 +194,7 @@ impl AssistantAction {
             | Self::Leave { .. }
             | Self::SetAssistantAccess { .. }
             | Self::UseAccount { .. }
+            | Self::SendMail { .. }
             | Self::DeleteMail { .. }
             | Self::DeleteConnectedFile { .. }
             | Self::ShowPassword(_) => None,

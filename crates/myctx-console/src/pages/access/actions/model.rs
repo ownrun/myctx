@@ -87,6 +87,11 @@ impl Change {
             CallAction::DeleteMail => {
                 return format!("{} to the trash", self.moved("Moved", "move"));
             }
+            CallAction::SendMail => match self.mails.first().map(|mail| mail.state) {
+                Some(MailChangeState::Done) => "Sent a mail",
+                Some(MailChangeState::Failed) => "Could not send a mail",
+                Some(MailChangeState::Unknown) | None => "Tried to send a mail",
+            },
             CallAction::DraftMail => match self.mails.first().map(|mail| mail.state) {
                 Some(MailChangeState::Failed | MailChangeState::Unknown) => "Tried to save a draft",
                 // The details went with the account.
@@ -142,6 +147,7 @@ impl Change {
             | CallAction::DeleteMail
             | CallAction::SaveConnectedFile
             | CallAction::DeleteConnectedFile => to("in"),
+            CallAction::SendMail => to("from"),
         }
         .unwrap_or_default()
     }
@@ -414,6 +420,27 @@ mod tests {
             assert_eq!(format!("{}{}", change.before(), change.after()), words);
             assert_eq!(change.move_back_label().as_deref(), button);
         });
+    }
+
+    #[test]
+    fn an_uncertain_send_has_no_second_action() {
+        let mut sent = change(CallAction::SendMail);
+        sent.to = Some("Letters".to_string());
+        sent.mails = vec![ActionMailView {
+            subject: None,
+            sender: None,
+            to: Vec::new(),
+            cc: Vec::new(),
+            state: MailChangeState::Unknown,
+            can_move_back: false,
+        }];
+        assert_eq!(sent.before(), "Tried to send a mail");
+        assert_eq!(sent.after(), " from Letters");
+        assert_eq!(sent.move_back_label(), None);
+        sent.mails[0].state = MailChangeState::Failed;
+        assert_eq!(sent.before(), "Could not send a mail");
+        sent.mails[0].state = MailChangeState::Done;
+        assert_eq!(sent.before(), "Sent a mail");
     }
 
     #[test]

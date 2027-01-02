@@ -266,6 +266,7 @@ pub enum CallAction {
     DeleteMail,
     SaveConnectedFile,
     DeleteConnectedFile,
+    SendMail,
 }
 
 impl CallAction {

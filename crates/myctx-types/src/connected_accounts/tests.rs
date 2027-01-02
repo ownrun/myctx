@@ -326,14 +326,14 @@ fn a_subject_of_a_mail_is_one_line(#[case] text: &str, #[case] expected: Option<
 }
 
 #[test]
-fn only_moving_mail_to_the_trash_needs_a_click() {
+fn moving_mail_to_the_trash_and_sending_need_a_click() {
     assert_eq!(
         MailAction::VARIANTS
             .iter()
             .copied()
             .filter(|action| action.asks_first())
             .collect::<Vec<_>>(),
-        [MailAction::Delete]
+        [MailAction::Delete, MailAction::Send]
     );
 }
 
