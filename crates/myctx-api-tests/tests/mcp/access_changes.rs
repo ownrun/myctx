@@ -548,7 +548,13 @@ pub async fn a_role_for_something_sensitive(env: &TestServer) -> Result<()> {
     // One new grant still stops the whole batch, including the role change.
     alice.set_role([id], with_role(&bob, "read")).await?;
     let other = add(env, RecordKind::Document, "Code").await?;
+    // Bob already reads the other record through the circle. Giving him a direct share is new.
+    alice
+        .share([other], json!({ "circle": "family", "role": "read" }))
+        .await?;
     alice.set_sensitive(&other.to_string(), true).await?;
+    env.bob_web().await?.get_json(&path(other)).await?;
+    assert_eq!(role(env, other, &bob).await?, None);
     let body = named([id, other], with_role(&bob, "write"))?;
     alice
         .expect_err(

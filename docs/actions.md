@@ -47,7 +47,7 @@ What confirms an action depends on what can go wrong:
 - If the server keeps deleted records for 0 days, every assistant gets only a link to delete something, because it is final then.
 - If one record of a call needs a click, the whole call waits for it.
 - Archiving something sensitive or restoring it from the archive needs no click. Neither changes who can open the record.
-- To stop sharing something sensitive of yours needs no click either, and neither does letting somebody edit it who can read it already.
+- To stop sharing something sensitive of yours needs no click either, and neither does raising an existing share from read to write.
 - After a click to delete, everything goes to the trash. An assistant cannot see the trash, restore from it or empty it.
 
 ## 2. All actions
@@ -92,7 +92,7 @@ What confirms an action depends on what can go wrong:
 | Move to another space | Dialog if it is sensitive, adds owners or has files | At once. One click if it adds owners | One click | `manage_record_access: move` | `PUT /api/content/records/space` |
 
 Sharing gives at least the role that it names, in the console and over MCP. Who can do more already keeps that.
-Raising a direct share from read to write needs no click even for a sensitive record, unless it adds owners. To lower a role,
+If somebody reads a sensitive record only through a circle, sharing it with them directly is a new share and needs a click. To lower a role,
 change it with `set_role` or in the console. An assistant names up to 100 records in one call. If one of them cannot change, none
 does, and the error names all that cannot.
 

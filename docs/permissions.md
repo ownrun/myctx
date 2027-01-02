@@ -547,7 +547,7 @@ Some changes matter so much that an assistant only starts them, and no approval 
 - **Losing something:** leaving a record or circle, stepping down as an owner, removing a member of a circle, and taking a record that the person does not own out of a circle.
 - **Deleting** a record or an earlier version of it. It goes to the [trash](#trash).
 
-It does the opposite at once: it can stop sharing something sensitive, and let somebody edit it who can read it already. An assistant that tries one of the changes above gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
+An assistant can stop sharing something sensitive or raise an existing share from read to write at once. Access through a circle does not count as a direct share. An assistant that tries one of the changes above gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
 
 In the same way an assistant can ask for another level or other limits of its own, at every level, and for [one secret of a password manager](#use-passwords). For everything else about assistants, logs, sign-ins, the trash and the settings of connected accounts that only the person can change, it has only the addresses of the pages, and the person sees or does it there. `orient` gives them to every assistant, and `get_record` gives the one of the log of a sensitive record that the person owns. They say nothing about what is there.
 
