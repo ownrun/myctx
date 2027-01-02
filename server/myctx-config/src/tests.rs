@@ -458,16 +458,21 @@ client_id = "lc"
         "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
     ]
     .into_iter()
-    .for_each(|bad_issuer| {
+    .try_for_each(|bad_issuer| -> Result<()> {
+        let error = Config::from_toml_and_secrets(
+            &make(bad_issuer, r#"registration = "anyone""#, ""),
+            RuntimeSecrets::default(),
+        )
+        .err()
+        .context("accepted a public issuer with open registration")?;
+        let shown = format!("{error:#}");
         assert!(
-            Config::from_toml_and_secrets(
-                &make(bad_issuer, r#"registration = "anyone""#, ""),
-                RuntimeSecrets::default()
-            )
-            .is_err(),
-            "expected {bad_issuer} to fail under registration = anyone"
+            shown.contains(r#"auth.provider: registration = "anyone" is forbidden for an issuer"#),
+            "{shown}"
         );
-    });
+        assert!(!shown.contains(bad_issuer), "{shown}");
+        Ok(())
+    })?;
     // A provider of your own, or one company at Microsoft.
     [
         "https://auth.example.com/auth/v1",
@@ -2661,7 +2666,7 @@ fn two_equal_providers_are_named_by_their_place(
     #[case] reason: &str,
 ) -> Result<()> {
     let id = if first.contains("one") {
-        "demo"
+        "demo7341"
     } else {
         "other"
     };
@@ -2674,7 +2679,7 @@ id = "{id}"
 issuer = "{first}"
 client_id = "myctx"
 [[auth.providers]]
-id = "demo"
+id = "demo7341"
 issuer = "https://two.example.com/DEMO"
 client_id = "myctx"
 "#
