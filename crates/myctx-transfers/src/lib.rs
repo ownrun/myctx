@@ -57,7 +57,7 @@ use options::FileOptions;
 pub use receive::{AllowedTypes, IncomingFile, ReceivedFile, UploadName};
 pub use store::{FileStore, Staged};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-pub use upload::{DirectUploadRequest, publish_staged, store_direct_upload};
+pub use upload::{DirectUploadRequest, store_direct_upload};
 
 use crate::download::StoredFile;
 

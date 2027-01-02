@@ -22,7 +22,7 @@ pub struct DirectUploadRequest {
 }
 
 /// Save stored contents as a file.
-pub async fn publish_staged(
+pub(crate) async fn publish_staged(
     FileTransfers { pools, keys, .. }: &FileTransfers,
     caller: &Caller,
     new: NewContents,

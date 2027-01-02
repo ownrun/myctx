@@ -2,7 +2,6 @@
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
-use myctx_database::records::files::contents::NewContents;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::{Caller, ErrorCode};
 use myctx_test_database::enroll_embeddings;
@@ -11,9 +10,7 @@ use myctx_test_server::fixtures::{
     json_str, protect, shown,
 };
 use myctx_transfers::text::Extractor;
-use myctx_transfers::{
-    AllowedTypes, TransferError, UploadName, UploadState, UploadToken, publish_staged,
-};
+use myctx_transfers::{AllowedTypes, TransferError, UploadName, UploadState, UploadToken};
 use myctx_types::{
     ApprovalTime, EffectiveScopes, RecordPrefix, RecordText, RecordUuid, SpaceName, VersionUuid,
 };
@@ -1015,17 +1012,12 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
             details: Default::default(),
         })
     };
-    let store = async |text: &'static str| {
-        env.transfers
-            .store()
-            .stage(Box::pin(text.as_bytes()), text.len() as u64)
+    let receive = async |caller: &Caller, place: &UploadPlace, text: &'static str| {
+        let incoming = env.transfers.begin_upload(caller, place).await?;
+        let bytes = futures_util::stream::iter([Ok(text.into())]);
+        incoming
+            .receive(UploadName::Path("late.txt"), Some("text/plain"), AllowedTypes::Any, bytes)
             .await
-    };
-    let contents = |place| NewContents {
-        place,
-        filename: "late.txt".into(),
-        description: Default::default(),
-        mime_type: "text/plain".into(),
     };
     let saved = async || -> Result<(i64, i64, i64)> {
         Ok(sqlx::query_as(
@@ -1065,18 +1057,19 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
     ];
     let expected_in_store = in_store + refusals.len();
     for (caller, place, code, text) in refusals {
-        let stored = store(text).await?;
-        let refused = publish_staged(&env.transfers, caller, contents(place), stored).await;
+        let file = receive(caller, &place, text).await?;
+        let refused = env
+            .transfers
+            .publish(caller, place, RecordText::default(), file)
+            .await;
         assert_eq!(refused.err().map(|err| err.code()), Some(code), "{text}");
         assert_eq!(saved().await?, in_database, "{text}");
     }
     // Whoever publishes a new version with a description hears it too, so nothing drops it without a word.
-    let described = NewContents {
-        description: RecordText::try_entered("Another")?,
-        ..contents(UploadPlace::Replace { version: current })
-    };
-    let refused =
-        publish_staged(&env.transfers, &alice, described, store("described").await?).await;
+    let place = UploadPlace::Replace { version: current };
+    let file = receive(&alice, &place, "described").await?;
+    let description = RecordText::try_entered("Another")?;
+    let refused = env.transfers.publish(&alice, place, description, file).await;
     let refused = refused.err().context("a description was dropped")?;
     assert!(
         refused.to_string().contains("keeps the description"),
@@ -1095,14 +1088,7 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
     let token = UploadToken::new(token.into());
     let link = env.transfers.reserve_upload(&token).await?;
     // The link would refuse its old version before the first byte, so the file comes another way.
-    let incoming = env
-        .transfers
-        .begin_upload(&alice, &new(None, None)?)
-        .await?;
-    let bytes = futures_util::stream::iter([Ok("by a link".into())]);
-    let file = incoming
-        .receive(UploadName::Path("late.txt"), None, AllowedTypes::Any, bytes)
-        .await?;
+    let file = receive(&alice, &new(None, None)?, "by a link").await?;
     let refused = link.run(link.publish(file, None, "Upload")).await;
     assert!(matches!(
         refused,
