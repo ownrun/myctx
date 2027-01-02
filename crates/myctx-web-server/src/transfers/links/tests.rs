@@ -11,14 +11,13 @@ use myctx_transfers::TransferError;
 use myctx_types::{EffectiveScopes, SpaceName, UploadFilename, UserId, Username, VersionUuid};
 
 use super::*;
-use crate::error::HttpError as _;
 use crate::test_support::{local_files, stored_files};
 use crate::transfers::download::{Download, ManagedBlob};
 use crate::transfers::form::{MAX_DESCRIPTION_BYTES, read_bounded_multipart_text_field};
 use crate::transfers::links::download::gateway_download;
 use crate::transfers::links::multipart::verify_link_multipart_origin;
 use crate::transfers::links::page::{UploadPageRenderParams, place_notice, render_upload_page};
-use crate::transfers::links::upload::{map_body_stream_error, parse_and_stage_gateway_multipart};
+use crate::transfers::links::upload::parse_and_stage_gateway_multipart;
 
 async fn extract_first_field_text(
     body_value: &str,
@@ -73,21 +72,6 @@ async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow:
     let html = std::str::from_utf8(&body)?;
     assert!(html.contains("Access denied"));
     assert!(html.contains("read-only access"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_broken_body_is_not_a_body_that_is_too_large() -> anyhow::Result<()> {
-    let Err(limit) = axum::body::to_bytes(Body::from("ab"), 1).await else {
-        anyhow::bail!("expected a body limit error");
-    };
-    let limit = map_body_stream_error(axum::Error::new(limit), 1);
-    assert!(matches!(limit, TransferError::TooLarge(_)));
-    // Only the cause counts, not its text.
-    let broken = std::io::Error::other("length limit exceeded");
-    let broken = map_body_stream_error(axum::Error::new(broken), 1);
-    assert!(matches!(broken, TransferError::Interrupted(_)));
-    assert_eq!(broken.into_response().status(), StatusCode::BAD_REQUEST);
     Ok(())
 }
 

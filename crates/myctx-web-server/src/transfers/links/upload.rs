@@ -331,7 +331,7 @@ async fn upload_from_link(
 
 /// Classify an Axum body stream error, mapping `DefaultBodyLimit` / `LengthLimitError`
 /// to `413 Payload Too Large` and other transport failures to `400 Bad Request`.
-pub fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> TransferError {
+fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> TransferError {
     if crate::transfers::is_body_limit(&err) {
         return TransferError::TooLarge(format!(
             "File exceeds maximum allowed size of {}.",
@@ -339,4 +339,24 @@ pub fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> TransferError 
         ));
     }
     TransferError::Interrupted(format!("Upload stream interrupted: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_broken_body_is_not_a_body_that_is_too_large() -> anyhow::Result<()> {
+        let Err(limit) = axum::body::to_bytes(Body::from("ab"), 1).await else {
+            anyhow::bail!("expected a body limit error");
+        };
+        let limit = map_body_stream_error(axum::Error::new(limit), 1);
+        assert!(matches!(limit, TransferError::TooLarge(_)));
+        // Only the cause counts, not its text.
+        let broken = std::io::Error::other("length limit exceeded");
+        let broken = map_body_stream_error(axum::Error::new(broken), 1);
+        assert!(matches!(broken, TransferError::Interrupted(_)));
+        assert_eq!(broken.into_response().status(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
 }
