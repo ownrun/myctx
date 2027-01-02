@@ -42,10 +42,18 @@ pub struct GcBlobsReport {
     pub totals: SweepStats,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Report {
     pub trash: Option<(i64, i64, i64, i64)>,
     pub contents: Option<GcBlobsReport>,
+}
+
+/// The claim must finish as failed. The command can still show what the pass did.
+#[derive(Debug, thiserror::Error)]
+#[error("gc-blobs could not delete everything (totals.failed={failed})")]
+pub struct IncompleteSweep {
+    pub report: Report,
+    failed: u64,
 }
 
 fn running(stop: Option<&watch::Receiver<bool>>) -> Result<()> {
@@ -94,12 +102,11 @@ pub async fn clean(
         if let Some(plan) = stores {
             running(stop)?;
             let files = contents(db, plan, stop).await?;
-            anyhow::ensure!(
-                op == Operation::Partial || files.totals.failed == 0,
-                "gc-blobs could not delete everything (totals.failed={})",
-                files.totals.failed
-            );
+            let failed = files.totals.failed;
             report.contents = Some(files);
+            if op != Operation::Partial && failed != 0 {
+                return Err(IncompleteSweep { report, failed }.into());
+            }
         }
         refreshed?;
         running(stop)?;

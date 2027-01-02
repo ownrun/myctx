@@ -119,7 +119,7 @@ myctx gc --dry-run     # Say what would go
 MYCTX_DATABASE_URL_FILE=/etc/myctx/runtime_url myctx gc --only trash
 ```
 
-Run `myctx gc` and `myctx gc-blobs` as the runtime account. File collection uses `server.db_url` by default. Trash alone requires an explicit runtime URL and reads no settings. PostgreSQL excludes overlapping [backups](operations/backup-and-restore.md#back-up-the-instance). Deleted data can remain in backups and WAL archives.
+Run `myctx gc` and `myctx gc-blobs` as the runtime account. If a store refuses to delete a file, the command prints the file counts and exits with an error. File collection uses `server.db_url` by default. Trash alone requires an explicit runtime URL and reads no settings. PostgreSQL excludes overlapping [backups](operations/backup-and-restore.md#back-up-the-instance). Deleted data can remain in backups and WAL archives.
 
 **If maintenance stops**, run `myctx db maintenance status` as the owner. For an unconfirmed deletion, request `myctx db maintenance pause`, stop the old process and prevent restart. Check the live references and both local paths, or obtain a definitive S3 result. Follow [the recovery rules](decisions/0026-clean-up-in-the-worker.md#52-a-deletion-can-outlive-its-ticket). Resolve each target separately.
 

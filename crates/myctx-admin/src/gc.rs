@@ -11,8 +11,9 @@ use myctx_database::{
     maintenance::{Maintenance, Operation},
     options::{DatabaseLogin, DatabaseUrl},
 };
-use myctx_transfers::gc::{Report, clean};
+use myctx_transfers::gc::{IncompleteSweep, Report, clean};
 use myctx_types::StoreName;
+
 #[derive(Args)]
 pub struct GcArgs {
     /// Run one of the two steps, where no service reaches both the database and the stores
@@ -66,7 +67,10 @@ pub async fn cmd_gc(args: &GcArgs) -> Result<()> {
         full,
         args.contents.dry_run,
     )
-    .await?;
+    .await
+    // Like gc-blobs, print the counts before show returns the failure. A pending deletion
+    // instead requires reconciliation and has no settled report.
+    .or_else(|err| err.downcast::<IncompleteSweep>().map(|failed| failed.report))?;
     if let Some((r, v, c, b)) = report.trash {
         if args.contents.dry_run {
             println!(

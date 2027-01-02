@@ -1,5 +1,7 @@
-//! `myctx keys drain-uploads` for uploads that sent all their parts.
-use anyhow::Result;
+//! Draining uploads and collecting unused files in S3.
+use std::time::SystemTime;
+
+use anyhow::{Context as _, Result};
 use http::StatusCode;
 use myctx_test_database::{TestDatabase, isolated};
 use myctx_test_server::fixtures::encryption_toml_block;
@@ -178,6 +180,46 @@ async fn an_open_upload_leaves_no_object() -> Result<()> {
         assert_eq!(drained.report["s3_deleted_objects"], 1);
         assert!(uploads.s3.get_raw_object(key).is_none());
         assert_eq!(uploads.status(open).await?, "aborted");
+        Ok(())
+    })
+    .await
+}
+
+/// A refused deletion must neither hide the command's report nor count as a successful daily run.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn full_gc_reports_a_failed_file_and_exits_with_an_error() -> Result<()> {
+    isolated(async |db| {
+        let uploads = Uploads::new(db).await?;
+        let key = "prod/blobs/00/04/01890000-0000-7000-8000-000000000004";
+        uploads.s3.put_raw_object(key, vec![1]);
+        let changed = uploads.s3.set_object_last_modified(key, SystemTime::UNIX_EPOCH);
+        assert!(changed);
+        uploads.s3.set_delete_error_keys([key.to_owned()]);
+
+        let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+            .arg("gc")
+            .env_clear()
+            .env("MYCTX_CONFIG_TOML", &uploads.toml)
+            .output()
+            .await?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("totals.failed=1"), "{stderr}");
+        let stdout = String::from_utf8(output.stdout)?;
+        let (trash, files) = stdout.split_once('\n').context("missing report")?;
+        let prefix = "Removed from the trash: 0 records";
+        assert!(trash.starts_with(prefix), "{stdout}");
+        let report: serde_json::Value = serde_json::from_str(files)?;
+        assert_eq!(report["totals"]["failed"], 1);
+        assert_eq!(report["stores"][0]["failed"], 1);
+        assert!(uploads.s3.get_raw_object(key).is_some());
+        let released: bool = sqlx::query_scalar(
+            "SELECT ticket IS NULL AND last_success IS NULL FROM mcp.maintenance",
+        )
+        .fetch_one(&db.admin)
+        .await?;
+        assert!(released);
         Ok(())
     })
     .await
