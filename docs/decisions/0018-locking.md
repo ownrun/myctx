@@ -133,6 +133,8 @@ New keys and new stores need no lock. Their files are published only if none exi
   until someone adds an empty one.
 - Backups still must not run during maintenance. No lock ever covered that.
 
+**[0026](0026-clean-up-in-the-worker.md) proposes one claim in PostgreSQL** for the clean-up, the commands that move files and backups, so they do not run at the same time.
+
 ## 5. What is left
 
 `.maintenance.lock` is gone since [#344](https://github.com/ownrun/myctx/pull/344). Its tests check
