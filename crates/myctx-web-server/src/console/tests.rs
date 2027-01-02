@@ -49,7 +49,7 @@ async fn email_routes_return_404_when_connected_accounts_disabled_and_401_when_s
     }
 
     // 2. Enabled connected accounts, unauthenticated -> fail-fast 401 before body parsing
-    state.connected_accounts = Some(connected_accounts_handle(&state)?);
+    state.connected_accounts = Some(connected_accounts_handle()?);
     let enabled_app = router(Arc::new(state));
     for path in paths {
         let resp = enabled_app
@@ -71,9 +71,7 @@ async fn email_routes_return_404_when_connected_accounts_disabled_and_401_when_s
     Ok(())
 }
 
-fn connected_accounts_handle(
-    state: &ConsoleState,
-) -> anyhow::Result<myctx_connector_host::ConnectedAccountsHandle> {
+fn connected_accounts_handle() -> anyhow::Result<myctx_connector_host::ConnectedAccountsHandle> {
     let pools = lazy_pools(TEST_DB_URL)?;
     Ok(myctx_connector_host::ConnectedAccountsHandle {
         sync: Arc::new(ConnectedAccountSyncEngine::new(
@@ -81,7 +79,7 @@ fn connected_accounts_handle(
             Database::new(pools.clone(), Keys::default(), 3),
             pools,
             Keys::default(),
-            state.transfers.store().clone(),
+            test_file_store(),
             crate::test_support::test_connected_accounts(),
         )),
     })
@@ -100,7 +98,7 @@ async fn serves_every_endpoint_of_the_console_only_with_a_session() -> anyhow::R
     use tower::ServiceExt as _;
 
     let mut state = test_state()?;
-    state.connected_accounts = Some(connected_accounts_handle(&state)?);
+    state.connected_accounts = Some(connected_accounts_handle()?);
     let app = router(Arc::new(state))
         .method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED })
         .layer(from_fn(|request: Request<Body>, next: Next| async move {

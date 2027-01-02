@@ -149,11 +149,6 @@ impl FileTransfers {
         FileLinks::new(&self.pools, &self.keys, &self.options)
     }
 
-    /// To save new contents or throw them away. Only [`download::find_contents`] reads from it.
-    pub fn store(&self) -> &FileStore {
-        &self.store
-    }
-
     /// [`download::find_contents`] for routes and tools.
     pub async fn find_contents(
         &self,

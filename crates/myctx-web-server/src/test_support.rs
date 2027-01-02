@@ -169,7 +169,7 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
             Database::new(pools.clone(), Keys::default(), 3),
             pools,
             Keys::default(),
-            FileStore::new(Arc::new(TestBlobStore)),
+            test_file_store(),
         )),
     })
 }
@@ -279,6 +279,10 @@ pub async fn stored_files<const N: usize>(
     })
     .await?;
     found.try_into().ok().context("a file is missing")
+}
+
+pub fn test_file_store() -> FileStore {
+    FileStore::new(Arc::new(TestBlobStore))
 }
 
 /// Has no files and saves none.

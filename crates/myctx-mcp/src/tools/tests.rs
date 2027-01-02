@@ -69,7 +69,7 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
     }
 }
 
-pub fn with_accounts(deps: ToolDeps, pools: DbPools) -> ToolDeps {
+pub fn with_accounts(deps: ToolDeps, pools: DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
     let sync = Arc::new(ConnectedAccountSyncEngine::new(
         SyncOptions {
             max_message_bytes: 100_000,
@@ -80,7 +80,7 @@ pub fn with_accounts(deps: ToolDeps, pools: DbPools) -> ToolDeps {
         Database::new(pools.clone(), Keys::default(), 3),
         pools,
         Keys::default(),
-        deps.transfers.store().clone(),
+        FileStore::new(blobs),
         myctx_connector_host::Connectors::new([]),
     ));
     ToolDeps {
@@ -106,7 +106,8 @@ fn test_deps() -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
     let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
         blob_dir.path().to_path_buf(),
     )?);
-    Ok((with_accounts(deps_with(&pools, blobs), pools), blob_dir))
+    let deps = deps_with(&pools, blobs.clone());
+    Ok((with_accounts(deps, pools, blobs), blob_dir))
 }
 
 #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]

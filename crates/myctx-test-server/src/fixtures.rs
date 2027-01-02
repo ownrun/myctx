@@ -407,7 +407,7 @@ allowed_private_hosts = ["127.0.0.1"]
             database,
             pools.clone(),
             keys.clone(),
-            transfers.store().clone(),
+            FileStore::new(blobs.clone()),
             mock_connectors(),
         ));
         let http = Client::builder()
@@ -684,6 +684,10 @@ allowed_private_hosts = ["127.0.0.1"]
         Ok((is_error, payload, result))
     }
 
+    pub fn file_store(&self) -> FileStore {
+        FileStore::new(self.blobs.clone())
+    }
+
     pub fn mcp_router(&self) -> Result<Router> {
         self.mcp_router_with(self.config.clone(), None)
     }
@@ -705,7 +709,7 @@ allowed_private_hosts = ["127.0.0.1"]
                 database.clone(),
                 self.pools.clone(),
                 self.keys.clone(),
-                FileStore::new(self.blobs.clone()),
+                self.file_store(),
             )),
             config,
             database,

@@ -648,13 +648,13 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
     assert!(!missing.to_string().contains("scan"));
 
     // The worker never reads the text of a sensitive file. It acts for the person, not the assistant.
-    let store = env.transfers.store();
+    let store = env.file_store();
     for (sensitive, pages) in [(true, None), (false, Some("by a person"))] {
         if !sensitive {
             alice.set_sensitive(&file.to_string(), false).await?;
         }
         while (Extractor { embeddings: true })
-            .index_next(&env.pools, store)
+            .index_next(&env.pools, &store)
             .await?
         {}
         let text: Option<String> = sqlx::query_scalar(

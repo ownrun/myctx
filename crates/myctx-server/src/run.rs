@@ -14,7 +14,7 @@ use myctx_database::{Database, connected_accounts};
 use myctx_identity::OAuthState;
 use myctx_sealing::Keys;
 use myctx_search::options::EmbeddingMode;
-use myctx_transfers::FileTransfers;
+use myctx_transfers::{FileStore, FileTransfers};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
@@ -88,6 +88,7 @@ struct Runtime {
     keys: Keys,
     enabled_users: Vec<EnabledUser>,
     oauth: Arc<OAuthState>,
+    store: FileStore,
     transfers: Arc<FileTransfers>,
     sync: Option<Arc<ConnectedAccountSyncEngine>>,
 }
@@ -120,6 +121,7 @@ impl Runtime {
         let config = Arc::new(config);
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let database = Database::new(pools.clone(), keys.clone(), config.server.trash_days);
+        let store = FileStore::new(store_registry.clone());
         let transfers = Arc::new(FileTransfers::with_registry(
             Arc::new(file_options(&config)),
             database.clone(),
@@ -133,7 +135,7 @@ impl Runtime {
                 database.clone(),
                 pools.clone(),
                 keys.clone(),
-                transfers.store().clone(),
+                store.clone(),
                 connectors(),
             )))
         } else {
@@ -146,6 +148,7 @@ impl Runtime {
             keys,
             enabled_users,
             oauth,
+            store,
             transfers,
             sync,
         })
@@ -163,7 +166,7 @@ impl Runtime {
         };
         jobs.spawn(extractor.run(
             pools.clone(),
-            self.transfers.store().clone(),
+            self.store.clone(),
             poll_interval,
             shutdown.clone(),
         ));
