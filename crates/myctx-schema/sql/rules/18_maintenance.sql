@@ -61,7 +61,8 @@ BEGIN
       UPDATE mcp.maintenance SET due = m.due WHERE singleton;
     END IF;
     IF m.request_id IS NOT NULL AND NOT live THEN
-      RETURN jsonb_build_object('busy', 'Unresolved deletion. Run myctx db maintenance status and reconcile');
+      RETURN jsonb_build_object('busy', 'Unresolved deletion. Run myctx db maintenance status and reconcile',
+        'blocked', true, 'requested', m.requested);
     ELSIF live THEN
       RETURN jsonb_build_object('busy', m.operation);
     ELSIF m.paused AND op NOT IN ('verify', 'backup') THEN
@@ -123,7 +124,7 @@ BEGIN
   IF action = 'finish' THEN
     IF m.request_id IS NOT NULL THEN
       UPDATE mcp.maintenance SET expires = at_time;
-      RETURN jsonb_build_object('blocked', true);
+      RETURN jsonb_build_object('blocked', true, 'requested', m.requested);
     END IF;
     -- A pause prevents the next change, but the holder may release completed work.
     IF m.operation IN ('daily','full') AND args->>'success' = 'true' THEN

@@ -15,6 +15,13 @@ use crate::tx::SystemTx;
 #[derive(Clone)]
 pub struct Maintenance(PgPool);
 
+/// The worker can recognize the same outstanding deletion without seeing its ID or targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, serde::Deserialize)]
+#[error("Unresolved deletion. Run myctx db maintenance status and reconcile")]
+pub struct UnresolvedDeletion {
+    requested: Option<jiff::Timestamp>,
+}
+
 #[nutype(validate(not_empty), derive(Clone, Debug, FromStr))]
 pub struct MaintenanceTarget(String);
 
@@ -155,9 +162,11 @@ impl Maintenance {
             .step("claim", None, json!({"operation":op.as_ref()}))
             .await?;
         if let Some(reason) = answer["busy"].as_str() {
-            if matches!(op, Operation::Daily | Operation::Expiry)
-                && !reason.starts_with("Unresolved")
-            {
+            // Older rules returned only the reason, without a time to distinguish requests.
+            if answer["blocked"] == true || reason.starts_with("Unresolved") {
+                return Err(serde_json::from_value::<UnresolvedDeletion>(answer)?.into());
+            }
+            if matches!(op, Operation::Daily | Operation::Expiry) {
                 return Ok(None);
             }
             anyhow::bail!("maintenance blocked by {reason}");
@@ -176,9 +185,14 @@ impl Maintenance {
         let ended = self
             .step("finish", Some(id), json!({"success":result.is_ok()}))
             .await;
-        if ended.as_ref().is_ok_and(|state| state["blocked"] == true) {
-            tracing::error!("Unresolved deletion. Run myctx db maintenance status");
-            anyhow::bail!("Unresolved deletion. Run myctx db maintenance status and reconcile");
+        if let Ok(state) = &ended
+            && state["blocked"] == true
+        {
+            let error = serde_json::from_value::<UnresolvedDeletion>(state.clone())?;
+            if op != Operation::Daily {
+                tracing::error!("{error}");
+            }
+            return Err(error.into());
         }
         if let Err(err) = &ended {
             tracing::error!(error=%err, "maintenance did not finish. Run myctx db maintenance status");
@@ -425,6 +439,13 @@ mod tests {
             let (renew, expired) = tokio::join!(renew, expire);
             expired?;
             assert!(renew.is_err());
+            let blocked = runtime
+                .try_run(Operation::Daily, async { Ok(()) })
+                .await
+                .err()
+                .context("daily clean-up missed the unresolved deletion")?
+                .downcast::<UnresolvedDeletion>()?;
+            assert!(blocked.requested.is_some());
             assert!(
                 owner
                     .run(Operation::Backup, async { Ok(()) })

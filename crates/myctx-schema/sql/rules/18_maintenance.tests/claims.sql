@@ -30,7 +30,9 @@ DO $$
 DECLARE t uuid; r uuid; s jsonb;
 BEGIN
   SELECT ticket, request_id INTO t, r FROM mcp.maintenance;
-  ASSERT mcp.maintenance_step('claim', NULL, '{"operation":"backup"}')->>'busy' LIKE 'Unresolved%';
+  s := mcp.maintenance_step('claim', NULL, '{"operation":"backup"}');
+  ASSERT s->>'busy' LIKE 'Unresolved%' AND s->>'blocked' = 'true';
+  ASSERT s->>'requested' IS NOT NULL AND NOT s ? 'request_id' AND NOT s ? 'targets';
   ASSERT (SELECT due = expires + interval '1 hour' FROM mcp.maintenance);
   BEGIN
     PERFORM mcp.maintenance_step('renew', t, '{}');
