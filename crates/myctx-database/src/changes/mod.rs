@@ -7,22 +7,47 @@ mod perform;
 mod run;
 
 use myctx_sealing::Keys;
-use myctx_types::Sha256Hex;
+use myctx_types::{AuditReason, Sha256Hex};
 
 pub use self::asked::{Request, answer_request, ask_action, open_request};
 pub use self::run::{AccessChanged, Change};
 use crate::access::assistant_action::AssistantAction;
 use crate::access::readers::ChangedRecord;
+use crate::access::requests::AskedAction;
 use crate::access::rights::{RecordChange, RecordsToChange};
 use crate::access::sharing::FileLeftOut;
 use crate::changes::run::{Ran, run};
 use crate::records::sensitive::set_sensitive_in_tx;
 use crate::tx::UserTx;
-use crate::{Caller, Database, ServiceError};
+use crate::{Caller, Database, ErrorCode, ServiceError};
 
-/// Change who has access to records, or where they are, with the rights of the caller. It fails with `PERSON_REQUIRED` if
-/// only the person can allow it. [`ask_action`] asks them.
-pub async fn change_access(
+/// What an assistant gets for a change.
+#[derive(Debug)]
+pub enum AssistantAnswer {
+    Done(AccessChanged),
+    /// Nothing changed, because only the person can allow it. The status says if they have a question now.
+    Asked(AskedAction),
+}
+
+/// Make a change for an assistant with its own rights. If only the person can allow it, ask them.
+pub async fn change_or_ask(
+    database: &Database,
+    caller: &Caller,
+    action: &AssistantAction,
+    why: &AuditReason,
+) -> Result<AssistantAnswer, ServiceError> {
+    let caller = caller.with_reason(why.as_str());
+    match change(database, &caller, action).await {
+        Ok(done) => Ok(AssistantAnswer::Done(done)),
+        Err(err) if err.code() == ErrorCode::PersonRequired => {
+            let asked = ask_action(database, &caller, action, why).await?;
+            Ok(AssistantAnswer::Asked(asked))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn change(
     database: &Database,
     caller: &Caller,
     action: &AssistantAction,
