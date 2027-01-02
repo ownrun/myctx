@@ -18,7 +18,7 @@ use myctx_database::records::documents::history::restore_version;
 use myctx_database::records::documents::links::{delete_document_link, upsert_document_link};
 use myctx_database::records::sensitive::set_sensitive;
 use myctx_identity::WebSessionUser;
-use myctx_types::{AuditReason, LinkRelation, RecordUuid, ShortDescription};
+use myctx_types::{AuditReason, RecordUuid};
 
 use crate::ConsoleState;
 use crate::access::sharing::{change, check_count};
@@ -48,14 +48,6 @@ pub(super) fn parse_version(raw: &str) -> Result<i32, ApiErr> {
 
 pub(crate) fn reason_or_default(reason: Option<&AuditReason>, default: &'static str) -> String {
     reason.map_or_else(|| default.to_string(), |r| r.as_str().to_string())
-}
-
-#[derive(Debug, thiserror::Error)]
-enum MutationError {
-    #[error("Cannot link a document to itself.")]
-    SelfLink,
-    #[error("Cannot unlink a document from itself.")]
-    SelfUnlink,
 }
 
 /// The records of a call that changes several, with the revisions that the page showed.
@@ -133,60 +125,6 @@ async fn archive_or_restore(
 // =====================================================================// 13. POST /api/content/records/{id}/links
 // 14. DELETE /api/content/records/{id}/links
 // =====================================================================
-#[derive(Debug, PartialEq, Eq)]
-struct ValidatedCreateDocumentLink {
-    from_id: RecordUuid,
-    to_id: RecordUuid,
-    relation: LinkRelation,
-    note: ShortDescription,
-    reason: String,
-}
-
-fn validate_create_document_link(
-    from_id: RecordUuid,
-    req: &CreateDocumentLinkRequest,
-) -> Result<ValidatedCreateDocumentLink, MutationError> {
-    if req.to_id == from_id {
-        return Err(MutationError::SelfLink);
-    }
-    let reason = reason_or_default(req.reason.as_ref(), "Linked document in web console");
-    Ok(ValidatedCreateDocumentLink {
-        from_id,
-        to_id: req.to_id,
-        relation: req.relation.clone(),
-        note: req.note.clone().unwrap_or_default(),
-        reason,
-    })
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct ValidatedDeleteDocumentLink {
-    from_id: RecordUuid,
-    to_id: RecordUuid,
-    relation: LinkRelation,
-    reason: String,
-}
-
-fn validate_delete_document_link(
-    document_id: RecordUuid,
-    req: &DeleteDocumentLinkRequest,
-) -> Result<ValidatedDeleteDocumentLink, MutationError> {
-    if req.to_id == document_id {
-        return Err(MutationError::SelfUnlink);
-    }
-    let reason = reason_or_default(req.reason.as_ref(), "Removed document link in web console");
-    let (from_id, to_id) = match req.direction.unwrap_or_default() {
-        DocumentLinkDirection::Outgoing => (document_id, req.to_id),
-        DocumentLinkDirection::Incoming => (req.to_id, document_id),
-    };
-    Ok(ValidatedDeleteDocumentLink {
-        from_id,
-        to_id,
-        relation: req.relation.clone(),
-        reason,
-    })
-}
-
 async fn post_api_content_document_link(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
@@ -195,16 +133,16 @@ async fn post_api_content_document_link(
 ) -> ApiResult {
     let from_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
-    let validated = validate_create_document_link(from_id, &req).map_err(bad_request)?;
-    let caller = session.caller().with_reason(validated.reason);
+    let reason = reason_or_default(req.reason.as_ref(), "Linked document in web console");
+    let caller = session.caller().with_reason(reason);
 
     let saved = upsert_document_link(
         &state.database,
         &caller,
-        validated.from_id,
-        validated.to_id,
-        validated.relation,
-        validated.note,
+        from_id,
+        req.to_id,
+        req.relation,
+        req.note.unwrap_or_default(),
     )
     .await?;
     Ok(api_json(
@@ -229,17 +167,14 @@ async fn delete_api_content_document_link(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
-    let validated = validate_delete_document_link(document_id, &req).map_err(bad_request)?;
-    let caller = session.caller().with_reason(validated.reason);
+    let reason = reason_or_default(req.reason.as_ref(), "Removed document link in web console");
+    let caller = session.caller().with_reason(reason);
+    let (from_id, to_id) = match req.direction.unwrap_or_default() {
+        DocumentLinkDirection::Outgoing => (document_id, req.to_id),
+        DocumentLinkDirection::Incoming => (req.to_id, document_id),
+    };
 
-    delete_document_link(
-        &state.database,
-        &caller,
-        validated.from_id,
-        validated.to_id,
-        validated.relation,
-    )
-    .await?;
+    delete_document_link(&state.database, &caller, from_id, to_id, req.relation).await?;
     Ok(api_json(StatusCode::OK, &DeletedResponse { deleted: true }))
 }
 

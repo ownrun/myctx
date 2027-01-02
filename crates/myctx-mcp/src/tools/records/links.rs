@@ -18,7 +18,6 @@ pub(crate) async fn manage_record_links(
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let from_id = parse_uuid(&input.from_id, "from_id")?;
     let to_id = parse_uuid(&input.to_id, "to_id")?;
-    reject_if(from_id == to_id, "`from_id` and `to_id` must be different.")?;
     let relation = LinkRelation::try_new(&input.relation)?;
     let reason = AuditReason::try_new(&input.reason)?.into_inner();
     let action = input.action;
