@@ -1,10 +1,16 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
-use myctx_console_api::access::{AclRole, AgentRecordView, RecordKind, RecordLevel};
-use myctx_types::{AuthScope, RecordPrefix, SpaceName, StoredOidcIssuer};
+use myctx_console_api::access::{
+    AclRole, AgentRecordView, AgentRecordsView, AgentView, RecordKind, RecordLevel,
+};
+use myctx_types::{
+    AgentId, AgentName, AuthScope, CircleName, RecordPrefix, RecordUuid, SpaceName,
+    StoredOidcIssuer,
+};
 use uuid::Uuid;
 
-use super::*;
+use crate::pages::access::agents::model::*;
 
 fn sample_agent(selected: bool) -> anyhow::Result<AgentView> {
     Ok(AgentView {
