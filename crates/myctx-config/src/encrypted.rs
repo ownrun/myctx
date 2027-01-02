@@ -85,6 +85,11 @@ impl RawConfig {
                 names.push(name);
             }
         });
+        self.visit_keys(|name, source| {
+            if matches!(source, KeySource::Text(_)) {
+                names.push(name);
+            }
+        });
         names
     }
 
@@ -395,6 +400,15 @@ mod tests {
         let text = base_toml(&format!("[secrets]\nencrypted = '''{encrypted}'''"))
             .replace("[server]", "[server]\ndb_url = { encrypted = true }");
         Ok((key, StartupSettings::from_toml(&text)?))
+    }
+
+    #[test]
+    fn plain_key_warnings_name_the_setting_but_never_the_key_or_file() -> Result<()> {
+        let mut raw: RawConfig = parse_toml("server.database_key = 'DEMO-private'")?;
+        assert_eq!(raw.plain_names(), ["server.database_key"]);
+        let mut file: RawConfig = parse_toml("server.database_key = { file = '/private/key' }")?;
+        assert!(file.plain_names().is_empty());
+        Ok(())
     }
 
     #[test]

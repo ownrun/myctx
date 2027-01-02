@@ -105,7 +105,7 @@ async fn setup_resumes_with_the_same_key_only_on_an_empty_database() -> Result<(
         assert_eq!(fs::read_to_string(&file)?, "DEMO-incomplete");
         fs::write(&file, configured.expose())?;
         cli_with(db, &settings, &migrate, None)?;
-        assert_eq!(fs::read_to_string(&file)?, configured.expose());
+        assert!(fs::read_to_string(&file)? == configured.expose());
         let keys = open_data_key(&db.admin, None, KeyUse::Check).await?;
         assert!(!keys.copy_proved());
         assert!(keys.require_for_texts().is_err());
@@ -142,7 +142,7 @@ async fn setup_creates_a_key_only_on_request_and_proof_needs_a_copy() -> Result<
         assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o600);
         let made = fs::read_to_string(&file)?;
         cli_with(db, &[], &migrate, None)?;
-        assert_eq!(fs::read_to_string(&file)?, made);
+        assert!(fs::read_to_string(&file)? == made);
         // A keyless installation looks the same as a first setup that lost the file.
         fs::remove_file(&file)?;
         cli_with(db, &[], &["db", "migrate"], None)?;
@@ -185,11 +185,11 @@ async fn setup_creates_a_key_only_on_request_and_proof_needs_a_copy() -> Result<
         assert!(keys.copy_proved());
         keys.require_for_texts()?;
         cli_with(db, &[], &migrate, None)?;
-        assert_eq!(fs::read_to_string(&file)?, made);
+        assert!(fs::read_to_string(&file)? == made);
         let wrong = DatabaseKey::generate().encode();
         fs::write(&file, wrong.expose())?;
         cli_with(db, &[], &migrate, Some("does not match this database"))?;
-        assert_eq!(fs::read_to_string(&file)?, wrong.expose());
+        assert!(fs::read_to_string(&file)? == wrong.expose());
         fs::remove_file(&file)?;
         cli_with(db, &[], &migrate, Some("database key file is missing"))?;
         assert!(!file.exists());
@@ -236,7 +236,7 @@ async fn a_manual_move_checks_the_export_and_keeps_the_old_row() -> Result<()> {
         cli_with(db, &[], &create, Some("db key export"))?;
         assert!(!target.exists());
         let exported = cli_with(db, &[], &export, None)?;
-        assert_eq!(exported.trim(), opened.database_key().encode().expose());
+        assert!(exported.trim() == opened.database_key().encode().expose());
         let wrong = DatabaseKey::generate().encode();
         let config = |value: &str| format!("[server]\ndatabase_key = {value:?}");
         let bad = config(wrong.expose());
@@ -250,7 +250,7 @@ async fn a_manual_move_checks_the_export_and_keeps_the_old_row() -> Result<()> {
         let good = config(exported.trim());
         let settings = [("MYCTX_CONFIG_TOML", good.as_str())];
         cli_with(db, &settings, &migrate, None)?;
-        assert_eq!(cli_with(db, &[], &export, None)?, exported);
+        assert!(cli_with(db, &[], &export, None)? == exported);
         let keys = open_data_key(&db.admin, Some(opened.database_key()), KeyUse::Check).await?;
         assert!(!keys.copy_proved());
         assert!(keys.require_for_texts().is_err());
@@ -317,6 +317,72 @@ async fn opening_the_settings_proves_only_a_database_key_inside_them() -> Result
         let keys = open_data_key(&db.admin, Some(&key), KeyUse::Check).await?;
         assert!(keys.copy_proved());
         keys.require_for_texts()?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn both_pairing_and_capture_keep_the_main_key_out_of_the_store() -> Result<()> {
+    isolated(async |db| {
+        let runtime = db.prepare().await?;
+        let dir = TestTempDir::new("pair-key")?;
+        let root = dir.join("blobs");
+        let store = root.join("sha256");
+        fs::create_dir_all(&store)?;
+        let (key, recipient) = new_identity()?;
+        let list = format!("server.db_url = {runtime:?}");
+        let message = age::encrypt_and_armor(&recipient.to_age()?, list.as_bytes())?;
+        let config = dir.join("config.toml");
+        let raw = crate::worker::config(dir.path())
+            .replace("[server]", "[server]\ndb_url = { encrypted = true }");
+        fs::write(
+            &config,
+            format!("{raw}\n[secrets]\nencrypted = '''{message}'''"),
+        )?;
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
+        let pair = dir.join("job.json");
+        let settings = [
+            ("MYCTX_CONFIG", config.to_str().context("config")?),
+            ("MYCTX_BACKUP_PAIR", pair.to_str().context("job file")?),
+            ("RESTIC_REPOSITORY", "fixture"),
+        ];
+        let inside = store.join("main.age");
+        let outside = dir.join("outside.age");
+        fs::write(&inside, key.as_ref().expose())?;
+        fs::set_permissions(&inside, fs::Permissions::from_mode(0o600))?;
+        let refused = Some("refusing to back up path");
+        let bad = inside.to_str().context("inside")?;
+        let good = outside.to_str().context("outside")?;
+        let pairing = |path: &str, error| {
+            cli_with(
+                db,
+                &settings,
+                &["db", "maintenance", "pair", "--key-file", path],
+                error,
+            )
+        };
+        pairing(bad, refused)?;
+        assert!(!pair.exists());
+        fs::rename(&inside, &outside)?;
+        pairing(good, None)?;
+        assert!(!fs::read_to_string(&pair)?.contains("AGE-SECRET-KEY"));
+        fs::rename(&outside, &inside)?;
+        cli_with(
+            db,
+            &settings,
+            &[
+                "db",
+                "maintenance",
+                "backup",
+                "--script",
+                "/nonexistent",
+                "--key-file",
+                bad,
+            ],
+            refused,
+        )?;
         Ok(())
     })
     .await
