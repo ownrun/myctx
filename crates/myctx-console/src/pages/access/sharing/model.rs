@@ -6,6 +6,13 @@ use myctx_types::{CircleName, SpaceName, Username};
 
 use super::change::{Call, ShareTarget};
 
+pub(super) const fn role_of(access: CircleAccess) -> AclRole {
+    match access {
+        CircleAccess::Read => AclRole::Read,
+        CircleAccess::Write => AclRole::Write,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct EffectivePerson {
     pub(super) username: Username,
