@@ -669,9 +669,12 @@ fn a_missing_introduction_does_not_hide_forbidden_connections() {
     };
     let problems = problems(&[found]);
     assert_eq!(problems.len(), 3);
-    for text in ["question", "myctx-net-guard", "async-imap"] {
-        assert!(problems.iter().any(|p| p.contains(text)), "{problems:#?}");
-    }
+    assert!(
+        ["question", "myctx-net-guard", "async-imap"]
+            .into_iter()
+            .all(|text| problems.iter().any(|p| p.contains(text))),
+        "{problems:#?}"
+    );
 }
 
 #[rstest]
