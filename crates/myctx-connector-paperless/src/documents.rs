@@ -587,7 +587,7 @@ mod tests {
         let lookups = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&lookups);
         let server = connect(move |path| {
-            ok(if path.starts_with("/api/tags/") && path.contains("id__in=3%2C4") {
+            ok(if path.starts_with("/api/tags/") && path.split('&').any(|part| part == "id__in=3%2C4") {
                 count.fetch_add(1, Ordering::Relaxed);
                 // Tag 3 was just added. Tag 4 belongs to somebody else.
                 r#"{"count":1,"results":[{"id":3,"name":"Train"}]}"#
