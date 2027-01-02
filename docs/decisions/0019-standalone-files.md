@@ -264,6 +264,8 @@ So the first step is one function for the database owner. It removes a record wi
 belongs to it, and checks again that its days are over. `--dry-run` shows both steps. `gc-blobs`
 stays and does only the second one, so an old timer does not start to delete records.
 
+**[0026](0026-clean-up-in-the-worker.md) proposes to change the next paragraph.** Then the worker cleans up.
+
 It runs once a day as the database owner, so neither the server nor the worker gets the right to
 delete. It must not run during a backup. On a host, a timer starts it. The Compose files get a
 service that does. If it does not run, the trash shows how many records are overdue, without their titles.

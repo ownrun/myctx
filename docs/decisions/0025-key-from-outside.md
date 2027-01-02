@@ -464,7 +464,7 @@ A new main key does not open older backups. So keep the old one as long as you k
 - **Sensitive records are off until a person proves that they can recover them.** They run one command with their copy of the main key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
 - **If the main key leaks together with a copy of the config,** all in the list has to change, and each encrypted store needs a new files key.
 - **In the third way, myctx stays down after a restart** until somebody sends the main key. Also after a crash.
-- **The daily clean-up moves to the worker,** because nobody is there each day to bring the key for a service of its own. 0019 refused that, so it needs a decision of its own. Until then, the third way has no clean-up.
+- **The daily clean-up moves to the worker,** because nobody is there each day to bring the key for a service of its own. 0019 refused that, and [0026](0026-clean-up-in-the-worker.md) proposes to change that. Until it is built, the third way has no clean-up.
 - **The key keeper and the page for the restore key,** which 0019 proposes, wait for a new proposal.
 
 <a name="building"></a>
