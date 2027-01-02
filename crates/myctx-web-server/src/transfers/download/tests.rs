@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use futures_util::{FutureExt as _, StreamExt as _};
+use futures_util::FutureExt as _;
 use myctx_blobs::BlobStore as _;
 use tokio::io::AsyncWriteExt as _;
 
