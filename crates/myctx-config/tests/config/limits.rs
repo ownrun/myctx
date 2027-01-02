@@ -113,7 +113,7 @@ poll_interval = "5s"
 fn refusal(sections: &str) -> Result<String> {
     let refused = test_config("", sections, RuntimeSecrets::default()).err();
     let error = refused.with_context(|| format!("accepted: {sections}"))?;
-    Ok(format!("{error:?}"))
+    Ok(format!("{error:#}"))
 }
 
 /// The accepted lines are the ends of each limit, with what else they need. The refused values are
@@ -189,7 +189,7 @@ fn a_setting_of_the_server_has_a_limit(
         .iter()
         .try_for_each(|value| load(value).map(drop))?;
     refused.iter().try_for_each(|(value, text)| {
-        let error = format!("{:?}", load(value).err().context("accepted")?);
+        let error = format!("{:#}", load(value).err().context("accepted")?);
         assert!(error.contains(setting), "{error}");
         assert!(error.contains(text), "{error}");
         Ok(())
@@ -205,12 +205,18 @@ fn a_session_ends_at_the_latest_with_its_sign_in() -> Result<()> {
 }
 
 #[test]
-fn both_pools_together_stay_below_the_limit_of_the_proxy() {
+fn both_pools_together_stay_within_the_limit_of_the_proxy() -> Result<()> {
     let load = |main: u32, files: u32| {
         let server = format!("db_max_connections = {main}\ndb_file_pool_connections = {files}");
         test_config(&server, "", RuntimeSecrets::default())
     };
-    assert!(load(18, 2).is_ok());
-    assert!(load(18, 3).is_err());
-    assert!(load(u32::MAX, 1).is_err(), "the sum does not fit into u32");
+    load(18, 2)?;
+    [(18, 3), (u32::MAX, 1)].into_iter().try_for_each(|(main, files)| {
+        let error = load(main, files).err().context("accepted too many connections")?;
+        assert_eq!(
+            format!("{error:#}"),
+            format!("db_max_connections ({main}) + db_file_pool_connections ({files}) exceeds proxy CONNECTION LIMIT 20")
+        );
+        Ok(())
+    })
 }
