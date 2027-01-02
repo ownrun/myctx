@@ -111,8 +111,11 @@ endpoints! {
         Endpoint<QuestionUuid, (), AnswerQuestionRequest, AnswerQuestionResponse> =
         Endpoint::post("/api/questions/{id}");
     pub const APPROVE_MAIL_DELETE:
-        Endpoint<QuestionUuid, (), ApproveMailDeleteRequest, EmptyJson> =
+        Endpoint<QuestionUuid, (), ApproveTrashRequest, EmptyJson> =
         Endpoint::post("/api/questions/{id}/trash");
+    pub const APPROVE_FILE_DELETE:
+        Endpoint<QuestionUuid, (), ApproveTrashRequest, EmptyJson> =
+        Endpoint::post("/api/questions/{id}/file-trash");
     /// After the person allowed a secret of a password manager. Works again until the assistant got it.
     pub const ASK_PHONE_FOR_PASSWORD:
         Endpoint<QuestionUuid, (), EmptyJson, PasswordRequestView> =

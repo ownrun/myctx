@@ -1,36 +1,30 @@
 //! Submit one new document. The receipt identifies a task, not a saved document.
 use std::time::Duration;
 
-use myctx_connector_api::{Connection, ConnectorError, FileChanges, Upload};
-use myctx_types::{BoxFuture, FileChangeState, UploadFilename};
+use myctx_connector_api::{Connection, ConnectorError, Upload};
+use myctx_types::{FileChangeState, UploadFilename};
 use reqwest::header::CONTENT_TYPE;
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use crate::PaperlessConnector;
 use crate::connector::open;
 use crate::doc_id::PaperlessDocId;
 use crate::server::{Server, read_body, refused};
 
-impl FileChanges for PaperlessConnector {
-    fn upload<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        upload: Upload,
-        time: Duration,
-    ) -> BoxFuture<'a, Result<FileChangeState, ConnectorError>> {
-        Box::pin(async move {
-            timeout(time, async {
-                let (content_type, body) = form(&upload, connection.limits.max_file_bytes)?;
-                let (_, server) = open(connection).await?;
-                Ok(server.upload(content_type, body).await)
-            })
-            .await
-            .unwrap_or(Ok(FileChangeState::Unknown))
-        })
-    }
+pub(crate) async fn upload(
+    connection: &Connection<'_>,
+    upload: Upload,
+    time: Duration,
+) -> Result<FileChangeState, ConnectorError> {
+    timeout(time, async {
+        let (content_type, body) = form(&upload, connection.limits.max_file_bytes)?;
+        let (_, server) = open(connection).await?;
+        Ok(server.upload(content_type, body).await)
+    })
+    .await
+    .unwrap_or(Ok(FileChangeState::Unknown))
 }
 
 fn form(upload: &Upload, limit: u64) -> Result<(String, Vec<u8>), ConnectorError> {

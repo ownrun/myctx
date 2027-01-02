@@ -135,6 +135,7 @@ pub fn question_view(row: approvals::Question) -> QuestionView {
             .collect(),
         change: None,
         mail_delete: None,
+        file_delete: None,
         password: None,
         allowed: false,
     }
@@ -207,8 +208,8 @@ fn file_left_out_view(left: FileLeftOut) -> FileLeftOutView {
 }
 
 pub fn request_view(request: OpenRequest) -> Result<QuestionView, ServiceError> {
-    let (row, password, mail_delete) = match request {
-        OpenRequest::Change(row) => (row, None, None),
+    let (row, password, mail_delete, file_delete) = match request {
+        OpenRequest::Change(row) => (row, None, None, None),
         OpenRequest::DeleteMail(row, asked) => {
             let mail_delete = wire::MailDeleteView {
                 connected_account: asked.connected_account,
@@ -224,7 +225,24 @@ pub fn request_view(request: OpenRequest) -> Result<QuestionView, ServiceError> 
                     })
                     .collect(),
             };
-            (row, None, Some(mail_delete))
+            (row, None, Some(mail_delete), None)
+        }
+        OpenRequest::DeleteFiles(row, asked) => {
+            let file_delete = wire::FileDeleteView {
+                connected_account: asked.connected_account,
+                seen: asked.seen,
+                files: asked
+                    .files
+                    .into_iter()
+                    .map(|file| wire::FileToDeleteView {
+                        title: file.title,
+                        filename: file.filename,
+                        date: file.date,
+                        link: file.link,
+                    })
+                    .collect(),
+            };
+            (row, None, None, Some(file_delete))
         }
         OpenRequest::Secret(row, secret) => {
             let password = AskedPasswordView {
@@ -234,15 +252,15 @@ pub fn request_view(request: OpenRequest) -> Result<QuestionView, ServiceError> 
                 key: secret.key,
                 label: secret.label,
             };
-            (row, Some(password), None)
+            (row, Some(password), None, None)
         }
         OpenRequest::SecretGone(mut row) => {
             row.problem = Some("The item changed since the assistant asked, the list of your password manager does not have it any more, or Bitwarden asks for your master password before it shows it. The assistant has to ask again. If you deny this, it cannot ask about this item for a day.".into());
-            (row, None, None)
+            (row, None, None, None)
         }
     };
     let change = match row.change {
-        _ if mail_delete.is_some() => None,
+        _ if mail_delete.is_some() || file_delete.is_some() => None,
         Some(change) => Some(change_view(change)?),
         None => Some(ChangeView {
             title: "This cannot be done any more".into(),
@@ -269,6 +287,7 @@ pub fn request_view(request: OpenRequest) -> Result<QuestionView, ServiceError> 
         records: Vec::new(),
         change,
         mail_delete,
+        file_delete,
         password,
         allowed: row.allowed,
     })

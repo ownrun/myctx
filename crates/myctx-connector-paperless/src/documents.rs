@@ -399,7 +399,7 @@ fn not_blank(text: String) -> Option<String> {
 }
 
 /// A date and time, or a date alone. Without an offset it counts as UTC.
-fn date(text: &str) -> Option<Timestamp> {
+pub(crate) fn date(text: &str) -> Option<Timestamp> {
     let text = text.trim();
     text.parse().ok().or_else(|| {
         TimeZone::UTC

@@ -968,3 +968,18 @@ async fn an_upload_says_who_cannot_see_it() -> Result<()> {
 async fn upload_one_record_to_a_connected_account() -> Result<()> {
     with_server(async |env| connected_files::upload(env).await).await
 }
+
+#[tokio::test]
+async fn move_only_the_files_the_owner_chose_once() -> Result<()> {
+    with_server(async |env| connected_files::trash(env).await).await
+}
+
+#[tokio::test]
+async fn give_links_when_the_connected_account_has_no_trash() -> Result<()> {
+    with_server(async |env| connected_files::no_trash(env).await).await
+}
+
+#[tokio::test]
+async fn protect_the_original_even_when_a_move_would_be_manual() -> Result<()> {
+    with_server(async |env| connected_files::protected_original(env).await).await
+}

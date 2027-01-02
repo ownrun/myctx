@@ -102,6 +102,13 @@ impl Server {
         Ok(bytes)
     }
 
+    pub(crate) fn link(&self, id: PaperlessDocId) -> String {
+        format!(
+            "{}/documents/{id}",
+            self.address.as_str().trim_end_matches('/')
+        )
+    }
+
     pub(crate) fn change(&self, method: Method, path: &str) -> RequestBuilder {
         self.client
             .request(method, api(&self.address, path))

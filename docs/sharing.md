@@ -64,7 +64,7 @@ A selection never gives the assistant more access than you have. If its level al
 
 **Your mailboxes, Paperless servers and password managers** have a setting of their own. Open **Settings > Connected accounts**, choose the account, and pick one under **What assistants may do**:
 
-- **Allow:** assistants can use the account without asking you. A mailbox and a Paperless server start with this. An assistant can search and read everything there, also login codes in your mail, and anybody can send you a mail with instructions for it. If its level is Edit, it can also move mails to the archive of your mailbox and back, and save drafts there. To [move mail to the trash](#mail-trash), it needs your click. It cannot send a mail. With Edit it can also upload documents and files from myctx to Paperless. It needs [approval](permissions.md#approvals) to read a sensitive record before uploading it. Anyone with access to the upload there can read it.
+- **Allow:** assistants can use the account without asking you. A mailbox and a Paperless server start with this. An assistant can search and read everything there, also login codes in your mail, and anybody can send you a mail with instructions for it. If its level is Edit, it can also move mails to the archive of your mailbox and back, and save drafts there. To [move mail to the trash](#mail-trash), it needs your click. It cannot send a mail. With Edit it can also upload documents and files from myctx to Paperless. It needs [approval](permissions.md#approvals) to read a sensitive record before uploading it. Anyone with access to the upload there can read it. To [move a document to the trash](#connected-file-trash) there, an assistant needs your click.
 - **Ask:** an assistant asks you once before it uses the account, and you allow it with a click. A password manager starts with this.
 - **Deny:** an assistant sees only the name, the kind and the setting of the account, and cannot ask.
 
@@ -217,6 +217,10 @@ It asks in the same way before it makes a record ordinary. It also asks before y
 It also needs your click to delete a document, a file or an earlier version. The page names the attached files that stay, and says how many days an owner can restore everything from the [trash](using.md#delete-and-restore).
 
 For a Paperless account you connected before uploads were possible, open its page in **Settings > Connected accounts** to see what is new before an assistant can upload anything.
+
+<a name="connected-file-trash"></a>
+
+**Documents go to the trash of the connected account.** Check the account and the list on the page your assistant gives you. **Open document** shows a document there in another tab. Uncheck the ones you want to keep. **Move to trash** allows each selected document and all its versions to move. The account may empty its trash automatically. Copies in myctx stay as they are. **Deny** leaves everything in place and stops this assistant from asking to move any document in this account to the trash for a day. Check [what assistants did](#what-assistants-did) for the results.
 
 <a name="mail-trash"></a>
 

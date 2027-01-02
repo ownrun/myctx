@@ -53,8 +53,8 @@ use crate::schema::access::approvals::CreateApprovalLinkInput;
 use crate::schema::access::assistants::ManageAssistantInput;
 use crate::schema::access::sharing::{ManageCircleInput, ManageRecordAccessInput};
 use crate::schema::connected_accounts::{
-    GetConnectedItemInput, ImportConnectedItemsInput, ManageConnectedAccountInput, ManageMailInput,
-    SaveConnectedFileInput, SaveMailDraftInput,
+    GetConnectedItemInput, ImportConnectedItemsInput, ManageConnectedAccountInput,
+    ManageConnectedFileInput, ManageMailInput, SaveConnectedFileInput, SaveMailDraftInput,
 };
 use crate::schema::passwords::{GetPasswordInput, SearchPasswordsInput};
 use crate::schema::records::links::ManageRecordLinksInput;
@@ -190,6 +190,7 @@ impl MyctxMcpServer {
             tool_router.remove_route("manage_mail");
             tool_router.remove_route("save_mail_draft");
             tool_router.remove_route("save_connected_file");
+            tool_router.remove_route("manage_connected_file");
             tool_router.remove_route("search_passwords");
             tool_router.remove_route("get_password");
         }
@@ -524,6 +525,28 @@ impl MyctxMcpServer {
     }
 
     #[tool(
+        name = "manage_connected_file",
+        description = "Ask to move files to trash. Give the person the link. Use `request_id` alone for results.",
+        annotations(
+            title = "Manage Connected File",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn manage_connected_file(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<ManageConnectedFileInput>,
+    ) -> Result<CallToolResult, McpError> {
+        self.dispatch(&parts, |auth| {
+            tools::manage_connected_file(&self.deps, auth, input)
+        })
+        .await
+    }
+
+    #[tool(
         name = "manage_connected_account",
         description = "`setup_link` (15 min, never ask for passwords), `sync` (auto mail), `test` (all folders), `dismiss`/`undismiss` search `items`. Person edits, pauses or deletes via `orient`.",
         annotations(
@@ -796,7 +819,7 @@ mod tests {
     {
         let router = MyctxMcpServer::tools();
         let tools = router.list_all();
-        assert_eq!(tools.len(), 19);
+        assert_eq!(tools.len(), 20);
 
         let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         names.sort_unstable();
@@ -814,6 +837,7 @@ mod tests {
             "manage_mail",
             "save_mail_draft",
             "save_connected_file",
+            "manage_connected_file",
             "orient",
             "save_record",
             "search",
@@ -994,6 +1018,15 @@ mod tests {
         assert_eq!(manage_mail_ann.destructive_hint, Some(true));
         assert_eq!(manage_mail_ann.idempotent_hint, Some(false));
         assert_eq!(manage_mail_ann.open_world_hint, Some(true));
+
+        let trash = by_name("manage_connected_file")?
+            .annotations
+            .as_ref()
+            .context("annotations")?;
+        assert_eq!(trash.read_only_hint, Some(false));
+        assert_eq!(trash.destructive_hint, Some(true));
+        assert_eq!(trash.idempotent_hint, Some(false));
+        assert_eq!(trash.open_world_hint, Some(true));
 
         let upload = by_name("save_connected_file")?
             .annotations
@@ -1203,7 +1236,7 @@ mod tests {
         assert!(server.tool_list(Some(&request), None).is_err());
 
         let server_all = MyctxMcpServer::new(with_accounts(deps, pools, blobs));
-        assert_eq!(server_all.tool_router.list_all().len(), 19);
+        assert_eq!(server_all.tool_router.list_all().len(), 20);
 
         let info = server.get_info();
         assert_eq!(info.server_info.name, "myctx-mcp");

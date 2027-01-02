@@ -1,13 +1,15 @@
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use myctx_connector_api::{
-    Asked, Connection, Connector, ConnectorError, Content, Draft, FileChanges, ItemRef, Items,
-    ListedItem, Login, Page, Preview, Query, Reason, Settings, Tested, Wish, Wording,
+    Asked, Connection, Connector, ConnectorError, Content, Draft, FileChanges, FileSnapshot,
+    ItemRef, Items, ListedItem, Login, Page, Preview, Query, Reason, Settings, Tested, TrashCheck,
+    Upload, Wish, Wording,
 };
 use myctx_types::{
-    BoxFuture, ConnectedAccountUuid, ConnectorKind, ExternalKey, PaperlessLogin, PaperlessSettings,
-    SearchTerm,
+    BoxFuture, ConnectedAccountUuid, ConnectorKind, ExternalKey, FileChangeState, PaperlessLogin,
+    PaperlessSettings, SearchTerm,
 };
 use serde::Deserialize as _;
 use serde_json::{Map, Value};
@@ -124,6 +126,35 @@ impl Connector for PaperlessConnector {
 
     fn items(&self) -> Option<&dyn Items> {
         Some(self)
+    }
+}
+
+impl FileChanges for PaperlessConnector {
+    fn upload<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        upload: Upload,
+        time: Duration,
+    ) -> BoxFuture<'a, Result<FileChangeState, ConnectorError>> {
+        Box::pin(crate::upload::upload(connection, upload, time))
+    }
+
+    fn check_trash<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        items: &'a [ItemRef],
+        time: Duration,
+    ) -> BoxFuture<'a, Result<TrashCheck, ConnectorError>> {
+        Box::pin(crate::trash::check(connection, items, time))
+    }
+
+    fn move_to_trash<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        file: &'a FileSnapshot,
+        time: Duration,
+    ) -> BoxFuture<'a, FileChangeState> {
+        Box::pin(crate::trash::move_one(connection, file, time))
     }
 }
 

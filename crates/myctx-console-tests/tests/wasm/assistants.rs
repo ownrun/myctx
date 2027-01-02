@@ -5,10 +5,10 @@ use anyhow::{Context, Result};
 use myctx_console_api::OkResponse;
 use myctx_console_api::access::{
     AgentApprovalsResponse, AgentLimitsRequest, AgentRecordsView, AgentView, AllowedRecord,
-    AnswerQuestionRequest, AnswerQuestionResponse, ApproveMailDeleteRequest, AskedPasswordView,
+    AnswerQuestionRequest, AnswerQuestionResponse, ApproveTrashRequest, AskedPasswordView,
     ChangeView, ChangedRecordView, DeniedRequestView, DocumentMemberView, EndedApprovalsResponse,
-    InactiveAgentView, MailDeleteView, MailToDeleteView, NewAgentDefaults, OpenQuestionView,
-    QuestionView,
+    FileDeleteView, FileToDeleteView, InactiveAgentView, MailDeleteView, MailToDeleteView,
+    NewAgentDefaults, OpenQuestionView, QuestionView,
 };
 use myctx_console_api::connected_accounts::PasswordRequestView;
 use myctx_console_tests::fixtures::{
@@ -383,10 +383,9 @@ async fn a_change_is_allowed_with_what_the_person_saw() -> Result<()> {
     page.close().await
 }
 
-type MailMoves = Arc<Mutex<Vec<ApproveMailDeleteRequest>>>;
+type Moves = Arc<Mutex<Vec<ApproveTrashRequest>>>;
 
-/// The browser gets only the list for the person. The move itself is a separate request.
-async fn mail_question(page: &Page) -> Result<(QuestionView, Answers, MailMoves)> {
+async fn mail_question(page: &Page) -> Result<(QuestionView, Answers, Moves)> {
     let mut question = question_view(
         QuestionUuid::now_v7(),
         [(); 3].map(|()| RecordUuid::now_v7()),
@@ -407,11 +406,50 @@ async fn mail_question(page: &Page) -> Result<(QuestionView, Answers, MailMoves)
             })
             .collect(),
     });
+    serve_trash(page, question, "trash").await
+}
+
+const RECEIPT: &str = "https://docs.example.com/documents/4/details";
+
+async fn file_question(page: &Page) -> Result<(QuestionView, Answers, Moves)> {
+    let mut question = question_view(
+        QuestionUuid::now_v7(),
+        [(); 3].map(|()| RecordUuid::now_v7()),
+    )?;
+    question.records.clear();
+    question.why = Some("The invoices were replaced.".into());
+    question.file_delete = Some(FileDeleteView {
+        connected_account: ConnectedAccountName::try_new("Receipts")?,
+        seen: Sha256Hex::try_new("db".repeat(32))?,
+        files: vec![
+            FileToDeleteView {
+                title: "April invoice".into(),
+                filename: Some("april.pdf".into()),
+                date: Some(question.asked_at),
+                link: RECEIPT.into(),
+            },
+            FileToDeleteView {
+                title: String::new(),
+                filename: None,
+                date: None,
+                link: "ftp://docs.example.com/old".into(),
+            },
+        ],
+    });
+    serve_trash(page, question, "file-trash").await
+}
+
+/// The browser gets only the list for the person. The move itself is a separate request.
+async fn serve_trash(
+    page: &Page,
+    question: QuestionView,
+    path: &str,
+) -> Result<(QuestionView, Answers, Moves)> {
     let answers = serve_question(page, &question, false, None).await?;
-    let moves = MailMoves::default();
+    let moves = Moves::default();
     let seen = Arc::clone(&moves);
     page.route(
-        format!("**/api/questions/{}/trash", question.id),
+        format!("**/api/questions/{}/{path}", question.id),
         move |req| {
             let seen = Arc::clone(&seen);
             async move {
@@ -421,7 +459,7 @@ async fn mail_question(page: &Page) -> Result<(QuestionView, Answers, MailMoves)
                 if !req.has_csrf("fixture") {
                     return RouteAction::json_status(403, api_error("Missing CSRF token"));
                 }
-                let Ok(approval) = req.post_data_as::<ApproveMailDeleteRequest>() else {
+                let Ok(approval) = req.post_data_as::<ApproveTrashRequest>() else {
                     return RouteAction::json_status(400, api_error("Missing selection"));
                 };
                 seen.lock().await.push(approval);
@@ -465,12 +503,85 @@ async fn only_the_ticked_mails_go_to_the_trash_after_a_click() -> Result<()> {
     page.get_by_text("Check the results in").wait_for().await?;
     assert_eq!(
         *moves.lock().await,
-        vec![ApproveMailDeleteRequest {
+        vec![ApproveTrashRequest {
             seen: question.mail_delete.context("the list of mails")?.seen,
             selected: vec![0, 2],
         }]
     );
     assert!(answers.lock().await.is_empty());
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_document_can_be_opened_for_review_and_only_the_chosen_ones_move() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let (question, answers, moves) = file_question(&page).await?;
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    let send = button(&page, "Move to trash");
+    send.wait_for().await?;
+    page.get_by_text("Receipts").wait_for().await?;
+    page.get_by_text("Each selected document and all its versions")
+        .wait_for()
+        .await?;
+    let rows = page.locator(".question-record");
+    rows.nth(0).get_by_text("April invoice").wait_for().await?;
+    rows.nth(0).get_by_text("april.pdf").wait_for().await?;
+    rows.nth(1)
+        .get_by_text("Untitled document")
+        .wait_for()
+        .await?;
+    rows.nth(1).get_by_text("Date unknown").wait_for().await?;
+    let links = page.locator(".question-record a");
+    assert_eq!(links.count().await?, 1);
+    assert_eq!(links.get_attribute("href").await?.as_deref(), Some(RECEIPT));
+    assert_eq!(
+        links.get_attribute("target").await?.as_deref(),
+        Some("_blank")
+    );
+    assert_eq!(
+        links.get_attribute("rel").await?.as_deref(),
+        Some("noopener noreferrer")
+    );
+    page.locator(".question-record input")
+        .nth(1)
+        .click()
+        .await?;
+    page.get_by_text("1 selected").wait_for().await?;
+    assert!(moves.lock().await.is_empty());
+    assert!(answers.lock().await.is_empty());
+    send.click().await?;
+    page.get_by_text("Move approved").wait_for().await?;
+    assert_eq!(
+        *moves.lock().await,
+        vec![ApproveTrashRequest {
+            seen: question.file_delete.context("the list of documents")?.seen,
+            selected: vec![0],
+        }]
+    );
+    assert!(answers.lock().await.is_empty());
+    page.close().await
+}
+
+#[tokio::test]
+async fn denying_a_document_request_moves_nothing_even_with_rows_ticked() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let (question, answers, moves) = file_question(&page).await?;
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    page.get_by_text("2 selected").wait_for().await?;
+    button(&page, "Deny").click().await?;
+    page.get_by_text("Denied").wait_for().await?;
+    assert_eq!(
+        *answers.lock().await,
+        vec![AnswerQuestionRequest {
+            allow: Vec::new(),
+            seen: None
+        }]
+    );
+    assert!(moves.lock().await.is_empty());
     page.close().await
 }
 

@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::accounts::ConnectedAccountRecord;
 use crate::error::ConnectedAccountError;
 use crate::sync::ConnectedAccountSyncEngine;
+use crate::sync::file_deletions::AskedFileDelete;
 use crate::sync::mail_deletions::AskedMailDelete;
 use crate::sync::passwords::{ListedSecret, SavedPasswordList};
 
@@ -65,6 +66,7 @@ const ITEM_CHANGED: &str =
 /// A request on its page, with what it would change now.
 pub enum OpenRequest {
     Change(Request),
+    DeleteFiles(Request, Box<AskedFileDelete>),
     Secret(Request, Box<ListedSecret>),
     DeleteMail(Request, Box<AskedMailDelete>),
     /// It is about a secret that an assistant cannot get any more, so the person can only deny it.
@@ -89,6 +91,17 @@ pub async fn open_request(
         request.change = None;
         return Ok(Some(match list {
             Some(list) => OpenRequest::DeleteMail(request, Box::new(list)),
+            None => OpenRequest::Change(request),
+        }));
+    }
+    if matches!(request.action, AssistantAction::DeleteConnectedFile { .. }) {
+        let list = match sync {
+            Some(sync) => sync.file_delete_view(caller, id).await?,
+            None => None,
+        };
+        request.change = None;
+        return Ok(Some(match list {
+            Some(list) => OpenRequest::DeleteFiles(request, Box::new(list)),
             None => OpenRequest::Change(request),
         }));
     }

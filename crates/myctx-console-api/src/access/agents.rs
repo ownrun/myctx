@@ -145,6 +145,9 @@ pub struct QuestionView {
     /// The person chooses which of these mails to move. The ordinary answer can only deny it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail_delete: Option<MailDeleteView>,
+    /// Files in a connected account, including their versions there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_delete: Option<FileDeleteView>,
     /// Which secret of a password manager the `change` is about. Missing if the list does not have it like this any more.
     #[serde(default)]
     pub password: Option<AskedPasswordView>,
@@ -170,10 +173,25 @@ pub struct MailToDeleteView {
     pub date: Option<Timestamp>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDeleteView {
+    pub connected_account: ConnectedAccountName,
+    pub seen: Sha256Hex,
+    pub files: Vec<FileToDeleteView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileToDeleteView {
+    pub title: String,
+    pub filename: Option<String>,
+    pub date: Option<Timestamp>,
+    pub link: String,
+}
+
 /// Only the positions in the list that the person saw, starting at zero.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ApproveMailDeleteRequest {
+pub struct ApproveTrashRequest {
     pub seen: Sha256Hex,
     pub selected: Vec<usize>,
 }
@@ -296,7 +314,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_mail_move_needs_a_digest_and_positions_and_cannot_choose_a_folder() {
+    fn moving_to_trash_needs_a_digest_and_positions_and_cannot_choose_a_folder() {
         let seen = "a".repeat(64);
         [
             serde_json::json!({"selected": [0]}),
@@ -306,7 +324,7 @@ mod tests {
         ]
         .into_iter()
         .for_each(|body| {
-            assert!(serde_json::from_value::<ApproveMailDeleteRequest>(body).is_err());
+            assert!(serde_json::from_value::<ApproveTrashRequest>(body).is_err());
         });
     }
 }
