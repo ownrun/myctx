@@ -7,6 +7,7 @@ use myctx_types::{
 use sqlx::Row;
 use sqlx::types::Json;
 
+use crate::access::assistant_action::AssistantAction;
 use crate::tx::UserTx;
 use crate::{Caller, Database, ErrorCode, ServiceError};
 use crate::{RowEntityUuid, RowValidated, from_sqlx};
@@ -19,6 +20,33 @@ pub struct MyAccount {
     pub name: ConnectedAccountName,
     pub kind: ConnectorKind,
     pub access: AccountAccess,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum CannotAsk {
+    #[error("The assistant can already use this account.")]
+    AlreadyAllowed,
+    #[error("The assistant may not use this account.")]
+    Denied(MyAccount),
+}
+
+impl MyAccount {
+    /// Only these accounts can contribute search hits or details beyond the name, kind and setting.
+    pub fn may_use(&self) -> bool {
+        self.access == AccountAccess::Allow
+    }
+
+    /// PostgreSQL checks the setting again when saving the question.
+    pub fn request_access(self, assistant: AgentId) -> Result<AssistantAction, CannotAsk> {
+        match self.access {
+            AccountAccess::Ask => Ok(AssistantAction::UseAccount {
+                assistant,
+                connected_account_id: self.id,
+            }),
+            AccountAccess::Allow => Err(CannotAsk::AlreadyAllowed),
+            AccountAccess::Deny => Err(CannotAsk::Denied(self)),
+        }
+    }
 }
 
 /// Why an assistant sees no accounts, also not if there are some.
@@ -184,4 +212,41 @@ pub(crate) async fn account_name(
         .map_err(from_sqlx)?
         .ok_or_else(not_found)?;
     Ok((row.validated("name")?, row.validated("kind")?))
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_types::AccountAccess::{Allow, Ask, Deny};
+
+    use super::*;
+
+    #[test]
+    fn asking_for_an_account_and_using_it_are_separate() -> anyhow::Result<()> {
+        let assistant = AgentId::try_new("a".repeat(64))?;
+        let id = ConnectedAccountUuid::now_v7();
+        let name = ConnectedAccountName::try_new("Mail")?;
+        let account = |access| MyAccount {
+            id,
+            name: name.clone(),
+            kind: ConnectorKind::Imap,
+            access,
+        };
+        let ask = |access| account(access).request_access(assistant.clone());
+
+        assert!(account(Allow).may_use());
+        assert_eq!(ask(Allow), Err(CannotAsk::AlreadyAllowed));
+
+        assert!(!account(Ask).may_use());
+        assert_eq!(
+            ask(Ask)?,
+            AssistantAction::UseAccount {
+                assistant: assistant.clone(),
+                connected_account_id: id,
+            }
+        );
+
+        assert!(!account(Deny).may_use());
+        assert_eq!(ask(Deny), Err(CannotAsk::Denied(account(Deny))));
+        Ok(())
+    }
 }

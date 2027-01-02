@@ -92,7 +92,7 @@ pub(crate) async fn may_use<'a>(
     scopes: &[AuthScope],
 ) -> Result<(&'a ConnectedAccountsHandle, Closed), ServiceError> {
     let mut accounts = visible_accounts(deps, auth, scopes).await?;
-    accounts.retain(|account| account.access != AccountAccess::Allow);
+    accounts.retain(|account| !account.may_use());
     Ok((require_connected_accounts(deps)?, Closed(accounts)))
 }
 

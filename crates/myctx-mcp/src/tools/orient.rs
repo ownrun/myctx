@@ -7,7 +7,7 @@ use myctx_database::access::{MemberOrder, my_level};
 use myctx_database::connected_accounts::assistants::MyAccount;
 use myctx_database::search::orientation::orientation;
 use myctx_database::{AuthUser, ServiceError};
-use myctx_types::{AccountAccess, AuthScope, ConnectedAccountUuid, SpaceName};
+use myctx_types::{AuthScope, ConnectedAccountUuid, SpaceName};
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::sharing::{CircleMemberSummary, CircleSummary};
@@ -252,9 +252,7 @@ async fn account_summaries(
         .into_iter()
         .map(|account| OrientConnectedAccountSummary {
             // The setting can change between the two queries.
-            details: details
-                .remove(&account.id)
-                .filter(|_| account.access == AccountAccess::Allow),
+            details: details.remove(&account.id).filter(|_| account.may_use()),
             id: account.id,
             kind: account.kind,
             name: account.name,

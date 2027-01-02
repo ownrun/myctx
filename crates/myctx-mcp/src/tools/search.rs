@@ -6,8 +6,8 @@ use myctx_database::search::lists::{ListQuery, RecordFilter, SharedWith};
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use myctx_search::lists::list_records;
 use myctx_types::{
-    AccountAccess, ArchivedFilter, AuthScope, ConnectedAccountStatusFilter, ConnectedAccountUuid,
-    RecordKind, RecordPrefix, SnippetSegment, SpaceName, Tag,
+    ArchivedFilter, AuthScope, ConnectedAccountStatusFilter, ConnectedAccountUuid, RecordKind,
+    RecordPrefix, SnippetSegment, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -186,7 +186,7 @@ pub(crate) async fn search(
         .filter(|account| wanted(account))
         .filter(|account| goes_on.is_none_or(|of| of == Some(account.id)))
         .filter_map(|account| Some((account.clone(), place_of(account.kind)?)))
-        .partition(|(account, _)| account.access == AccountAccess::Allow);
+        .partition(|(account, _)| account.may_use());
     reject_if(
         goes_on.is_some() && !in_myctx && open.is_empty() && closed.is_empty(),
         WRONG_CURSOR,
