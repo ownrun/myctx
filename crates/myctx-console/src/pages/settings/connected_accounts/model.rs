@@ -16,6 +16,7 @@ use myctx_types::{
 use strum::VariantArray;
 use url::Url;
 
+use crate::pages::{comma_separated, parse_tags_csv};
 use crate::routes::ConnectedAccountRouteTarget;
 
 /// Typed validation errors for connected account forms and setup drafts.
@@ -220,27 +221,6 @@ pub struct RuleRow {
     pub tags: String,
 }
 
-pub fn parse_csv_list(raw: &str, lowercase: bool) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    raw.split(',').for_each(|part| {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let val = if lowercase {
-            trimmed.to_ascii_lowercase()
-        } else {
-            trimmed.to_string()
-        };
-        let dedup_key = val.to_ascii_lowercase();
-        if seen.insert(dedup_key) {
-            out.push(val);
-        }
-    });
-    out
-}
-
 pub fn detect_preset_from_email(email: &str) -> Option<ImapPreset> {
     let (_, domain) = email.rsplit_once('@')?;
     match domain.trim().to_ascii_lowercase().as_str() {
@@ -310,7 +290,7 @@ pub fn rules_of(rows: &[RuleRow]) -> Vec<SenderRule> {
             subject_contains: Some(row.subject.trim())
                 .filter(|subject| !subject.is_empty())
                 .map(str::to_owned),
-            tags: parse_csv_list(&row.tags, true),
+            tags: parse_tags_csv(&row.tags),
         })
         .filter(|rule| !rule.from_contains.is_empty() || rule.subject_contains.is_some())
         .collect()
@@ -318,7 +298,7 @@ pub fn rules_of(rows: &[RuleRow]) -> Vec<SenderRule> {
 
 /// The tags of a field, checked before they are sent.
 fn tags_of(csv: &str) -> Result<Vec<String>, ConnectedAccountFormError> {
-    parse_csv_list(csv, true)
+    parse_tags_csv(csv)
         .into_iter()
         .map(|tag| Tag::try_new(tag).map(Tag::into_inner))
         .collect::<Result<_, _>>()
@@ -341,15 +321,15 @@ pub fn validate_paperless_url(raw: &str) -> Result<String, ConnectedAccountFormE
     Ok(trimmed.to_string())
 }
 
-pub fn noisy_selected_folders(folders_csv: &str) -> Vec<String> {
-    const NOISY: [&str; 4] = ["junk", "spam", "trash", "drafts"];
-    parse_csv_list(folders_csv, false)
-        .into_iter()
-        .filter(|folder| {
-            let lower = folder.to_ascii_lowercase();
-            NOISY.iter().any(|pat| lower.contains(pat))
-        })
-        .collect()
+pub(super) fn parse_folders_csv(raw: &str) -> Result<Vec<ImapFolder>, ImapFolderError> {
+    let mut seen = HashSet::new();
+    comma_separated(raw).try_fold(Vec::new(), |mut folders, name| {
+        let folder = ImapFolder::try_new(name)?;
+        if seen.insert(folder.clone()) {
+            folders.push(folder);
+        }
+        Ok(folders)
+    })
 }
 
 #[derive(Clone)]
@@ -458,7 +438,7 @@ pub fn build_imap_payload(
 
     input.rules.iter().try_for_each(|row| {
         let has_matcher = !row.from.trim().is_empty() || !row.subject.trim().is_empty();
-        let has_tags = !parse_csv_list(&row.tags, true).is_empty();
+        let has_tags = !parse_tags_csv(&row.tags).is_empty();
         // Matcher-only rules (without tags) are valid filtering rules on the server; only
         // tag-only rows without a matcher are invalid.
         if !has_matcher && has_tags {
@@ -467,11 +447,8 @@ pub fn build_imap_payload(
         Ok(())
     })?;
 
-    let mut folders: Vec<ImapFolder> = parse_csv_list(&input.folders_csv, false)
-        .into_iter()
-        .map(ImapFolder::try_new)
-        .collect::<Result<_, _>>()
-        .map_err(ConnectedAccountFormError::InvalidFolder)?;
+    let mut folders =
+        parse_folders_csv(&input.folders_csv).map_err(ConnectedAccountFormError::InvalidFolder)?;
     if folders.is_empty() {
         folders
             .push(ImapFolder::try_new("INBOX").map_err(ConnectedAccountFormError::InvalidFolder)?);
@@ -639,4 +616,17 @@ pub(super) enum ActiveEditorView {
     Add(ConnectorKindWire),
     Edit(ConnectedAccountUuid, ConnectorKindWire),
     MissingEdit(ConnectedAccountUuid),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_invalid_folder_is_not_dropped() {
+        assert_eq!(
+            parse_folders_csv("INBOX, Bad\nName, Archive"),
+            Err(ImapFolderError::ControlCharacters)
+        );
+    }
 }
