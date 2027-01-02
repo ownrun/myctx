@@ -132,7 +132,7 @@ fn check_config_and_secrets(config: &Config) -> DoctorCheck {
         }
 
         // All other settings and secrets that stop the server when it starts.
-        config.verify_runtime_prereqs()?;
+        crate::options::check_runtime_settings(config)?;
 
         if parts.is_empty() {
             Ok("config valid (stateless RS mode; no local OAuth signing key required)".to_string())
@@ -609,6 +609,39 @@ blob_dir = "{}"
         assert!(
             report.contains("line 17, column 26: connectors.allowed_private_hosts, entry 1: a host must be a name"),
             "{report}"
+        );
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::mcp("server.mcp_max_concurrent")]
+    #[case::transfers("files.max_concurrent_transfers")]
+    fn concurrency_must_fit_the_semaphore(#[case] setting: &str) -> Result<()> {
+        let check = |count: usize| -> Result<DoctorCheck> {
+            let settings = format!(
+                r#"
+server.public_base_url = "https://ctx.example.com"
+{setting} = {count}
+[auth.provider]
+issuer = "https://id.example.com"
+client_id = "myctx"
+"#
+            );
+            let config = Config::from_toml_and_secrets(&settings, RuntimeSecrets::default())?;
+            Ok(check_config_and_secrets(&config))
+        };
+        let max = tokio::sync::Semaphore::MAX_PERMITS;
+        [1, max - 1, max].into_iter().try_for_each(|count| {
+            let report = check(count)?;
+            assert!(report.passed, "{}", report.detail);
+            anyhow::Ok(())
+        })?;
+        let entered = max + 1;
+        let report = check(entered)?;
+        assert!(!report.passed);
+        assert_eq!(
+            report.detail,
+            format!("{setting} must be at most {max}, not {entered}")
         );
         Ok(())
     }
