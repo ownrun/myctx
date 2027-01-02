@@ -30,7 +30,9 @@ DO $$
 DECLARE t uuid; r uuid; s jsonb;
 BEGIN
   SELECT ticket, request_id INTO t, r FROM mcp.maintenance;
-  ASSERT mcp.maintenance_step('claim', NULL, '{"operation":"backup"}')->>'busy' LIKE 'Unresolved%';
+  s := mcp.maintenance_step('claim', NULL, '{"operation":"backup"}');
+  ASSERT s->>'busy' LIKE 'Unresolved%' AND s->>'blocked' = 'true';
+  ASSERT s->>'requested' IS NOT NULL AND NOT s ? 'request_id' AND NOT s ? 'targets';
   ASSERT (SELECT due = expires + interval '1 hour' FROM mcp.maintenance);
   BEGIN
     PERFORM mcp.maintenance_step('renew', t, '{}');
@@ -48,8 +50,19 @@ BEGIN
   PERFORM mcp.maintenance_step('resume', NULL, '{}');
   ASSERT mcp.maintenance_step('claim', NULL, '{"operation":"daily"}')->>'busy' = 'not due';
   t := (mcp.maintenance_step('claim', NULL, '{"operation":"full"}')->>'ticket')::uuid;
+  r := (mcp.maintenance_step('dispatch', t, '{"last":{}}')->>'id')::uuid;
+  ASSERT mcp.maintenance_step('pause', NULL, '{}')->>'pause' = 'requested';
+  PERFORM mcp.maintenance_step('ack', t, jsonb_build_object('id', r, 'keys', jsonb_build_array('last')));
+  ASSERT mcp.maintenance_step('status', NULL, '{}')->>'pause' = 'requested';
+  BEGIN
+    PERFORM mcp.maintenance_step('dispatch', t, '{"next":{}}');
+    RAISE EXCEPTION 'dispatched during a pause';
+  EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM = 'Maintenance paused';
+  END;
   PERFORM mcp.maintenance_step('finish', t, '{"success":true}');
   ASSERT (SELECT due = last_success + interval '24 hours' AND ticket IS NULL FROM mcp.maintenance);
+  ASSERT mcp.maintenance_step('status', NULL, '{}')->>'pause' = 'complete';
+  PERFORM mcp.maintenance_step('resume', NULL, '{}');
 END $$;
 -- A lost DeleteObject reply leaves the expiry row in abort_requested. It
 -- protects the object from GC, but the owner can settle this exact deletion.
