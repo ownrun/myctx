@@ -393,6 +393,8 @@ pub fn action_view(
             .collect(),
         reason: row.reason,
         allowed: row.allowed,
+        item_count: row.item_count,
+        feed_account: row.feed_account,
         file_changes,
         mails: mails
             .into_iter()

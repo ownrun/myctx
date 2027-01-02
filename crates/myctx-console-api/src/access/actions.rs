@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AgentId, CallAction, CallUuid, CircleName, FileChangeState, LinkRelation, MailAddress,
-    MailChangeState, RecordKind, RecordUuid, Username,
+    AgentId, CallAction, CallUuid, CircleName, ConnectedAccountUuid, FileChangeState, LinkRelation,
+    MailAddress, MailChangeState, RecordKind, RecordUuid, Username,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,12 @@ pub struct ActionView {
     /// Names of fields of an update, never their values.
     pub changed: Vec<String>,
     pub effects: Vec<ActionEffectView>,
+    /// How many items the assistant skipped or showed again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_count: Option<i64>,
+    /// Only while this account can show the feed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feed_account: Option<ConnectedAccountUuid>,
     pub reason: Option<String>,
     /// The person allowed it with a click.
     pub allowed: bool,

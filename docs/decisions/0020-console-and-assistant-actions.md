@@ -60,7 +60,7 @@ The server encrypts its text. Every other record is **ordinary**.
 
 ### 2.1 What needs no click, although it matters
 
-The person sees all of it afterwards in [the list](#actions-list), except changed search aliases.
+The person sees all of it afterwards in [the list](#actions-list), except changes to search aliases and document keys.
 
 - **Stopping to share something sensitive.** The person can share it again, but the others then do not see the earlier versions any more, and the approvals of
   their assistants have ended. The same goes for taking a record that the person owns out of a circle where they can only read: they still own it, but cannot

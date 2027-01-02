@@ -197,8 +197,9 @@ USING (
   AND old_data -> 'owners' ? (SELECT context.acting_user_id()::text)
 );
 
--- Remove what is due, at most p_limit records at once. Only the database owner can run this. `myctx gc`
--- repeats it until it returns zero for both, because every save waits for the counters of the quota
+-- Remove what is due, at most p_limit records at once. The database owner calls this directly and the worker through
+-- mcp.purge_due with a maintenance lease. `myctx gc` repeats it until it returns zero for both, because every save
+-- waits for the counters of the quota
 -- until the transaction ends. Afterwards it calls rebuild_vocabulary, and VACUUM (ANALYZE), because
 -- PostgreSQL keeps samples of texts. Stored contents go in a step of their own.
 CREATE FUNCTION context.purge_trash(p_limit integer DEFAULT 100) RETURNS TABLE (records integer, versions integer)

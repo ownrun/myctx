@@ -12,7 +12,7 @@ use crate::schema::connected_accounts::{
     ManageConnectedAccountTestOutput, ManageConnectedAccountTriageOutput,
 };
 use crate::schema::{parse_opt_uuid, parse_uuid};
-use crate::tools::connected_accounts::access::{Closed, WRITE, may_use, with_items};
+use crate::tools::connected_accounts::access::{Closed, WRITE, for_reason, may_use, with_items};
 use crate::tools::connected_accounts::errors::service_error;
 use crate::tools::connected_accounts::items::parse_items;
 use crate::tools::connected_accounts::setup::manage_connected_account_setup_link;
@@ -33,12 +33,16 @@ pub(crate) async fn manage_connected_account(
     input: ManageConnectedAccountInput,
 ) -> Result<CallToolResult, ServiceError> {
     let (enabled, closed) = may_use(deps, auth, &WRITE).await?;
-    // These two take only `items`, and say so. Another answer would send the assistant to ask for the account.
-    let only_items = matches!(
+    // These two take the account from the items. An account_id would send the assistant to ask for the wrong account.
+    let by_item = matches!(
         input.action,
         ManageConnectedAccountAction::Dismiss | ManageConnectedAccountAction::Undismiss
     );
-    if !only_items && let Some(id) = parse_opt_uuid(input.account_id.as_deref(), "account_id")? {
+    reject_if(
+        !by_item && input.reason.is_some(),
+        "`reason` is only valid for `dismiss` or `undismiss`.",
+    )?;
+    if !by_item && let Some(id) = parse_opt_uuid(input.account_id.as_deref(), "account_id")? {
         closed.check(id)?;
     }
 
@@ -183,7 +187,7 @@ async fn manage_connected_account_triage(
     let action = input.action.as_str();
     reject_if(
         input.has_settings() || input.account_id.is_some(),
-        format!("`action: \"{action}\"` only accepts `items`."),
+        format!("`action: \"{action}\"` only accepts `items` and an optional `reason`."),
     )?;
     let items = require_field(
         input.items,
@@ -191,6 +195,11 @@ async fn manage_connected_account_triage(
     )?;
     let items = parse_items(items)?;
     closed.check_items(&items)?;
+    let explained = input
+        .reason
+        .map(|reason| for_reason(auth, reason))
+        .transpose()?;
+    let auth = explained.as_ref().unwrap_or(auth);
     let import_statuses = enabled
         .sync
         .set_dismissed(

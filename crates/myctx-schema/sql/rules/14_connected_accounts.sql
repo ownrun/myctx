@@ -939,6 +939,26 @@ WITH CHECK (
   )
 );
 
+-- Only an explicit change has this log entry. An import clears the mark too, and cleanup can add one.
+-- The list for the person groups the rows of a call. It gets the account name and ID, never the key of an item.
+CREATE FUNCTION context.trg_audit_triage() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF context.is_assistant() THEN
+    INSERT INTO context.audit_log (table_name, action, space, changed_by, actor_app, change_reason, new_data)
+    SELECT 'ingest.email_triage', CASE NEW.action WHEN 'email.dismissed' THEN 'INSERT' ELSE 'DELETE' END,
+      context.acting_user(), context.acting_person(), context.acting_app(),
+      nullif(btrim(current_setting('myctx.reason', true)), ''), jsonb_build_object('account', c.name, 'account_id', c.id)
+    FROM ingest.connected_accounts c WHERE c.id = NEW.connected_account_id AND c.owner_user_id = context.acting_user_id();
+  END IF;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER trg_audit_triage AFTER INSERT ON ingest.audit_log
+FOR EACH ROW WHEN (
+  new.action IN ('email.dismissed', 'email.undismissed') AND new.details @> '{"changed": true}'
+) EXECUTE FUNCTION context.trg_audit_triage();
+
 -- updated_at is the revision observed by both sync and the header cache. What assistants may do with an account is
 -- nothing to them, so a change of that does not stop a sync.
 CREATE FUNCTION ingest.bump_connected_account_revision() RETURNS trigger

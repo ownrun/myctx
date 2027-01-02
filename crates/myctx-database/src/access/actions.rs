@@ -1,7 +1,8 @@
 //! What the assistants of a person changed.
 use jiff::Timestamp;
 use myctx_types::{
-    AgentId, CallAction, CallUuid, CircleName, LinkRelation, RecordKind, RecordUuid, Username,
+    AgentId, CallAction, CallUuid, CircleName, ConnectedAccountUuid, LinkRelation, RecordKind,
+    RecordUuid, Username,
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -38,6 +39,8 @@ pub struct Action {
     pub became: Option<String>,
     pub changed: Vec<String>,
     pub effects: Vec<ActionEffect>,
+    pub item_count: Option<i64>,
+    pub feed_account: Option<ConnectedAccountUuid>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -98,6 +101,8 @@ pub async fn list(
                 became: row.get("became"),
                 changed: row.get::<Option<_>, _>("changed").unwrap_or_default(),
                 effects,
+                item_count: row.get("item_count"),
+                feed_account: row.opt_entity_uuid("feed_account")?,
             })
         })
         .collect::<Result<Vec<_>, ServiceError>>()?;

@@ -266,7 +266,7 @@ impl ManageConnectedAccountAction {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ManageConnectedAccountInput {
     pub action: ManageConnectedAccountAction,
-    /// Not for `dismiss` and `undismiss`. `setup_link` takes nothing else with it.
+    /// Alone for `setup_link`.
     pub account_id: Option<String>,
     pub kind: Option<ConnectorKind>,
     pub name: Option<String>,
@@ -274,11 +274,13 @@ pub(crate) struct ManageConnectedAccountInput {
     pub host_or_url: Option<String>,
     /// IMAP login, no passwords.
     pub username: Option<String>,
-    /// Default `manual`. `auto` only if the person asks.
+    /// Default `manual`. `auto` only on request.
     pub sync_mode: Option<SyncMode>,
     pub enabled: Option<bool>,
     /// Of one account.
     pub items: Option<Vec<String>>,
+    /// dismiss/undismiss.
+    pub reason: Option<String>,
 }
 
 impl ManageConnectedAccountInput {
@@ -455,6 +457,15 @@ pub(crate) fn parse_opt_imap_date_filter(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reason_for_skipping_items_is_optional() -> anyhow::Result<()> {
+        let mut schema = serde_json::to_value(schemars::schema_for!(ManageConnectedAccountInput))?;
+        crate::shorten_schema(&mut schema);
+        assert_eq!(schema["required"], serde_json::json!(["action"]));
+        assert_eq!(schema["properties"]["reason"]["type"], "string");
+        Ok(())
+    }
 
     #[test]
     fn only_the_answer_shows_a_setup_link() -> anyhow::Result<()> {
