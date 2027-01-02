@@ -19,29 +19,11 @@ pub struct StoredFile {
     pub mime_type: String,
     store: Arc<dyn BlobStore>,
     blob: BlobRef,
-    pub size_bytes: Option<i64>,
+    size_bytes: Option<i64>,
     checksum: Sha256Hex,
 }
 
 impl StoredFile {
-    pub(crate) fn new(
-        filename: String,
-        mime_type: String,
-        store: Arc<dyn BlobStore>,
-        blob: BlobRef,
-        size_bytes: Option<i64>,
-        checksum: Sha256Hex,
-    ) -> Self {
-        Self {
-            filename,
-            mime_type,
-            store,
-            blob,
-            size_bytes,
-            checksum,
-        }
-    }
-
     /// The size that the database knows. Old rows can lack it.
     pub fn known_size(&self) -> Option<u64> {
         self.size_bytes.and_then(|size| size.try_into().ok())
@@ -137,9 +119,8 @@ pub fn log_unreadable(version: VersionUuid, err: TransferError) -> Result<(), Tr
     Ok(())
 }
 
-/// Find the contents of a version of a file that the caller can read, an assistant also with an approval, which is
-/// checked and logged each time. `None` means that the file is not visible or only links to another system.
-pub async fn find_contents(
+/// The same lookup for `FileTransfers` and the text worker, which has its own database timeout.
+pub(super) async fn find_contents(
     pools: &DbPools,
     store: &FileStore,
     caller: &Caller,
@@ -174,9 +155,14 @@ pub async fn find_contents(
             BlobRef::LocalSha256(checksum.clone()),
         ),
     };
-    Ok(Some(StoredFile::new(
-        filename, mime_type, store, blob, size_bytes, checksum,
-    )))
+    Ok(Some(StoredFile {
+        filename,
+        mime_type,
+        store,
+        blob,
+        size_bytes,
+        checksum,
+    }))
 }
 
 /// Older versions kept small files in the database. Read them like any other store, under the

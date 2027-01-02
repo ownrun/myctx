@@ -7,7 +7,7 @@ use myctx_database::records::files::place::UploadPlace;
 use myctx_transfers::{
     AllowedTypes, FileTransfers, IncomingFile, ReceivedFile, TransferError, UploadName,
 };
-use myctx_types::{AuditReason, RecordText, format_bytes};
+use myctx_types::{AuditReason, RecordText};
 
 use crate::transfers::upload::file_details;
 
@@ -17,10 +17,7 @@ pub const MAX_DESCRIPTION_BYTES: usize = 64 * 1024;
 /// Map an Axum `MultipartRejection` into a bounded `TransferError` (preserving `413 Payload Too Large`).
 pub fn map_multipart_rejection(rej: MultipartRejection, max_bytes: u64) -> TransferError {
     if rej.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        return TransferError::TooLarge(format!(
-            "File exceeds maximum allowed size of {}.",
-            format_bytes(max_bytes)
-        ));
+        return TransferError::file_too_large(max_bytes);
     }
     TransferError::Invalid(format!(
         "Invalid multipart upload request: {}",
@@ -32,10 +29,7 @@ pub fn map_multipart_rejection(rej: MultipartRejection, max_bytes: u64) -> Trans
 /// including nested `http_body_util::LengthLimitError` causes).
 fn map_multipart_error(err: MultipartError, max_bytes: u64) -> TransferError {
     if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        return TransferError::TooLarge(format!(
-            "File exceeds maximum allowed size of {}.",
-            format_bytes(max_bytes)
-        ));
+        return TransferError::file_too_large(max_bytes);
     }
     // Axum has this status for a body that it could not read to its end. A form that is wrong has 400.
     if err.status() == StatusCode::INTERNAL_SERVER_ERROR {
@@ -52,10 +46,9 @@ fn map_multipart_error(err: MultipartError, max_bytes: u64) -> TransferError {
 
 /// Read a small multipart text field chunk-by-chunk with a hard byte cap, rejecting file parts,
 /// invalid UTF-8, NUL bytes, and oversized payloads (mapping framing length-limit errors to `413`).
-pub async fn read_bounded_multipart_text_field(
+async fn read_text_field(
     mut field: Field<'_>,
     field_name: &str,
-    max_field_bytes: usize,
     max_body_bytes: u64,
 ) -> Result<String, TransferError> {
     if field.file_name().is_some() {
@@ -69,9 +62,9 @@ pub async fn read_bounded_multipart_text_field(
         .await
         .map_err(|err| map_multipart_error(err, max_body_bytes))?
     {
-        if buf.len().saturating_add(chunk.len()) > max_field_bytes {
+        if buf.len().saturating_add(chunk.len()) > MAX_DESCRIPTION_BYTES {
             return Err(TransferError::TooLarge(format!(
-                "Field `{field_name}` exceeds maximum allowed size of {max_field_bytes} bytes."
+                "Field `{field_name}` exceeds maximum allowed size of {MAX_DESCRIPTION_BYTES} bytes."
             )));
         }
         buf.extend_from_slice(&chunk);
@@ -141,9 +134,7 @@ async fn read_unique_text_field<T>(
             "Duplicate {field_name} field in upload."
         )));
     }
-    let text =
-        read_bounded_multipart_text_field(field, field_name, MAX_DESCRIPTION_BYTES, max_body_bytes)
-            .await?;
+    let text = read_text_field(field, field_name, max_body_bytes).await?;
     *slot = Some(normalize(&text)?);
     Ok(())
 }
@@ -287,4 +278,42 @@ pub async fn parse_and_stage_multipart_upload(
         place,
         file,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context as _;
+    use axum::body::Body;
+    use axum::extract::FromRequest as _;
+    use axum::http::{Request, header};
+
+    use super::*;
+
+    async fn description(value: &str) -> anyhow::Result<Result<String, TransferError>> {
+        let body = format!(
+            "--form\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\n{value}\r\n--form--\r\n"
+        );
+        let request = Request::post("/")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=form")
+            .body(Body::from(body))?;
+        let mut form = Multipart::from_request(request, &()).await?;
+        let field = form.next_field().await?.context("missing description")?;
+        Ok(read_text_field(field, "description", 1024 * 1024).await)
+    }
+
+    #[tokio::test]
+    async fn a_description_has_its_own_byte_limit() -> anyhow::Result<()> {
+        assert_eq!(description("   ").await??.trim(), "");
+        assert_eq!(
+            description("Passport bio page").await??,
+            "Passport bio page"
+        );
+        let full = "é".repeat(MAX_DESCRIPTION_BYTES / 2);
+        assert_eq!(description(&full).await??, full);
+        assert!(matches!(
+            description(&format!("{full}b")).await?,
+            Err(TransferError::TooLarge(_))
+        ));
+        Ok(())
+    }
 }

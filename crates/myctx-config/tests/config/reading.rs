@@ -253,3 +253,34 @@ fn distinct_users_and_profiles_keep_their_settings_after_trimming() -> Result<()
     assert_eq!(config.embeddings.profiles["other"].name(), "ovhcloud");
     Ok(())
 }
+
+#[test]
+fn positional_settings_refuse_the_first_extra_entry() -> Result<()> {
+    let settings = |origins: &str| {
+        format!(
+            r#"[server]
+public_base_url = "https://ctx.example.com"
+origins = {origins}
+
+[auth.provider]
+issuer = "https://id.example.com"
+client_id = "myctx"
+
+[connectors]
+poll_tick = [1, 2]
+"#
+        )
+    };
+    let valid = settings("['none', []]");
+    let config = Config::from_toml_and_secrets(&valid, RuntimeSecrets::default())?;
+    assert!(config.server.allowed_origins.is_empty());
+
+    let extra = settings("['none', [],\n  'DEMO', '7341']");
+    refused_without_the_secret(
+        Config::from_toml_and_secrets(&extra, RuntimeSecrets::default()),
+        "line 4, column 3: server.origins, entry 3: extra setting",
+    )?;
+    // A files-only command still ignores the whole server table.
+    Config::from_toml_files_only(&extra)?;
+    Ok(())
+}

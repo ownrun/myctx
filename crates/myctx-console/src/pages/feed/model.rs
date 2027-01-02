@@ -13,7 +13,7 @@ use myctx_types::{
     ShortDescription, ShortDescriptionError, SpaceName,
 };
 
-use crate::pages::settings::connected_accounts::parse_csv_list;
+use crate::pages::parse_tags_csv;
 use crate::routes::{FeedStatusFilter, LinkRelationPreset};
 use crate::systems::is_email_chain;
 
@@ -369,7 +369,7 @@ pub(super) fn build_custom_import_fields(
     };
 
     let tags = if input.use_custom {
-        parse_csv_list(input.custom_tags_csv, true)
+        parse_tags_csv(input.custom_tags_csv)
     } else {
         Vec::new()
     };

@@ -545,7 +545,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "search_passwords",
-        description = "Find logins in a password manager by name, website or username. Shows no secrets.",
+        description = "Find password manager items by `query` (name, website, username, folder, collection), `kind` or both. No secrets.",
         annotations(
             title = "Search Passwords",
             read_only_hint = true,
@@ -714,7 +714,7 @@ impl ServerHandler for MyctxMcpServer {
             .with_instructions(SERVER_INSTRUCTIONS);
         info.server_info = Implementation::new("myctx-mcp", env!("CARGO_PKG_VERSION"))
             .with_title("myctx")
-            .with_description("Shared context for your AI agents and the people you choose")
+            .with_description("Shared memory for your AI agents and the people you choose")
             .with_website_url(base)
             .with_icons(icons);
         info

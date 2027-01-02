@@ -88,16 +88,17 @@ pub async fn ask_access(
     caller: &Caller,
     read: &[RecordUuid],
     edit: &[RecordUuid],
-    why: Option<AuditReason>,
+    why: AuditReason,
 ) -> Result<Vec<AskedRecord>, ServiceError> {
+    let caller = caller.with_reason(why.as_str());
     let (read, edit) = (to_raw_uuids(read), to_raw_uuids(edit));
     pools
-        .with_write_tx(caller, move |tx| {
+        .with_write_tx(&caller, move |tx| {
             Box::pin(async move {
                 let asked = sqlx::query("SELECT * FROM context.ask_access($1, $2, $3)")
                     .bind(read)
                     .bind(edit)
-                    .bind(why.as_ref().map(AuditReason::as_str))
+                    .bind(why.as_str())
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(from_sqlx)?

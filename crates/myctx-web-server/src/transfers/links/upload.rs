@@ -333,10 +333,7 @@ async fn upload_from_link(
 /// to `413 Payload Too Large` and other transport failures to `400 Bad Request`.
 fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> TransferError {
     if crate::transfers::is_body_limit(&err) {
-        return TransferError::TooLarge(format!(
-            "File exceeds maximum allowed size of {}.",
-            format_bytes(max_bytes)
-        ));
+        return TransferError::file_too_large(max_bytes);
     }
     TransferError::Interrupted(format!("Upload stream interrupted: {err}"))
 }

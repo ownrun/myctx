@@ -82,10 +82,11 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
     let records = sensitive_records(env).await?;
+    let why = "fill in a form";
     let args = json!({
         "read_ids": [records.document, records.alone],
         "edit_ids": [records.attached],
-        "reason": "fill in a form"
+        "reason": format!("  {why}  ")
     });
     let asked = env.retry_on_replica(&jwt, args.clone()).await?;
     assert_eq!(json_arr(&asked, "records")?.len(), 3);
@@ -101,7 +102,18 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
 
     let path = format!("/api/questions/{id}");
     let question = alice.get_json(&path).await?;
-    assert_eq!(question["why"], "fill in a form");
+    assert_eq!(question["why"], why);
+    // The person sees the reason. The stored audit entries identify the question without its words.
+    let logged: Vec<Value> = sqlx::query_scalar(
+        "SELECT details FROM mcp.auth_audit_log
+         WHERE user_id = $1 AND action = 'approval.ask' AND details ->> 'question_id' = $2",
+    )
+    .bind(env.alice_id.as_uuid())
+    .bind(id)
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(logged.len(), 3);
+    assert!(logged.iter().all(|row| !row.to_string().contains(why)));
     assert_eq!(question["unidentified"], false);
     let rows = json_arr(&question, "records")?;
     assert_eq!(rows.len(), 3);
