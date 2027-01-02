@@ -123,7 +123,7 @@ sudo -u myctx_runtime env MYCTX_DATABASE_URL='postgresql:///context?host=/run/po
 
 Run `myctx gc` and `myctx gc-blobs` as the runtime account. File collection uses `server.db_url` by default. Trash alone requires an explicit runtime URL and reads no settings. PostgreSQL excludes overlapping [backups](operations/backup-and-restore.md#back-up-the-instance). Deleted data can remain in backups and WAL archives.
 
-**Reading the status.** `myctx db maintenance status` reports the last committed claim. During a long purge or scan the worker can still hold the row lock after the displayed expiry time. Do not take `"active": false` alone as proof that the worker stopped. For a [manual backup](operations/backup-and-restore.md#manual-or-third-party-offline-backup), request a pause and wait for it to complete.
+**Reading the status.** Check `active` in `myctx db maintenance status` before relying on `expires`. During a long purge or scan the displayed expiry can pass while the worker still holds the lock. If the status says `"active": true`, wait and check again. For a [manual backup](operations/backup-and-restore.md#manual-or-third-party-offline-backup), request a pause and wait for it to complete.
 
 **If maintenance stops**, run `myctx db maintenance status` as the owner. For an unconfirmed deletion, request `myctx db maintenance pause`, stop the old process and prevent restart. Check the live references and both local paths, or obtain a definitive S3 result. Follow [the recovery rules](decisions/0026-clean-up-in-the-worker.md#52-a-deletion-can-outlive-its-ticket). Resolve each target separately.
 
