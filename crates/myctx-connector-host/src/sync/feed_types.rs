@@ -73,7 +73,7 @@ pub struct EmailFeedConnectedAccountStatus {
 }
 
 impl EmailFeedConnectedAccountStatus {
-    pub fn ok(
+    pub(super) fn ok(
         connected_account_id: ConnectedAccountUuid,
         connected_account_name: ConnectedAccountName,
         kind: ConnectorKind,
@@ -91,7 +91,7 @@ impl EmailFeedConnectedAccountStatus {
         }
     }
 
-    pub fn err(
+    pub(super) fn err(
         connected_account_id: ConnectedAccountUuid,
         connected_account_name: ConnectedAccountName,
         kind: ConnectorKind,
@@ -161,7 +161,7 @@ pub struct EmailFeedOutcome {
 }
 
 impl EmailFeedOutcome {
-    pub fn empty(connected_accounts: Vec<EmailFeedConnectedAccountStatus>) -> Self {
+    pub(super) fn empty(connected_accounts: Vec<EmailFeedConnectedAccountStatus>) -> Self {
         Self {
             cached: false,
             connected_accounts,
