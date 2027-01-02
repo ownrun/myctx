@@ -34,13 +34,13 @@ pub(crate) struct ManageCircleInput {
     pub action: ManageCircleAction,
     pub circle: String,
     pub description: Option<String>,
-    /// Owners of the circle also own what is shared with it for writing.
+    /// Circle owners co-own new write shares.
     pub joint_ownership: Option<bool>,
-    /// Username, also one not in `known_users`.
+    /// Any username, even if unlisted.
     pub member: Option<String>,
     pub role: Option<AclRole>,
     pub reason: String,
-    /// Only get the result.
+    /// Result only.
     pub request_id: Option<String>,
 }
 
@@ -59,20 +59,18 @@ pub(crate) enum ManageRecordAccessAction {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ManageRecordAccessInput {
-    /// `share` gives at least `role`, `set_role` exactly it. `leave` is for the person.
+    /// `share` grants at least `role`, `set_role` exactly that. `leave` is for the person.
     pub action: ManageRecordAccessAction,
     /// All or none, 1..=100.
     pub ids: Vec<String>,
-    /// Username, also one not in `known_users`.
+    /// Any username, even if unlisted.
     pub member: Option<String>,
-    /// Instead of `member`.
+    /// Instead of member. Only read or write.
     pub circle: Option<String>,
-    /// `read` or `write` for a circle.
     pub role: Option<AclRole>,
-    /// Where to `move`.
     pub space: Option<String>,
     pub reason: String,
-    /// Only get the result.
+    /// Result only.
     pub request_id: Option<String>,
 }
 
