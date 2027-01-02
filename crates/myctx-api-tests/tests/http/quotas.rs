@@ -97,26 +97,54 @@ pub async fn run(env: &TestServer) -> Result<()> {
     assert!(!reserve_embedding_bytes(&second, &b, None, 1).await?);
     // Reject before staging.
     let (bob, _) = env.web_session(env.bob_id, "rauthy-sub-bob").await?;
-    let upload = |name: &str, data: &[u8]| {
+    let form = |body: Vec<u8>| {
         env.http
             .post(env.url("/api/content/files"))
             .header(header::COOKIE, &bob.cookie)
             .header(header::ORIGIN, &env.base_url)
             .header("x-csrf-token", &bob.csrf)
             .header(header::CONTENT_TYPE, "multipart/form-data; boundary=quota")
-            .body(build_multipart_body(
-                "quota",
-                &[],
-                Some(("file", name, "text/plain", data)),
-            ))
+            .body(body)
     };
     let before = count_disk_blobs(&env.blob_dir);
+    // Four bytes are left. Only the file uses that limit, not the fields or the form.
+    let file = |name: &str, data: &[u8]| {
+        build_multipart_body("quota", &[], Some(("file", name, "text/plain", data)))
+    };
+    let long = "x".repeat(64 * 1024 + 1);
+    let description = build_multipart_body("quota", &[("description", &long)], None);
+    let maximum = env.transfers.options().max_blob_bytes;
+    let mut framing = vec![b'P'; maximum as usize + 512 * 1024];
+    framing.extend_from_slice(b"\r\n");
+    framing.extend(file("note.txt", b"x"));
+    let body_limit = format!(
+        "File exceeds maximum allowed size of {}",
+        myctx_types::format_bytes(maximum)
+    );
+    for (body, status, message) in [
+        (
+            description,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Field `description` exceeds",
+        ),
+        (framing, StatusCode::PAYLOAD_TOO_LARGE, body_limit.as_str()),
+        (
+            file("note.txt", b"large"),
+            StatusCode::TOO_MANY_REQUESTS,
+            "File storage quota exceeded.",
+        ),
+    ] {
+        let response = form(body).send().await?;
+        assert_eq!(response.status(), status, "{message}");
+        let shown = response.text().await?;
+        assert!(shown.contains(message), "{shown}");
+        assert_eq!(count_disk_blobs(&env.blob_dir), before);
+    }
     for (name, data, status, stored) in [
-        ("note.txt", "large", StatusCode::TOO_MANY_REQUESTS, 0),
         ("long-name.txt", "abcd", StatusCode::CREATED, 1),
         ("note.txt", "x", StatusCode::TOO_MANY_REQUESTS, 1),
     ] {
-        let res = upload(name, data.as_bytes()).send().await?;
+        let res = form(file(name, data.as_bytes())).send().await?;
         assert_eq!(res.status(), status, "{}", res.text().await?);
         assert_eq!(count_disk_blobs(&env.blob_dir), before + stored);
     }

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use myctx_database::ServiceError;
-use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
+use myctx_database::records::files::contents::UploadedFileResult;
 use myctx_database::records::files::place::{UploadPlace, UploadReaders};
 use myctx_database::transfers::links::{LinkAttempt, claim_link, release_attempt, renew_attempt};
 use myctx_database::transfers::multipart::start::LinkClaim;
@@ -18,8 +18,8 @@ use sha2::{Digest, Sha256};
 use crate::error::{TransferError, UploadError};
 use crate::links::UploadLink;
 use crate::{
-    FileTransfers, MultipartCaller, MultipartInitInput, MultipartInitResponse, Staged, UploadState,
-    UploadToken, parse_expected_sha256,
+    FileTransfers, IncomingFile, MultipartCaller, MultipartInitInput, MultipartInitResponse,
+    ReceivedFile, Staged, UploadState, UploadToken, parse_expected_sha256,
 };
 
 /// Not `Debug`, because the description can be sensitive.
@@ -361,27 +361,30 @@ impl ReservedUpload<'_> {
         &self.link
     }
 
+    /// As [`FileTransfers::begin_upload`], and before it check again that the link may still upload to its place.
+    pub async fn begin_upload(&self) -> Result<IncomingFile<'_>, TransferError> {
+        let UploadLink { place, caller, .. } = &self.link;
+        place.preflight(&self.transfers.database, caller).await?;
+        self.transfers.begin_upload(caller, place).await
+    }
+
+    /// As [`FileTransfers::publish`].
     pub async fn publish(
         &self,
-        filename: String,
+        file: ReceivedFile,
         description: Option<RecordText>,
-        mime_type: String,
-        Staged(blob): Staged,
         default_reason: &'static str,
     ) -> Result<UploadedFileResult, TransferError> {
         let link = &self.link;
+        let description = description
+            .filter(|text| !text.as_ref().expose().trim().is_empty())
+            .unwrap_or_else(|| link.description.clone());
+        let (new, Staged(blob), _slot) = file.into_upload(link.place.clone(), description);
         let result = publish_upload(
             &self.transfers.pools,
             &self.transfers.keys,
             &link.caller.with_reason(link.reason_or(default_reason)),
-            NewContents {
-                place: link.place.clone(),
-                filename,
-                description: description
-                    .filter(|text| !text.as_ref().expose().trim().is_empty())
-                    .unwrap_or_else(|| link.description.clone()),
-                mime_type,
-            },
+            new,
             blob,
             Some(self.attempt),
         )

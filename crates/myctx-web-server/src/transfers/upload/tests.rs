@@ -9,10 +9,10 @@ use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
 use myctx_database::db::DbPools;
-use myctx_database::records::quotas::UploadBudget;
 use myctx_database::{Caller, Database, ServiceError};
 use myctx_sealing::Keys;
-use myctx_transfers::resolve_and_enforce_upload_policy;
+use myctx_transfers::FileStore;
+use myctx_transfers::options::FileOptions;
 use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes, Sha256Hex};
 use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
@@ -80,75 +80,79 @@ fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[test]
-fn single_shot_mime_and_filename_policy_matches_multipart_contract() -> anyhow::Result<()> {
-    let pdf_prefix = b"%PDF-1.4\n1 0 obj\n";
-    let png_prefix: &[u8] = &[
-        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
-    ];
-    let text_prefix = b"hello plain text attachment";
+#[tokio::test]
+async fn console_forms_apply_the_configured_mime_policy() -> anyhow::Result<()> {
+    use axum::body::to_bytes;
+    use myctx_blobs::LocalPlaintextBlobStore;
+    use myctx_test_basics::TestTempDir;
 
-    // Empty / traversal-only filenames fail closed with 400.
-    ["", "   ", "../..", "..."]
-        .into_iter()
-        .try_for_each(|bad| {
-            let Err(err) = resolve_and_enforce_upload_policy(bad, None, pdf_prefix, false) else {
-                anyhow::bail!("bad filename `{bad}` must fail");
-            };
-            assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-            anyhow::Ok(())
-        })?;
-
-    // Non-strict mode: upgrades octet-stream PDF and enforces safe extension.
-    let (name, mime) = resolve_and_enforce_upload_policy(
-        "../../evil.html",
-        Some("application/octet-stream"),
-        pdf_prefix,
-        false,
-    )?;
-    assert_eq!(mime, "application/pdf");
-    assert_eq!(name, "evil.html.pdf");
-
-    // Non-strict mode: allows text/plain and arbitrary valid MIME types.
-    let (txt_name, txt_mime) =
-        resolve_and_enforce_upload_policy("notes.txt", Some("text/plain"), text_prefix, false)?;
-    assert_eq!(txt_name, "notes.txt");
-    assert_eq!(txt_mime, "text/plain");
-
-    // Malformed declared MIME fails with 400.
-    let Err(bad_mime) =
-        resolve_and_enforce_upload_policy("notes.txt", Some("not a mime"), text_prefix, false)
-    else {
-        anyhow::bail!("malformed MIME must fail");
+    let dir = TestTempDir::new("console-mime")?;
+    let store = Arc::new(LocalPlaintextBlobStore::open(dir.path().to_path_buf())?);
+    let router = |strict| -> anyhow::Result<_> {
+        Ok(single_shot_test_router(SingleShotTestHarness {
+            transfers: transfers_to(store.clone(), 1024, strict)?,
+            captured: None,
+        }))
     };
-    assert_eq!(bad_mime.status_code(), StatusCode::BAD_REQUEST);
-
-    // Strict mode: accepts real PDF / PNG when sniffed matches resolved.
-    let (strict_pdf_name, strict_pdf_mime) =
-        resolve_and_enforce_upload_policy("scan.pdf", Some("application/pdf"), pdf_prefix, true)?;
-    assert_eq!(strict_pdf_name, "scan.pdf");
-    assert_eq!(strict_pdf_mime, "application/pdf");
-
-    let (strict_png_name, strict_png_mime) =
-        resolve_and_enforce_upload_policy("photo.png", None, png_prefix, true)?;
-    assert_eq!(strict_png_name, "photo.png");
-    assert_eq!(strict_png_mime, "image/png");
-
-    // Strict mode: rejects text/plain, spoofed PDF header, and declared/sniffed mismatch with 415.
-    [
-        ("notes.txt", Some("text/plain"), text_prefix.as_slice()),
-        ("fake.pdf", Some("application/pdf"), text_prefix.as_slice()),
-        ("mismatch.png", Some("image/png"), pdf_prefix.as_slice()),
-    ]
-    .into_iter()
-    .try_for_each(|(raw_name, declared, bytes)| {
-        let Err(err) = resolve_and_enforce_upload_policy(raw_name, declared, bytes, true) else {
-            anyhow::bail!("strict MIME mismatch `{raw_name}` must fail");
-        };
-        assert_eq!(err.status_code(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
-        anyhow::Ok(())
-    })?;
-
+    let strict = router(true)?;
+    let ordinary = router(false)?;
+    let send = async |app: &axum::Router, name: &str, declared: Option<&str>, data: &[u8]| {
+        let body = build_multipart_body("mime", &[("file", Some(name), declared, data)]);
+        post_multipart(app, "multipart/form-data; boundary=mime", Body::from(body)).await
+    };
+    let pdf = &b"%PDF-1.4\n1 0 obj\n"[..];
+    let png = &b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0d"[..];
+    let plain = &b"hello plain text attachment"[..];
+    for name in ["", "   ", "../..", "..."] {
+        let response = send(&ordinary, name, None, pdf).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+    }
+    for (app, name, declared, data, filename, mime) in [
+        (
+            &ordinary,
+            "../../evil.html",
+            Some("application/octet-stream"),
+            pdf,
+            "evil.html.pdf",
+            "application/pdf",
+        ),
+        (
+            &ordinary,
+            "notes.txt",
+            Some("text/plain"),
+            plain,
+            "notes.txt",
+            "text/plain",
+        ),
+        (
+            &strict,
+            "scan.pdf",
+            Some("application/pdf"),
+            pdf,
+            "scan.pdf",
+            "application/pdf",
+        ),
+        (&strict, "photo.png", None, png, "photo.png", "image/png"),
+    ] {
+        let response = send(app, name, declared, data).await?;
+        assert_eq!(response.status(), StatusCode::CREATED, "{name}");
+        let result: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(result["filename"], filename);
+        assert_eq!(result["mime_type"], mime);
+    }
+    for (name, declared, data) in [
+        ("notes.txt", "text/plain", plain),
+        ("fake.pdf", "application/pdf", plain),
+        ("mismatch.png", "image/png", pdf),
+    ] {
+        let response = send(&strict, name, Some(declared), data).await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{name}"
+        );
+    }
     Ok(())
 }
 
@@ -184,11 +188,49 @@ fn build_multipart_body(boundary: &str, parts: &[MultipartPartSpec<'_>]) -> Vec<
 
 #[derive(Clone)]
 struct SingleShotTestHarness {
-    store: FileStore,
-    max_bytes: u64,
-    strict_mime: bool,
-    budget: UploadBudget,
+    transfers: Arc<FileTransfers>,
     captured: Option<Arc<tokio::sync::Mutex<Option<ParsedSingleShotUpload>>>>,
+}
+
+/// Without quotas, nothing asks the database before a file is published.
+fn transfers_to(
+    store: Arc<dyn BlobStore>,
+    max_blob_bytes: u64,
+    strict: bool,
+) -> anyhow::Result<Arc<FileTransfers>> {
+    // Fail quickly when the test tries to publish without a database.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(200))
+        .connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:1/context")?;
+    let pools = DbPools::from_pools(
+        pool.clone(),
+        pool,
+        Duration::from_secs(5),
+        Duration::from_secs(30),
+    );
+    let options = FileOptions {
+        max_blob_bytes,
+        multipart_strict_mime_allowlist: strict,
+        // A test can keep a file while it sends the next one.
+        max_concurrent_transfers: 2,
+        ..test_file_options()
+    };
+    Ok(Arc::new(FileTransfers::new(
+        Arc::new(options),
+        Database::new(pools.clone(), Keys::default(), 3),
+        pools,
+        Keys::default(),
+        FileStore::new(store),
+    )))
+}
+
+fn somebody() -> anyhow::Result<Caller> {
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    Ok(Caller::new(
+        myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
+        EffectiveScopes::console_full(),
+        AUDIT_ACTOR_UI,
+    ))
 }
 
 fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
@@ -203,25 +245,23 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
         let multipart = match multipart {
             Ok(mp) => mp,
             Err(rej) => {
-                return console_multipart_err(map_multipart_rejection(rej, st.max_bytes));
+                let maximum = st.transfers.options().max_blob_bytes;
+                return console_multipart_err(map_multipart_rejection(rej, maximum));
             }
         };
-        match parse_and_stage_single_shot_multipart(
-            &st.store,
-            st.strict_mime,
-            somewhere(),
-            multipart,
-            st.budget,
-            st.max_bytes,
-        )
-        .await
-        {
+        let parsed = async {
+            let caller = somebody().map_err(TransferError::Internal)?;
+            let incoming = st.transfers.begin_upload(&caller, &somewhere()).await?;
+            parse_and_stage_single_shot_multipart(&st.transfers, incoming, somewhere(), multipart)
+                .await
+        };
+        match parsed.await {
             Ok(parsed) => {
                 if let Some(slot) = &st.captured {
                     *slot.lock().await = Some(parsed);
                     return StatusCode::CREATED.into_response();
                 }
-                let staged = parsed.staged;
+                let staged = parsed.file.staged();
                 let (blob_ref_uri, sha256, size_bytes) = (
                     staged.blob_ref().to_uri(),
                     staged.sha256_hex(),
@@ -230,8 +270,8 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
                 api_json(
                     StatusCode::CREATED,
                     &serde_json::json!({
-                        "filename": parsed.filename,
-                        "mime_type": parsed.mime_type,
+                        "filename": parsed.file.filename(),
+                        "mime_type": parsed.file.mime_type(),
                         "description": parsed.description.as_ref().expose(),
                         "reason": parsed.reason,
                         "uri": blob_ref_uri,
@@ -244,7 +284,7 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
         }
     }
 
-    let limit = single_shot_body_limit(harness.max_bytes);
+    let limit = single_shot_body_limit(harness.transfers.options().max_blob_bytes);
     Router::new()
         .route("/upload", post(upload_handler))
         .layer(DefaultBodyLimit::max(limit))
@@ -270,33 +310,28 @@ async fn post_multipart(
         .await?)
 }
 
-/// Somebody has less storage left than the largest file, so the quota limits the file, but not the text.
 #[tokio::test]
-async fn only_a_file_is_too_large_for_the_quota() -> anyhow::Result<()> {
+async fn a_form_says_what_is_too_large() -> anyhow::Result<()> {
     use axum::body::to_bytes;
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_test_basics::TestTempDir;
 
-    let dir = TestTempDir::new("console-quota")?;
+    let dir = TestTempDir::new("console-too-large")?;
+    let blobs = Arc::new(LocalPlaintextBlobStore::open(dir.path().to_path_buf())?);
     let app = single_shot_test_router(SingleShotTestHarness {
-        store: FileStore::new(Arc::new(LocalPlaintextBlobStore::open(
-            dir.path().to_path_buf(),
-        )?)),
-        max_bytes: 256,
-        strict_mime: false,
-        budget: UploadBudget::with_limits(Some(100), None),
+        transfers: transfers_to(blobs, 256, false)?,
         captured: None,
     });
-    let boundary = "----quota";
+    let boundary = "----too-large";
     let content_type = format!("multipart/form-data; boundary={boundary}");
     let long_text = vec![b'x'; MAX_DESCRIPTION_BYTES + 1];
     let description = build_multipart_body(boundary, &[("description", None, None, &long_text)]);
-    let file = ("file", Some("notes.txt"), None, &[b'x'; 101][..]);
+    let file = ("file", Some("notes.txt"), None, &[b'x'; 257][..]);
     let file = build_multipart_body(boundary, &[file]);
     let before_the_form = [vec![b'P'; single_shot_body_limit(256) + 1024], file.clone()].concat();
     for (what, body, reason) in [
         ("description", description, "Field `description` exceeds"),
-        ("file", file, "File storage quota exceeded."),
+        ("file", file, "File exceeds maximum allowed size of 256"),
         (
             "before the form",
             before_the_form,
@@ -323,10 +358,7 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
         Arc::new(LocalPlaintextBlobStore::open(tmp_dir.path().to_path_buf())?);
     let max_bytes: u64 = 256;
     let app = single_shot_test_router(SingleShotTestHarness {
-        store: FileStore::new(blobs.clone()),
-        max_bytes,
-        strict_mime: false,
-        budget: UploadBudget::default(),
+        transfers: transfers_to(blobs.clone(), max_bytes, false)?,
         captured: None,
     });
 
@@ -619,13 +651,11 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     let blobs: Arc<dyn BlobStore> =
         Arc::new(StoreRegistry::open(fix.store_name.clone(), stores).await?);
 
+    let transfers = transfers_to(blobs.clone(), 1024 * 1024, true)?;
     let captured: Arc<tokio::sync::Mutex<Option<ParsedSingleShotUpload>>> =
         Arc::new(tokio::sync::Mutex::new(None));
     let app = single_shot_test_router(SingleShotTestHarness {
-        store: FileStore::new(blobs.clone()),
-        max_bytes: 1024 * 1024,
-        strict_mime: true,
-        budget: UploadBudget::default(),
+        transfers: transfers.clone(),
         captured: Some(captured.clone()),
     });
 
@@ -639,12 +669,16 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     // 1. Valid encrypted upload succeeds, writes ciphertext (never plaintext) to disk, and decrypts back identically.
     let body = build_multipart_body(
         boundary,
-        &[(
-            "file",
-            Some("secret-doc.pdf"),
-            Some("application/pdf"),
-            &pdf_bytes,
-        )],
+        &[
+            (
+                "file",
+                Some("secret-doc.pdf"),
+                Some("application/pdf"),
+                &pdf_bytes,
+            ),
+            // After the file, as a program may send it.
+            ("details", None, None, br#"{"title": "Passport"}"#),
+        ],
     );
     let resp = post_multipart(&app, &ct, Body::from(body)).await?;
     assert_eq!(resp.status(), StatusCode::CREATED);
@@ -655,16 +689,21 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         .take()
         .context("expected parsed encrypted upload")?;
     assert_eq!(parsed.reason, DEFAULT_SINGLE_SHOT_UPLOAD_REASON);
-    assert_eq!(parsed.filename, "secret-doc.pdf");
-    assert_eq!(parsed.mime_type, "application/pdf");
+    assert_eq!(parsed.file.filename(), "secret-doc.pdf");
+    let UploadPlace::New { details, .. } = &parsed.place else {
+        anyhow::bail!("expected a new file");
+    };
+    let title = details.title.as_ref().map(|title| title.as_str());
+    assert_eq!(title, Some("Passport"));
+    assert_eq!(parsed.file.mime_type(), "application/pdf");
 
-    let BlobRef::StoreV1 { store, blob_id } = parsed.staged.blob_ref() else {
+    let BlobRef::StoreV1 { store, blob_id } = parsed.file.staged().blob_ref() else {
         anyhow::bail!("expected an encrypted blob");
     };
     assert_eq!(store.as_str(), "local_enc");
-    assert_eq!(parsed.staged.size_bytes(), pdf_bytes.len() as u64);
-    let (blob_ref, blob_id) = (parsed.staged.blob_ref().clone(), *blob_id);
-    let sha256 = parsed.staged.sha256_hex().clone();
+    assert_eq!(parsed.file.staged().size_bytes(), pdf_bytes.len() as u64);
+    let (blob_ref, blob_id) = (parsed.file.staged().blob_ref().clone(), *blob_id);
+    let sha256 = parsed.file.staged().sha256_hex().clone();
 
     // Ciphertext on disk must NOT contain plaintext marker.
     let (hh, jj) = blob_id.shard_components();
@@ -743,7 +782,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         "uncommitted encrypted blob must be cleaned up"
     );
 
-    // 3. Failed `publish_staged` (e.g. lost PG commit ACK or DB error) MUST NOT
+    // 3. Failed `publish` (e.g. lost PG commit ACK or DB error) MUST NOT
     //    delete the staged `StoreV1` ciphertext blob.
     let commit_err_body = build_multipart_body(
         boundary,
@@ -762,33 +801,19 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         .await
         .take()
         .context("expected staged encrypted upload for commit-error test")?;
-    let commit_err_blob_ref = parsed_for_commit_err.staged.blob_ref().clone();
-    let commit_err_sha256 = parsed_for_commit_err.staged.sha256_hex().clone();
+    let commit_err_blob_ref = parsed_for_commit_err.file.staged().blob_ref().clone();
+    let commit_err_sha256 = parsed_for_commit_err.file.staged().sha256_hex().clone();
 
-    let unreachable_pool = sqlx::postgres::PgPoolOptions::new()
-        .acquire_timeout(Duration::from_millis(200))
-        .connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:1/context")?;
-    let failing_pools = DbPools::from_pools(
-        unreachable_pool.clone(),
-        unreachable_pool,
-        Duration::from_secs(5),
-        Duration::from_secs(30),
-    );
-    let failing = FileTransfers::new(
-        Arc::new(test_file_options()),
-        Database::new(failing_pools.clone(), Keys::default(), 3),
-        failing_pools,
-        Keys::default(),
-        FileStore::new(blobs.clone()),
-    );
-    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
-    let caller = Caller::new(
-        myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
-        EffectiveScopes::console_full(),
-        AUDIT_ACTOR_UI,
-    );
-
-    let commit_err = commit_single_shot_upload(&failing, &caller, parsed_for_commit_err).await;
+    // The database cannot be reached.
+    let ParsedSingleShotUpload {
+        description,
+        place,
+        file,
+        ..
+    } = parsed_for_commit_err;
+    let commit_err = transfers
+        .publish(&somebody()?, place, description, file)
+        .await;
     assert!(
         commit_err.is_err(),
         "commit against unreachable pool must fail"
@@ -798,7 +823,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     let mut preserved_opened = blobs
         .open_range(&commit_err_blob_ref, 0, None, None, &commit_err_sha256)
         .await
-        .context("StoreV1 blob must NOT be deleted when publish_staged fails")?;
+        .context("StoreV1 blob must NOT be deleted when publish fails")?;
     let mut preserved_plaintext = Vec::new();
     preserved_opened
         .reader
@@ -884,12 +909,9 @@ async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails() -
     );
 
     for read_before_fail in [false, true] {
-        let store = FileStore::new(Arc::new(FailAfterPrefixBlobStore { read_before_fail }));
+        let store = Arc::new(FailAfterPrefixBlobStore { read_before_fail });
         let app = single_shot_test_router(SingleShotTestHarness {
-            store,
-            max_bytes: 1024 * 1024,
-            strict_mime: false,
-            budget: UploadBudget::default(),
+            transfers: transfers_to(store, 1024 * 1024, false)?,
             captured: None,
         });
 

@@ -6,19 +6,16 @@ use axum::body::Body;
 use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
-use bytes::Bytes;
 use futures_util::StreamExt;
+use myctx_database::ServiceError;
 use myctx_database::records::files::contents::UploadedFileResult;
 use myctx_database::records::files::place::UploadPlace;
-use myctx_database::records::quotas::{UploadBudget, upload_budget};
-use myctx_database::{Database, ServiceError};
 use myctx_transfers::{
-    FileStore, FileTransfers, ReservedUpload, Staged, TransferError, UploadToken,
-    resolve_upload_mime,
+    AllowedTypes, FileTransfers, IncomingFile, ReservedUpload, TransferError, UploadName,
+    UploadToken,
 };
 use myctx_types::{MimeType, RecordText, UploadFilename, format_bytes};
 use serde::Deserialize;
-use tokio_util::io::StreamReader;
 
 use crate::error::HttpError;
 use crate::headers::apply_json_security_headers;
@@ -40,16 +37,14 @@ pub struct RawUploadQuery {
 }
 
 pub async fn parse_and_stage_gateway_multipart(
-    store: &FileStore,
+    transfers: &FileTransfers,
+    incoming: IncomingFile<'_>,
     place: &UploadPlace,
     multipart: Multipart,
-    budget: UploadBudget,
-    max_bytes: u64,
 ) -> Result<ParsedUpload, TransferError> {
     let opts = MultipartUploadOpts {
-        store,
-        budget,
-        max_bytes,
+        transfers,
+        incoming,
         mime_policy: UploadMimePolicy::SniffedAllowlist,
         max_fields: None,
         reject_unnamed_fields: false,
@@ -80,7 +75,6 @@ fn track_progress(body: Body) -> (Body, impl FnMut() -> bool) {
 pub async fn post_upload_file(
     State(LinksState {
         transfers,
-        database,
         public_base_url,
     }): State<LinksState>,
     Path(tok): Path<UploadToken>,
@@ -119,16 +113,7 @@ pub async fn post_upload_file(
 
     let result = match reservation
         .run_with_progress(
-            async {
-                let _permit = transfers.acquire().await?;
-                upload_from_link(
-                    &transfers,
-                    &database,
-                    &reservation,
-                    LinkBody::Form(multipart),
-                )
-                .await
-            },
+            upload_from_link(&transfers, &reservation, LinkBody::Form(multipart)),
             progress,
         )
         .await
@@ -198,24 +183,19 @@ code{{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}}
 /// into the store, and returns
 /// `201 Created` JSON metadata.
 pub async fn put_upload_raw(
-    State(LinksState {
-        transfers,
-        database,
-        ..
-    }): State<LinksState>,
+    State(transfers): State<Arc<FileTransfers>>,
     Path(tok): Path<UploadToken>,
     Query(query): Query<RawUploadQuery>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    raw_upload(&transfers, &database, &tok, query, headers, body)
+    raw_upload(&transfers, &tok, query, headers, body)
         .await
         .unwrap_or_else(HttpError::into_response)
 }
 
 async fn raw_upload(
     transfers: &FileTransfers,
-    database: &Database,
     tok: &UploadToken,
     query: RawUploadQuery,
     headers: HeaderMap,
@@ -234,13 +214,7 @@ async fn raw_upload(
     let reservation = transfers.reserve_upload(tok).await?;
 
     let result = reservation
-        .run_with_progress(
-            async {
-                let _permit = transfers.acquire().await?;
-                upload_from_link(transfers, database, &reservation, input).await
-            },
-            progress,
-        )
+        .run_with_progress(upload_from_link(transfers, &reservation, input), progress)
         .await?;
     let mut resp = (StatusCode::CREATED, Json(uploaded_file_view(result))).into_response();
     apply_json_security_headers(resp.headers_mut());
@@ -317,27 +291,17 @@ impl LinkBody {
 /// Only a committed upload consumes the link.
 async fn upload_from_link(
     transfers: &FileTransfers,
-    database: &Database,
     reservation: &ReservedUpload<'_>,
     input: LinkBody,
 ) -> Result<UploadedFileResult, TransferError> {
-    let link = reservation.link();
-    link.place.preflight(database, &link.caller).await?;
-    let budget = upload_budget(database, &link.caller, (&link.place).into()).await?;
-    let maximum = transfers.options().max_blob_bytes;
-    let limit = budget.file_limit(maximum);
-    let (file, default_reason) = match input {
-        LinkBody::Form(multipart) => (
-            parse_and_stage_gateway_multipart(
-                transfers.store(),
-                &link.place,
-                multipart,
-                budget,
-                maximum,
-            )
-            .await?,
-            "Mobile file upload",
-        ),
+    let place = &reservation.link().place;
+    let incoming = reservation.begin_upload().await?;
+    let (file, description, default_reason) = match input {
+        LinkBody::Form(multipart) => {
+            let form =
+                parse_and_stage_gateway_multipart(transfers, incoming, place, multipart).await?;
+            (form.file, form.description, "Mobile file upload")
+        }
         LinkBody::Raw {
             body,
             filename,
@@ -345,39 +309,24 @@ async fn upload_from_link(
             description,
         } => {
             if let Some(description) = &description {
-                link.place.check_description(description)?;
+                place.check_description(description)?;
             }
-            let (filename, mime_type, staged) = stage_raw_body_stream(
-                transfers.store(),
-                body,
-                filename.as_str(),
-                mime_type.as_deref(),
-                limit,
-            )
-            .await
-            .map_err(|err| crate::transfers::upload_stream_error(budget, maximum, err))?;
-            (
-                ParsedUpload {
-                    filename,
-                    mime_type,
-                    description,
-                    reason: None,
-                    place: None,
-                    staged,
-                },
-                "Programmatic file upload",
-            )
+            let maximum = transfers.options().max_blob_bytes;
+            let bytes = body
+                .into_data_stream()
+                .map(move |chunk| chunk.map_err(|err| map_body_stream_error(err, maximum)));
+            let file = incoming
+                .receive(
+                    UploadName::Checked(filename),
+                    mime_type.as_deref(),
+                    AllowedTypes::Any,
+                    bytes,
+                )
+                .await?;
+            (file, description, "Programmatic file upload")
         }
     };
-    reservation
-        .publish(
-            file.filename,
-            file.description,
-            file.mime_type,
-            file.staged,
-            default_reason,
-        )
-        .await
+    reservation.publish(file, description, default_reason).await
 }
 
 /// Classify an Axum body stream error, mapping `DefaultBodyLimit` / `LengthLimitError`
@@ -392,103 +341,22 @@ fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> TransferError {
     TransferError::Interrupted(format!("Upload stream interrupted: {err}"))
 }
 
-/// Stream a raw HTTP request `Body` (`PUT /u/{tok}/raw`) into the store (O(1) RAM)
-/// Rejects 0-byte bodies (`400`) and bodies exceeding `max_bytes` (`413`).
-pub async fn stage_raw_body_stream(
-    store: &FileStore,
-    body: Body,
-    filename: &str,
-    explicit_mime: Option<&str>,
-    max_bytes: u64,
-) -> Result<(String, String, Staged), TransferError> {
-    let mut stream = body.into_data_stream();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    // Read >= 12 bytes first to reject 0-byte uploads and sniff magic bytes cleanly.
-    let mut prefix = Vec::with_capacity(64);
-    let mut hit_eof = false;
-    while prefix.len() < 12 {
-        match stream.next().await {
-            Some(Ok(chunk)) => {
-                if (prefix.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
-                    return Err(TransferError::TooLarge(format!(
-                        "File exceeds maximum allowed size of {}.",
-                        format_bytes(max_bytes)
-                    )));
-                }
-                prefix.extend_from_slice(&chunk);
-            }
-            Some(Err(err)) => {
-                return Err(map_body_stream_error(err, max_bytes));
-            }
-            None => {
-                hit_eof = true;
-                break;
-            }
-        }
-    }
-
-    if prefix.is_empty() {
-        return Err(TransferError::Invalid(
-            "Uploaded file is empty.".to_string(),
-        ));
-    }
-
-    let resolved_mime = resolve_upload_mime(explicit_mime, &prefix, false)?;
-    let filename = UploadFilename::try_with_mime(filename, &resolved_mime)?.into_inner();
-
-    if hit_eof {
-        let staged = store
-            .stage(Box::pin(std::io::Cursor::new(prefix)), max_bytes)
-            .await?;
-        return Ok((filename, resolved_mime, staged));
-    }
-
-    let staged = stage_rest_of_stream(store, prefix, stream, max_bytes).await?;
-    Ok((filename, resolved_mime, staged))
-}
-
-async fn stage_rest_of_stream(
-    store: &FileStore,
-    prefix: Vec<u8>,
-    stream: axum::body::BodyDataStream,
-    max_bytes: u64,
-) -> Result<Staged, TransferError> {
-    // Stream directly via StreamReader so any mid-stream transport or LengthLimitError
-    // propagates as an io::Error into `stage` (aborting & unlinking the `.part` file
-    // immediately instead of committing a partial orphan blob on EOF).
-    let captured_err: Arc<std::sync::Mutex<Option<TransferError>>> =
-        Arc::new(std::sync::Mutex::new(None));
-    let err_slot = captured_err.clone();
-
-    let tail = stream.map(move |chunk| {
-        chunk.map_err(|axum_err| {
-            let mapped = map_body_stream_error(axum_err, max_bytes);
-            let kind = match &mapped {
-                TransferError::TooLarge(_) => std::io::ErrorKind::InvalidData,
-                _ => std::io::ErrorKind::BrokenPipe,
-            };
-            let msg = mapped.to_string();
-            if let Ok(mut guard) = err_slot.lock()
-                && guard.is_none()
-            {
-                *guard = Some(mapped);
-            }
-            std::io::Error::new(kind, msg)
-        })
-    });
-
-    let combined = futures_util::stream::iter([Ok(Bytes::from(prefix))]).chain(tail);
-    let reader = StreamReader::new(combined);
-
-    match store.stage(Box::pin(reader), max_bytes).await {
-        Ok(staged) => Ok(staged),
-        Err(stage_err) => {
-            if let Ok(mut guard) = captured_err.lock()
-                && let Some(stream_err) = guard.take()
-            {
-                return Err(stream_err);
-            }
-            Err(stage_err.into())
-        }
+    #[tokio::test]
+    async fn a_broken_body_is_not_a_body_that_is_too_large() -> anyhow::Result<()> {
+        let Err(limit) = axum::body::to_bytes(Body::from("ab"), 1).await else {
+            anyhow::bail!("expected a body limit error");
+        };
+        let limit = map_body_stream_error(axum::Error::new(limit), 1);
+        assert!(matches!(limit, TransferError::TooLarge(_)));
+        // Only the cause counts, not its text.
+        let broken = std::io::Error::other("length limit exceeded");
+        let broken = map_body_stream_error(axum::Error::new(broken), 1);
+        assert!(matches!(broken, TransferError::Interrupted(_)));
+        assert_eq!(broken.into_response().status(), StatusCode::BAD_REQUEST);
+        Ok(())
     }
 }

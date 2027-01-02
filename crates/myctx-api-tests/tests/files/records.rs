@@ -11,7 +11,9 @@ use myctx_test_server::fixtures::{
     json_str, protect, shown,
 };
 use myctx_transfers::text::Extractor;
-use myctx_transfers::{TransferError, UploadState, UploadToken, publish_staged};
+use myctx_transfers::{
+    AllowedTypes, TransferError, UploadName, UploadState, UploadToken, publish_staged,
+};
 use myctx_types::{
     ApprovalTime, EffectiveScopes, RecordPrefix, RecordText, RecordUuid, SpaceName, VersionUuid,
 };
@@ -1092,15 +1094,16 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         .context("token")?;
     let token = UploadToken::new(token.into());
     let link = env.transfers.reserve_upload(&token).await?;
-    let stored = store("by a link").await?;
-    let publish = link.publish(
-        "late.txt".into(),
-        None,
-        "text/plain".into(),
-        stored,
-        "Upload",
-    );
-    let refused = link.run(publish).await;
+    // The link would refuse its old version before the first byte, so the file comes another way.
+    let incoming = env
+        .transfers
+        .begin_upload(&alice, &new(None, None)?)
+        .await?;
+    let bytes = futures_util::stream::iter([Ok("by a link".into())]);
+    let file = incoming
+        .receive(UploadName::Path("late.txt"), None, AllowedTypes::Any, bytes)
+        .await?;
+    let refused = link.run(link.publish(file, None, "Upload")).await;
     assert!(matches!(
         refused,
         Err(TransferError::Database(err)) if err.code() == ErrorCode::VersionConflict
