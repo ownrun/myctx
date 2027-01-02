@@ -3,9 +3,9 @@ use std::borrow::Cow;
 use mail_parser::{Message, MessageParser, MessagePart, PartRole};
 
 use crate::headers::Headers;
-use crate::html::{
-    MAX_PARSE_PART_BYTES, html_to_plain_text, normalize_whitespace, truncate_utf8_bytes,
-};
+use crate::html::{html_to_plain_text, normalize_whitespace};
+
+const MAX_PARSE_PART_BYTES: usize = 1024 * 1024;
 
 /// A whole message.
 pub struct Email<'a>(Message<'a>);
@@ -88,7 +88,7 @@ impl<'a> Attachment<'a> {
 
 fn join<'a>(parts: impl Iterator<Item = Cow<'a, str>>, clean: fn(&str) -> String) -> String {
     parts
-        .map(|part| clean(truncate_utf8_bytes(&part, MAX_PARSE_PART_BYTES)))
+        .map(|part| clean(&part[..part.floor_char_boundary(MAX_PARSE_PART_BYTES)]))
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")

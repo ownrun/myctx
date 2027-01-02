@@ -1,9 +1,3 @@
-pub const MAX_PARSE_PART_BYTES: usize = 1024 * 1024;
-
-pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
-    &s[..s.floor_char_boundary(max_bytes)]
-}
-
 /// Not all hidden characters, see `visible`. The keys of saved mails need exactly these.
 fn is_invisible_or_bidi(c: char) -> bool {
     matches!(
@@ -19,8 +13,7 @@ fn is_invisible_or_bidi(c: char) -> bool {
 /// Deterministic, strictly O(N) HTML-to-text converter for HTML-only emails.
 /// Strips `<head>`, `<style>`, `<script>`, `<template>`, `<noscript>`, and HTML comments,
 /// converts block tags to newlines, decodes HTML entities, and removes invisible/BiDi chars.
-pub fn html_to_plain_text(html: &str) -> String {
-    let html = truncate_utf8_bytes(html, MAX_PARSE_PART_BYTES);
+pub(crate) fn html_to_plain_text(html: &str) -> String {
     let mut out = String::with_capacity((html.len() / 2).min(64 * 1024));
     let bytes = html.as_bytes();
     let mut skip_until: Option<&'static str> = None;
