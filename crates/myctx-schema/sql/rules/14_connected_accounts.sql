@@ -561,12 +561,12 @@ DECLARE
   account uuid;
   ids uuid[];
   keys text[];
-  asked text;
+  asking_agent text;
 BEGIN
   action := context._answer_request(p_request, true, true);
   IF action IS NULL THEN RETURN false; END IF;
   account := (action ->> 'connected_account_id')::uuid;
-  SELECT q.agent_id INTO asked FROM context.action_requests q
+  SELECT q.agent_id INTO asking_agent FROM context.action_requests q
   JOIN context.agents a USING (user_id, agent_id)
   JOIN ingest.connected_accounts c ON c.id = account AND c.owner_user_id = q.user_id
   WHERE q.id = p_request AND c.enabled AND c.kind = 'imap' AND q.mail_revision >= c.requests_since
@@ -590,7 +590,7 @@ BEGIN
   IF EXISTS (SELECT FROM context.deleted_imports(keys || p_saved_keys)) OR EXISTS (
     SELECT FROM context._sensitive_with_keys(keys || p_saved_keys, false) r
     WHERE (r.purge_at IS NULL OR r.purge_at > clock_timestamp()) AND NOT EXISTS (
-      SELECT FROM context.record_grants g WHERE g.record_id = r.id AND g.agent_id = asked
+      SELECT FROM context.record_grants g WHERE g.record_id = r.id AND g.agent_id = asking_agent
         AND g.user_id = context.acting_user_id() AND g.level IS NOT NULL AND NOT context.grant_ended(g))) THEN
     RAISE EXCEPTION 'the assistant cannot open the original any more'
       USING ERRCODE = '42501', DETAIL = 'original_no_longer_available';
