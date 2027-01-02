@@ -272,30 +272,32 @@ A credit card has several secrets, and each needs this. If the password manager 
 
 ### `manage_mail`
 
-**Built,** but not `delete`. Changes mails in the mailbox itself, and not their copies in myctx.
+**Built.** Changes mails in the mailbox itself, and not their copies in myctx. Nothing is deleted for good: `delete` moves to the trash of the mailbox.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
-| `action` | Yes | `archive`, `unarchive` | `archive` moves to the archive, `unarchive` back to where it was, or else to the inbox. Planned: `delete`, to the trash. |
+| `action` | Yes | `archive`, `unarchive`, `delete` | `archive` moves to the archive, `unarchive` back to where it was, or else to the inbox. `delete` asks the person to move them to the trash. |
 | `items` | Yes | list of texts | 1..=100, of one account, each only once. |
 | `reason` | Yes | text | Why. |
-| `request_id` | - | text | **Planned.** Only get the result of `delete`. |
+| `request_id` | - | text | Only with `delete`: get the result of a request, and move nothing. |
 
-**Rights:** `context:write`, the level Edit, and the account set to [Allow](permissions.md#use-connected-accounts). For a mailbox from before this tool, the person first opens its page in the console, which explains it. Until then the answer is `ACCOUNT_NOT_ALLOWED`. `delete` will also need a click, each time.
+**Rights:** `context:write`, the level Edit, and the account set to [Allow](permissions.md#use-connected-accounts). For a mailbox from before this tool, the person first opens its page in the console, which explains it. Until then the answer is `ACCOUNT_NOT_ALLOWED`. `delete` also needs a click for each request.
 
 **The answer:** `results`, one for each item in the same order:
 
-- `item`, and `result`: `done`, `failed` or `unknown`. After `unknown`, the assistant looks first and does not repeat the call. With `delete` there will also be `kept`, if the person took the mail out of the list.
+- `item`, and `result`: `done`, `failed` or `unknown`. After `unknown`, the assistant looks first and does not repeat the call. With `delete` there is also `kept`, if the person took the mail out of the list.
 - `new_item`, if the mail moved and the mail server says where it is now.
 - `error`, with the reason.
 
-**Planned: `delete` first answers `PERSON_REQUIRED`** with `approval_url` and `request_id`. The person sees the list there, can take mails out and clicks **Move to trash**. The same call with
-`request_id` then gets the results.
+**`delete` first answers `PERSON_REQUIRED`** with `approval_url`, `request_id` and `ends_at`. The person [sees the list there](sharing.md#mail-trash), can take mails out and clicks **Move to trash**. The same call with
+`request_id` then gets the results, until a day after the click. If the person denies it, the answer is `REQUEST_DENIED`, and for a day the assistant cannot ask about any mail of this mailbox.
 
-If the mail server does not say which folder is the archive or the trash, nothing moves and nothing asks. The answer says why. For `delete` it names the folder, sender, subject and date of
+If one mail of a `delete` is not found or is in the trash of the mailbox already, nothing asks. If a chosen mail or the trash folder changed before the click, nothing moves, and the assistant has to ask again.
+
+If the mail server does not say which folder is the archive, nothing moves, and the answer says why. For `delete` it has to name exactly one trash folder and support the IMAP command `MOVE`. If not, nothing asks. The answer is `CONNECTED_ACCOUNT_FAILED` and has the folder, sender, subject and date of
 each mail, so that the person can delete it by hand.
 
-`archive` refuses a mail with headers above 1 MB, and one without an ID if the server does not report where a moved mail is. It also refuses a mail that is in the folder for sent mails, drafts, trash or spam, if the mail server marks these folders. So of a whole thread, the answers of the person stay where they are. In Gmail, only a mail in the inbox can be archived.
+`archive` and `delete` refuse a mail with headers above 1 MB. `archive` also refuses one without an ID if the server does not report where a moved mail is. It also refuses a mail that is in the folder for sent mails, drafts, trash or spam, if the mail server marks these folders. So of a whole thread, the answers of the person stay where they are. In Gmail, only a mail in the inbox can be archived.
 `unarchive` moves nothing if it finds several mails with the same ID.
 
 The rules for reading count here and for `save_mail_draft` too: a mail that is in the trash of myctx is not found, and one that is sensitive there needs an approval. If one mail of a call needs it, no mail of the call moves.

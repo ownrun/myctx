@@ -84,7 +84,7 @@ Each step is a pull request of its own:
 3. `get_connected_item` with `thread`. This is built.
 4. `manage_mail` with `archive` and `unarchive`. This is built.
 5. `save_mail_draft`. This is built. Until `create_upload_link` goes away there are 19 tools.
-6. `manage_mail` with `delete`.
+6. `manage_mail` with `delete`. This is built.
 
 Finding a card by its kind, and `upload_file` with the link, are pull requests apart, at any time.
 
