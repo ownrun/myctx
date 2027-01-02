@@ -3027,7 +3027,7 @@ async fn shutdown_during_an_abort(env: &TestServer, fixture: UploadFixture) -> R
     tokio::time::timeout(Duration::from_secs(30), worker).await?;
     assert!(*stop.borrow());
     assert_eq!(fixture.mock_s3.request_count(), 1);
-    // The first request was acknowledged, but neither its follow-up deletion nor the next abort ran.
+    // The first abort was acknowledged. The deletion and the second abort can wait.
     let released: bool = sqlx::query_scalar(
         "SELECT ticket IS NULL AND request_id IS NULL FROM mcp.maintenance",
     )
@@ -3041,11 +3041,9 @@ async fn shutdown_during_an_abort(env: &TestServer, fixture: UploadFixture) -> R
 
 async fn one_lost_answer_stops_the_sweep(env: &TestServer, fixture: UploadFixture) -> Result<()> {
     prepare_aborts(env, &fixture).await?;
-    fixture.mock_s3.inject_next_error(
-        StatusCode::BAD_GATEWAY,
-        "",
-        "the proxy lost the answer",
-    );
+    fixture
+        .mock_s3
+        .inject_next_error(StatusCode::BAD_GATEWAY, "", "lost reply");
     let _second = tracing::Dispatch::new(NoSubscriber::new());
     let (logs, writer) = std::io::pipe()?;
     let logged = tokio::task::spawn_blocking(move || std::io::read_to_string(logs));
@@ -3061,7 +3059,8 @@ async fn one_lost_answer_stops_the_sweep(env: &TestServer, fixture: UploadFixtur
         .await;
     let logged = logged.await??;
     assert!(result.is_err(), "{result:?}");
-    assert!(logged.contains("sweeper AbortMultipartUpload failed"), "{logged}");
+    let warning = "sweeper AbortMultipartUpload failed";
+    assert!(logged.contains(warning), "{logged}");
     assert!(!logged.contains("sweeper could not postpone"), "{logged}");
     assert_eq!(fixture.mock_s3.request_count(), 1);
     let pending: bool = sqlx::query_scalar(
