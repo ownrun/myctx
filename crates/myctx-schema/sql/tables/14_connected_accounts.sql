@@ -25,7 +25,7 @@ CREATE TABLE ingest.connected_accounts (
   changes_explained_at timestamptz DEFAULT now(),
   -- A request may use any revision since the last change of server, login, owner or enabled flag.
   requests_since timestamptz DEFAULT '-infinity' NOT NULL,
-  -- When the person saw that assistants may also upload files and ask to move items to the trash.
+  -- When the person saw that assistants may ask to move mails to the trash.
   account_changes_explained_at timestamptz DEFAULT now()
 );
 CREATE INDEX idx_ingest_connected_accounts_due ON ingest.connected_accounts (next_sync_at NULLS FIRST) WHERE enabled;

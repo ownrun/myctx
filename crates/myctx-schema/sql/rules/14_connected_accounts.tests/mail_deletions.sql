@@ -15,6 +15,9 @@ DECLARE
   keys text[];
   question uuid;
   another uuid;
+  original uuid;
+  archived uuid[] := ARRAY[uuidv7(), uuidv7()];
+  with_kept text;
   first uuid := uuidv7();
   last_mail uuid := uuidv7();
   chosen uuid[] := ARRAY[first, NULL, last_mail];
@@ -48,6 +51,9 @@ BEGIN
   PERFORM pg_temp.assistant(alice, 'app');
   PERFORM pg_temp.same('no direct move to trash', pg_temp.refusal(format(
     'SELECT context.begin_mail_changes(%L, ''delete'', %L, %L, NULL, %L, 60)', box, chosen, keys, mails)), '42501');
+  PERFORM pg_temp.console(alice);
+  original := context.add_record('document', 'trash_alice', 'Ticket', p_key => keys[2]);
+  PERFORM pg_temp.assistant(alice, 'app');
   EXECUTE ask INTO answer;
   question := answer.request_id;
   PERFORM pg_temp.same('a question', answer.status, 'pending');
@@ -70,6 +76,14 @@ BEGIN
   ASSERT context.answer_request(question, true) IS NULL, 'a generic click allowed it';
   PERFORM pg_temp.same('no empty selection', pg_temp.refusal(format(
     'SELECT context.claim_mail_delete(%L, ARRAY[NULL,NULL,NULL]::uuid[], ''{}'', ''{}'', 60)', question)), '22023');
+  with_kept := format('SELECT context.claim_mail_delete(%L, ARRAY[NULL,uuidv7(),NULL], ARRAY[%L::bytea], ''{}'', 60)',
+    question, sealed);
+  PERFORM pg_temp.sensitive(original);
+  PERFORM pg_temp.same('original became sensitive', pg_temp.attempt(with_kept), 'original_no_longer_available');
+  PERFORM pg_temp.sensitive(original, false);
+  PERFORM context.move_to_trash(original, 3, 30);
+  PERFORM pg_temp.same('original went to the trash', pg_temp.attempt(with_kept), 'original_no_longer_available');
+  ASSERT EXISTS (SELECT FROM context.action_requests q WHERE q.id = question AND context.request_open(q)), 'lost the question';
   RESET ROLE;
   INSERT INTO ingest.mail_changes (id, connected_account_id, action, external_key, sealed, runs_until)
   VALUES (uuidv7(), box, 'archive', keys[1], sealed, now() + interval '1 minute');
@@ -77,8 +91,14 @@ BEGIN
   PERFORM pg_temp.same('a move is in progress', pg_temp.refusal(claim), '55P03');
   RESET ROLE;
   UPDATE ingest.mail_changes SET state = 'failed', runs_until = NULL WHERE connected_account_id = box;
+  INSERT INTO ingest.mail_changes (id, connected_account_id, action, external_key, sealed, state) VALUES
+    (archived[1], box, 'archive', keys[1], sealed, 'done'),
+    (archived[2], box, 'archive', keys[3], sealed, 'done');
   SET LOCAL ROLE myctx_request;
-  ASSERT context.claim_mail_delete(question, chosen, mails, '{}', 60), 'the owner could not click';
+  PERFORM pg_temp.same('wrong mail in the archive', pg_temp.refusal(format(
+    'SELECT context.claim_mail_delete(%L, %L, %L, ''{}'', 60, %L)',
+    question, chosen, mails, ARRAY[archived[2], archived[1]])), '22023');
+  ASSERT context.claim_mail_delete(question, chosen, mails, '{}', 60, archived), 'could not choose only available mails';
   ASSERT NOT context.claim_mail_delete(question, chosen, mails, '{}', 60), 'a second click worked';
   ASSERT context.answer_request(question, false) IS NULL, 'denied an action already started';
   ASSERT (SELECT count(*) FROM ingest.mail_changes WHERE state = 'unknown' AND action = 'delete') = 2, 'wrong number of changes';
@@ -88,10 +108,14 @@ BEGIN
   SELECT * INTO STRICT answer FROM context.mail_delete_answer(question);
   ASSERT answer.mail_changes IS NOT DISTINCT FROM chosen, 'wrong order or lost kept mail';
   PERFORM context.end_mail_changes(ARRAY[first, last_mail], ARRAY['done', 'done'], mails);
-  ASSERT NOT EXISTS (SELECT FROM ingest.mail_changes WHERE state = 'done'), 'an assistant could finish the call';
+  ASSERT NOT EXISTS (SELECT FROM ingest.mail_changes WHERE state = 'done' AND action = 'delete'), 'an assistant could finish the call';
   PERFORM pg_temp.console(alice);
   PERFORM context.end_mail_changes(ARRAY[first, last_mail], ARRAY['done', 'failed'], mails);
   PERFORM context.end_mail_changes(ARRAY[first, last_mail], ARRAY['failed', 'done'], mails);
+  ASSERT (SELECT array_agg(c.id) FROM ingest.mail_changes c
+    WHERE c.id = ANY(archived) AND NOT EXISTS (
+      SELECT FROM ingest.mail_changes later WHERE later.undoes = c.id AND later.state = 'done')) = ARRAY[archived[2]],
+    'only a successful deletion can retire an archive move';
   PERFORM pg_temp.assistant(alice, 'app');
   SELECT * INTO STRICT answer FROM context.mail_delete_answer(question);
   ASSERT answer.mail_changes IS NOT DISTINCT FROM chosen, 'repeated poll changed the result';
