@@ -447,6 +447,7 @@ async fn only_the_ticked_mails_go_to_the_trash_after_a_click() -> Result<()> {
         .wait_for()
         .await?;
     let row = page.locator(".question-record").filter_has_text("Receipt");
+    row.get_by_text("Mail 2. Receipt").wait_for().await?;
     row.get_by_text("Offers, old").wait_for().await?;
     row.get_by_text("shop@example.com").wait_for().await?;
     let checks = page.locator(".question-record input");

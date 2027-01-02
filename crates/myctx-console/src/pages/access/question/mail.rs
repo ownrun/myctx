@@ -127,7 +127,7 @@ pub(super) fn MailDeleteForm(
                 <p>"This changes the mailbox "<bdi>{account.clone()}</bdi>". Copies saved in myctx stay as they are."</p>
                 <p class="question-lasting">"Uncheck any mail you want to keep. Your mailbox may empty its trash automatically."</p>
                 <div class="question-records">
-                    {rows.get_value().into_iter().map(|(mail, on)| mail_row(mail, on, busy)).collect_view()}
+                    {rows.get_value().into_iter().enumerate().map(|(index, (mail, on))| mail_row(index + 1, mail, on, busy)).collect_view()}
                 </div>
                 <p aria-live="polite">{move || format!("{} selected", selected.get().len())}</p>
                 <p class="question-note">"If you deny this, this assistant cannot ask to move any mail from this mailbox to the trash for one day."</p>
@@ -151,7 +151,12 @@ pub(super) fn MailDeleteForm(
     }
 }
 
-fn mail_row(mail: MailToDeleteView, on: RwSignal<bool>, busy: RwSignal<bool>) -> impl IntoView {
+fn mail_row(
+    number: usize,
+    mail: MailToDeleteView,
+    on: RwSignal<bool>,
+    busy: RwSignal<bool>,
+) -> impl IntoView {
     let date = mail
         .date
         .map(format_day_time_ts)
@@ -176,7 +181,7 @@ fn mail_row(mail: MailToDeleteView, on: RwSignal<bool>, busy: RwSignal<bool>) ->
                         on:change=move |ev| on.set(event_target_checked(&ev))
                     />
                     <span class="question-name">
-                        <strong><bdi>{subject}</bdi></strong>
+                        <strong>{format!("Mail {number}. ")}<bdi>{subject}</bdi></strong>
                         <small>"From "<bdi>{sender}</bdi></small><br/>
                         <small>"In "<bdi>{mail.folder.into_inner()}</bdi>" - "{date}</small>
                     </span>
