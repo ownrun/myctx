@@ -10,6 +10,7 @@ use myctx_transfers::download::StoredFile;
 use myctx_transfers::{FileTransfers, TransferError, TransferSlot};
 use myctx_types::BlobError;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
+use tokio::sync::mpsc;
 use tokio_util::io::ReaderStream;
 use tracing::Instrument as _;
 
@@ -183,29 +184,48 @@ fn build_range_not_satisfiable_response(total_size: u64) -> Response {
 /// `Content-Range` when serving a partial `206` byte range. The reader and permit are released
 /// when the body ends, the client disconnects, or the client accepts no chunk for
 /// `DOWNLOAD_IDLE_TIMEOUT`.
-fn streaming_blob_response<R>(
+fn streaming_blob_response(
     status: StatusCode,
-    reader: R,
+    reader: impl AsyncRead + Send + Unpin + 'static,
     permit: TransferSlot,
     content_range: Option<(u64, u64, u64)>,
-) -> Response
-where
-    R: AsyncRead + Send + Unpin + 'static,
-{
+) -> Response {
+    let mut rx = download_chunks(reader, permit);
+    let body_stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
+    let mut resp = (status, Body::from_stream(body_stream)).into_response();
+    if let Some((start, end_inclusive, total_size)) = content_range
+        && let Ok(cr) =
+            HeaderValue::from_str(&format!("bytes {start}-{end_inclusive}/{total_size}"))
+    {
+        resp.headers_mut().insert(header::CONTENT_RANGE, cr);
+    }
+    resp
+}
+
+fn download_chunks(
+    reader: impl AsyncRead + Send + Unpin + 'static,
+    permit: TransferSlot,
+) -> mpsc::Receiver<std::io::Result<Bytes>> {
     // hyper stops polling a body whose client stopped reading, so a timer inside the body never
     // fires. The reader and permit live in this task instead; the body only drains the channel.
     // shortcut: the stalled socket itself stays open, closing it needs a listener write timeout.
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(1);
+    // One chunk and one reserved place for the timeout error. Even if the client never reads
+    // the last chunk, sending the error must not keep the task alive.
+    let (tx, rx) = mpsc::channel(2);
     tokio::spawn(
         async move {
+            let _permit = permit;
+            let Ok(on_timeout) = tx.reserve().await else {
+                return;
+            };
             let mut chunks = ReaderStream::with_capacity(reader, DOWNLOAD_CHUNK_BYTES);
-            let stalled = loop {
+            loop {
                 let next = tokio::select! {
                     biased;
-                    () = tx.closed() => break false,
+                    () = tx.closed() => return,
                     next = chunks.next() => next,
                 };
-                let Some(chunk) = next else { break false };
+                let Some(chunk) = next else { return };
                 let chunk = chunk.map_err(|err| {
                     let kind = err.kind();
                     let error = format!("{:#}", anyhow::Error::from(err));
@@ -218,39 +238,19 @@ where
                 });
                 match tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, tx.send(chunk)).await {
                     Ok(Ok(())) => {}
-                    Ok(Err(_)) => break false,
-                    Err(_) => break true,
-                }
-            };
-            drop(chunks);
-            drop(permit);
-            if stalled {
-                tracing::warn!("download stalled; blob reader and transfer permit released");
-                // Ends the body with an error if the client reads again, so a cut download is
-                // never taken for a complete file.
-                if tx
-                    .send(Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "download stalled",
-                    )))
-                    .await
-                    .is_err()
-                {
-                    tracing::debug!("stream receiver closed before error delivery");
+                    Ok(Err(_)) => return,
+                    Err(_) => break,
                 }
             }
+            tracing::warn!("download stalled; blob reader and transfer permit released");
+            on_timeout.send(Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "download stalled",
+            )));
         }
         .in_current_span(),
     );
-    let body_stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
-    let mut resp = (status, Body::from_stream(body_stream)).into_response();
-    if let Some((start, end_inclusive, total_size)) = content_range
-        && let Ok(cr) =
-            HeaderValue::from_str(&format!("bytes {start}-{end_inclusive}/{total_size}"))
-    {
-        resp.headers_mut().insert(header::CONTENT_RANGE, cr);
-    }
-    resp
+    rx
 }
 
 #[cfg(test)]
