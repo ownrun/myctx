@@ -25,14 +25,12 @@ pub struct LocalQualifyArgs {
 }
 
 pub async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
-    let store_name = StoreName::parse_strict(&args.store)
-        .map_err(|e| anyhow::anyhow!("invalid --store {:?}: {e}", args.store))?;
+    let store_name = StoreName::parse_strict(&args.store).context("invalid --store")?;
     // Works pre-init (bootstrap mode), post-init, and on legacy-read-only stores without age identities.
     let store = Config::load_for_s3_qualify(&store_name)?;
     let probe_prefix = match args.prefix {
         Some(ref raw) => {
-            let validated = S3Prefix::try_new(raw)
-                .map_err(|e| anyhow::anyhow!("invalid --prefix {raw:?}: {e}"))?;
+            let validated = S3Prefix::try_new(raw).context("invalid --prefix")?;
             validated.as_str().to_string()
         }
         None => store.prefix.join_key("_qualify"),
@@ -59,8 +57,7 @@ pub async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
 }
 
 pub fn cmd_local_qualify(args: LocalQualifyArgs) -> Result<()> {
-    let store_name = StoreName::parse_strict(&args.store)
-        .map_err(|e| anyhow::anyhow!("invalid --store {:?}: {e}", args.store))?;
+    let store_name = StoreName::parse_strict(&args.store).context("invalid --store")?;
     let bundle = Config::load_for_local_qualify(&store_name)?;
     let report = qualify_local_store(&bundle.blob_dir, bundle.is_encrypted)?;
     println!(
