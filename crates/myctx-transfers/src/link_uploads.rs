@@ -368,7 +368,7 @@ impl ReservedUpload<'_> {
         self.transfers.begin_upload(caller, place).await
     }
 
-    /// As [`FileTransfers::publish`]. Only this uses up the link.
+    /// As [`FileTransfers::publish`].
     pub async fn publish(
         &self,
         file: ReceivedFile,

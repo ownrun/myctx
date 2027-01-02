@@ -92,7 +92,7 @@ pub async fn read_bounded_multipart_text_field(
 pub enum UploadMimePolicy {
     /// The page of a link takes only known types, whatever the browser says. A file without a name is called "upload".
     SniffedAllowlist,
-    /// A file needs a name, and its type is what the client says.
+    /// A file needs a name. Use its first bytes when the declared type is missing or generic.
     Declared(AllowedTypes),
 }
 

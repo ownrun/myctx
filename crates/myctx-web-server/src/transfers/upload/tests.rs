@@ -8,6 +8,7 @@ use axum::extract::{Multipart, State};
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
+use myctx_database::db::DbPools;
 use myctx_database::{Caller, Database, ServiceError};
 use myctx_sealing::Keys;
 use myctx_transfers::FileStore;
@@ -20,7 +21,7 @@ use uuid::Uuid;
 use super::*;
 use crate::error::HttpError as _;
 use crate::http::api_json;
-use crate::test_support::{lazy_pools, test_file_options};
+use crate::test_support::test_file_options;
 use crate::transfers::form::{MAX_DESCRIPTION_BYTES, map_multipart_rejection};
 
 fn somewhere() -> UploadPlace {
@@ -197,7 +198,16 @@ fn transfers_to(
     max_blob_bytes: u64,
     strict: bool,
 ) -> anyhow::Result<Arc<FileTransfers>> {
-    let pools = lazy_pools("postgres://myctx_mcp:pw@127.0.0.1:1/context")?;
+    // Fail quickly when the test tries to publish without a database.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(200))
+        .connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:1/context")?;
+    let pools = DbPools::from_pools(
+        pool.clone(),
+        pool,
+        Duration::from_secs(5),
+        Duration::from_secs(30),
+    );
     let options = FileOptions {
         max_blob_bytes,
         multipart_strict_mime_allowlist: strict,
