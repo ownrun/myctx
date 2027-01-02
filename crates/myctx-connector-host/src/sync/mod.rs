@@ -36,7 +36,7 @@ pub use import::{
 pub use item::account_of_item;
 pub use mail_changes::ChangedMail;
 pub use mail_deletions::{AskedMail, AskedMailDelete, MailDelete, MailDeleteResult};
-pub use mail_drafts::{DraftFor, DraftOutcome, NewDraft};
+pub use mail_drafts::{AskedMailSend, DraftFor, DraftOutcome, NewDraft, OutgoingAccount};
 pub use management::TestFailure;
 use myctx_connector_api::{Connection, Connector, ConnectorError, Items, Limits, Login};
 use myctx_database::connected_accounts::audit::{

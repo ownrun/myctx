@@ -2,12 +2,12 @@ use myctx_console_api::access::{
     AccessChangedResponse, ActionsQuery, ActionsResponse, AgentApprovalsQuery,
     AgentApprovalsResponse, AgentLimitsRequest, AgentNameRequest, AgentRecordsQuery,
     AgentRecordsView, AgentView, AnswerQuestionRequest, AnswerQuestionResponse,
-    ApproveTrashRequest, ChangeAccessRequest, CircleEnvelope, CirclesListQuery,
-    CirclesListResponse, ConfirmCircleRequest, CreateCircleRequest, EndedApprovalsResponse,
-    InactiveAgentView, InviteCircleMemberRequest, LeaveRecordsRequest, MoveRecordsRequest,
-    MovedBackResponse, NewAgentDefaults, OpenQuestionView, OptionalReasonRequest, QuestionView,
-    RecordAgentView, RecordReadView, RemoveCircleMemberResponse, SetRoleRequest,
-    UpdateCircleRequest,
+    ApproveMailSendRequest, ApproveTrashRequest, ChangeAccessRequest, CircleEnvelope,
+    CirclesListQuery, CirclesListResponse, ConfirmCircleRequest, CreateCircleRequest,
+    EndedApprovalsResponse, InactiveAgentView, InviteCircleMemberRequest, LeaveRecordsRequest,
+    MailSendResponse, MoveRecordsRequest, MovedBackResponse, NewAgentDefaults, OpenQuestionView,
+    OptionalReasonRequest, QuestionView, RecordAgentView, RecordReadView,
+    RemoveCircleMemberResponse, SetRoleRequest, UpdateCircleRequest,
 };
 use myctx_console_api::connected_accounts::PasswordRequestView;
 use myctx_console_api::endpoint::EmptyJson;
@@ -67,6 +67,16 @@ impl ConsoleApi {
         req: &AnswerQuestionRequest,
     ) -> ApiCall<AnswerQuestionResponse> {
         self.call(ApiRequest::send(endpoints::ANSWER_QUESTION, id, req))
+    }
+
+    pub(crate) fn approve_mail_send(
+        &self,
+        id: QuestionUuid,
+        req: &ApproveMailSendRequest,
+    ) -> ApiCall<MailSendResponse> {
+        self.call(
+            ApiRequest::send(endpoints::APPROVE_MAIL_SEND, id, req).route_group(RouteGroup::Slow),
+        )
     }
 
     pub(crate) fn approve_mail_delete(

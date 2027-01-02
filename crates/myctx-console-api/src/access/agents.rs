@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, AgentId, AgentName, CircleName, ConnectedAccountName, QuestionUuid, RecordPrefix,
-    RecordUuid, Sha256Hex, SpaceName, StoredOidcIssuer, SyncPart,
+    AclRole, AgentId, AgentName, CircleName, ConnectedAccountName, MailChangeState, MailPreview,
+    QuestionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName, StoredOidcIssuer, SyncPart,
 };
 pub use myctx_types::{ApprovalTime, AuthScope, RecordKind, RecordLevel};
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,9 @@ pub struct QuestionView {
     /// The person chooses which of these mails to move. The ordinary answer can only deny it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail_delete: Option<MailDeleteView>,
+    /// Only for the owner. The assistant cannot answer its own request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_send: Option<MailSendView>,
     /// Files in a connected account, including their versions there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_delete: Option<FileDeleteView>,
@@ -154,6 +157,25 @@ pub struct QuestionView {
     /// The person allowed to show a secret before, and the assistant did not get it yet. They can still deny it.
     #[serde(default)]
     pub allowed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailSendView {
+    pub connected_account: ConnectedAccountName,
+    pub seen: Sha256Hex,
+    pub preview: MailPreview,
+}
+
+/// The form can confirm only the sealed message the owner reviewed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveMailSendRequest {
+    pub seen: Sha256Hex,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailSendResponse {
+    pub state: MailChangeState,
 }
 
 /// The exact list the assistant asked to move to the trash of this mailbox.
@@ -312,6 +334,22 @@ pub struct EndedApprovalsResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_send_click_cannot_supply_any_part_of_the_message() {
+        let seen = "b".repeat(64);
+        [
+            serde_json::json!({}),
+            serde_json::json!({"seen": "yes"}),
+            serde_json::json!({"seen": seen, "text": "different"}),
+            serde_json::json!({"seen": seen, "to": ["other@example.com"]}),
+            serde_json::json!({"seen": seen, "selected": [0]}),
+        ]
+        .into_iter()
+        .for_each(|body| {
+            assert!(serde_json::from_value::<ApproveMailSendRequest>(body).is_err());
+        });
+    }
 
     #[test]
     fn moving_to_trash_needs_a_digest_and_positions_and_cannot_choose_a_folder() {

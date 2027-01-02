@@ -80,8 +80,8 @@ impl MailSubject {
 pub const MAX_MAIL_ADDRESSES: usize = 50;
 
 /// What the owner reads before sending one mail. Only for the owner and the encrypted question.
-/// No Debug because it names the recipients and the subject.
-#[derive(Serialize, Deserialize)]
+/// The console needs Debug for its response type. Keep all fields out of it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MailPreview {
     pub from: MailAddress,
@@ -90,6 +90,12 @@ pub struct MailPreview {
     pub subject: Option<MailSubject>,
     #[serde(serialize_with = "myctx_secret::expose_in_json")]
     pub text: RecordText,
+}
+
+impl std::fmt::Debug for MailPreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailPreview").finish_non_exhaustive()
+    }
 }
 
 /// The settings of one mailbox, without its login. They are saved as JSON, so the names of the fields must stay.

@@ -46,7 +46,7 @@ pub struct MailToSend {
 }
 
 pub struct MailSend {
-    pub connected_account_id: ConnectedAccountUuid,
+    pub route: MailRoute,
     pub seen: Sha256Hex,
     pub preview: MailPreview,
 }
@@ -216,7 +216,7 @@ pub async fn open_mail_send(
     id: QuestionUuid,
 ) -> Result<Option<MailSend>, ServiceError> {
     Ok(pending(db, caller, id).await?.map(|request| MailSend {
-        connected_account_id: request.mail.route.account,
+        route: request.mail.route,
         seen: request.seen,
         preview: request.mail.preview,
     }))

@@ -560,6 +560,7 @@
 .question small, .question-note, .question-state, .question-app { font-size: 13px; color: var(--muted); }
 .question-state { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
 .question-state strong { color: var(--warn); font-weight: 600; }
+.question-mail { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .question-why { padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-subtle); }
 .question-lasting { padding: 12px 14px; border: 1px solid var(--warn); border-radius: var(--radius-sm); }
 .question-password { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }

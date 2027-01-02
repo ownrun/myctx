@@ -110,6 +110,9 @@ endpoints! {
     pub const ANSWER_QUESTION:
         Endpoint<QuestionUuid, (), AnswerQuestionRequest, AnswerQuestionResponse> =
         Endpoint::post("/api/questions/{id}");
+    pub const APPROVE_MAIL_SEND:
+        Endpoint<QuestionUuid, (), ApproveMailSendRequest, MailSendResponse> =
+        Endpoint::post("/api/questions/{id}/send");
     pub const APPROVE_MAIL_DELETE:
         Endpoint<QuestionUuid, (), ApproveTrashRequest, EmptyJson> =
         Endpoint::post("/api/questions/{id}/trash");

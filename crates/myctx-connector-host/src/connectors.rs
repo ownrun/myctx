@@ -4,11 +4,14 @@ use anyhow::Context as _;
 use myctx_connector_api::{Connector, Settings};
 use myctx_connector_imap::MailConnector;
 use myctx_database::connected_accounts::record;
-use myctx_types::ConnectorKind;
+use myctx_types::{ConnectedAccountUuid, ConnectorKind, UserId};
 use serde_json::Value;
 
 use crate::accounts::ConnectedAccountRecord;
 use crate::error::ConnectedAccountError;
+use crate::sync::OutgoingAccount;
+
+type Outgoing = dyn Fn(UserId, ConnectedAccountUuid) -> Option<OutgoingAccount> + Send + Sync;
 
 /// The systems that this server can connect to. The program that starts the server makes the list.
 #[derive(Clone)]
@@ -16,6 +19,7 @@ pub struct Connectors {
     systems: Arc<[Arc<dyn Connector>]>,
     /// The one of `systems` for mailboxes, for what no other system can do.
     mail: Option<Arc<MailConnector>>,
+    pub(crate) outgoing: Option<Arc<Outgoing>>,
 }
 
 impl Connectors {
@@ -24,6 +28,7 @@ impl Connectors {
         Self {
             systems: systems.into_iter().collect(),
             mail: None,
+            outgoing: None,
         }
     }
 
@@ -34,7 +39,18 @@ impl Connectors {
         Self {
             systems: others.chain([mail.clone() as _]).collect(),
             mail: Some(mail),
+            outgoing: self.outgoing,
         }
+    }
+
+    /// The server can supply a separate local lookup of owner-configured outgoing accounts.
+    /// It must never connect or sign in. No server installs a lookup by default.
+    pub fn with_outgoing(
+        mut self,
+        lookup: impl Fn(UserId, ConnectedAccountUuid) -> Option<OutgoingAccount> + Send + Sync + 'static,
+    ) -> Self {
+        self.outgoing = Some(Arc::new(lookup));
+        self
     }
 
     /// Read settings that are saved in the database.
