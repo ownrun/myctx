@@ -61,25 +61,34 @@ pub enum PasswordForAssistant {
 const ITEM_CHANGED: &str =
     "The item changed since the assistant asked. The assistant has to ask again.";
 
-/// A request with what it would change now, and the secret, if it is about one that an assistant can still get. Without
-/// `sync`, this server has no connected accounts.
+/// A request on its page, with what it would change now.
+pub enum OpenRequest {
+    Change(Request),
+    Secret(Request, Box<ListedSecret>),
+    /// It is about a secret that an assistant cannot get any more, so the person can only deny it.
+    SecretGone(Request),
+}
+
+/// Without `sync`, this server has no connected accounts.
 pub async fn open_request(
     sync: Option<&ConnectedAccountSyncEngine>,
     database: &Database,
     caller: &Caller,
     id: QuestionUuid,
-) -> Result<Option<(Request, Option<ListedSecret>)>, ConnectedAccountError> {
+) -> Result<Option<OpenRequest>, ConnectedAccountError> {
     let Some(mut request) = changes::open_request(database, caller, id).await? else {
         return Ok(None);
     };
     let AssistantAction::ShowPassword(asked) = &request.action else {
-        return Ok(Some((request, None)));
+        return Ok(Some(OpenRequest::Change(request)));
     };
-    let secret = still_listed(sync, caller, asked).await?;
-    if secret.is_none() {
-        request.change = None;
-    }
-    Ok(Some((request, secret)))
+    Ok(Some(match still_listed(sync, caller, asked).await? {
+        Some(secret) => OpenRequest::Secret(request, Box::new(secret)),
+        None => {
+            request.change = None;
+            OpenRequest::SecretGone(request)
+        }
+    }))
 }
 
 /// [`changes::answer_request`], but nobody can allow a secret that an assistant cannot get any more.

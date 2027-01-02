@@ -44,7 +44,8 @@ use myctx_transfers::FileStore;
 use myctx_types::{ConnectedAccountUuid, ConnectorKind, UserId};
 pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 pub use password_requests::{
-    PasswordAnswer, PasswordForAssistant, PasswordRequest, answer_request, open_request,
+    OpenRequest, PasswordAnswer, PasswordForAssistant, PasswordRequest, answer_request,
+    open_request,
 };
 pub use passwords::{ListedSecret, SavedPasswordList, SecretToAsk};
 pub use preview::PreviewOutcome;

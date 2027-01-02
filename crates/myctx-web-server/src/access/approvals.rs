@@ -67,10 +67,10 @@ async fn get_question(
         return Ok(no_cache_json(&question_view(question)));
     }
     let caller = session.caller().with_reason("Looked at a request");
-    let (request, secret) = open_request(sync(&state), &state.database, &caller, id)
+    let request = open_request(sync(&state), &state.database, &caller, id)
         .await?
         .ok_or_else(no_question)?;
-    Ok(no_cache_json(&request_view(request, secret)?))
+    Ok(no_cache_json(&request_view(request)?))
 }
 
 /// Missing if this server has no connected accounts.
