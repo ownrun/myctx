@@ -113,7 +113,7 @@ pub(super) fn MailDeleteForm(
             return view! {
                 <section class="question">
                     <h2 tabindex="-1" node_ref=focus_when_shown()>{title}</h2>
-                    <p><RouteLink route=actions.clone() on_navigate>"What assistants did"</RouteLink></p>
+                    <p>"Check the results in "<RouteLink route=actions.clone() on_navigate>"What assistants did"</RouteLink>"."</p>
                 </section>
             }.into_any();
         }

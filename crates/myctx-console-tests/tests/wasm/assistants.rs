@@ -458,6 +458,7 @@ async fn only_the_ticked_mails_go_to_the_trash_after_a_click() -> Result<()> {
     assert!(answers.lock().await.is_empty());
     send.click().await?;
     page.get_by_text("Move approved").wait_for().await?;
+    page.get_by_text("Check the results in").wait_for().await?;
     assert_eq!(
         *moves.lock().await,
         vec![ApproveMailDeleteRequest {
