@@ -16,7 +16,7 @@ use crate::schema::transfers::{
 };
 use crate::schema::{parse_opt_timestamp, parse_opt_uuid};
 use crate::tools::transfers::of_transfer;
-use crate::tools::{ToolDeps, json_success, reject_if, require_scopes};
+use crate::tools::{ToolDeps, json_success, require_scopes};
 
 /// Where a tool wants to put a file, as it came in.
 struct Place<'a> {
@@ -26,16 +26,11 @@ struct Place<'a> {
     sensitive: Option<bool>,
     space: Option<&'a str>,
     prefix: Option<&'a str>,
-    has_text: bool,
     details: NewFileDetails,
 }
 
 fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, ServiceError> {
     require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
-    reject_if(
-        place.replace_file_id.is_some() && (place.has_text || place.sensitive.is_some()),
-        "A new version keeps the description of the file and stays as sensitive as it is. Leave out `text` and `sensitive`.",
-    )?;
     let replace = FileToReplace::parse(
         parse_opt_uuid(place.replace_file_id, "replace_file_id")?,
         place.expected_revision,
@@ -56,7 +51,7 @@ fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, Servi
     Ok(PlaceRequest {
         space: SpaceName::try_optional(place.space)?,
         prefix: place.prefix.map(RecordPrefix::try_new).transpose()?,
-        sensitive: place.sensitive.unwrap_or(false),
+        sensitive: place.sensitive,
         attach_to,
         details: place.details,
         replace,
@@ -77,7 +72,6 @@ pub(crate) async fn create_upload_link(
             sensitive: input.sensitive,
             space: input.space.as_deref(),
             prefix: input.prefix.as_deref(),
-            has_text: input.text.is_some(),
             details: NewFileDetails {
                 title: input.title.map(RecordTitle::try_new).transpose()?,
                 tags: input.tags.unwrap_or_default(),
@@ -88,6 +82,7 @@ pub(crate) async fn create_upload_link(
         },
     )?;
     let description = RecordText::try_entered(input.text.unwrap_or_default().trim())?;
+    request.check_description(&description)?;
     let reason = AuditReason::try_new(&input.reason)?;
     let replace_file_id = request.replace.map(|replace| replace.file);
 
@@ -152,7 +147,6 @@ pub(crate) async fn upload_file(
             sensitive: input.sensitive,
             space: input.space.as_deref(),
             prefix: input.prefix.as_deref(),
-            has_text: input.text.is_some(),
             details: NewFileDetails {
                 title: input.title.map(RecordTitle::try_new).transpose()?,
                 tags: input.tags.unwrap_or_default(),

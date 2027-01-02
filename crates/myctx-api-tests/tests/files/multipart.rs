@@ -3170,6 +3170,34 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
 
     let second = make_pdf_payload(6 * MIB, 2);
     let init = json!({"filename": "x.pdf", "total_size_bytes": second.len(), "mime_type": "application/pdf"});
+    // A new version keeps the description of the file. Another one is refused here, before any part is sent.
+    let mut described = init.clone();
+    described["description"] = json!("Another");
+    let refused = env
+        .http
+        .post(format!("{url}/multipart/init"))
+        .json(&described)
+        .send()
+        .await?;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let refused = refused.text().await?;
+    assert!(
+        refused.contains("keeps the description of the file"),
+        "{refused}"
+    );
+    described["replace_file_id"] = file.clone();
+    described["expected_revision"] = json!(1);
+    let init_url = "/api/content/files/multipart/init";
+    let refused = alice
+        .post(init_url, described, StatusCode::BAD_REQUEST)
+        .await?;
+    assert!(
+        refused
+            .to_string()
+            .contains("keeps the description of the file"),
+        "{refused}"
+    );
+    // The link still works.
     let started = env
         .http
         .post(format!("{url}/multipart/init"))

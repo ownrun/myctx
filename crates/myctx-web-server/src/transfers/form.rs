@@ -230,8 +230,10 @@ pub struct MultipartUploadOpts<'a> {
     pub reject_unnamed_fields: bool,
     /// Accept an optional `reason` text field.
     pub allow_reason: bool,
-    /// Accept an optional `details` field with JSON for a file that goes here.
-    pub place: Option<&'a UploadPlace>,
+    /// Where the file goes.
+    pub place: &'a UploadPlace,
+    /// Accept an optional `details` field with JSON for a new file.
+    pub allow_details: bool,
     /// `400` body returned when a second `file` part arrives.
     pub duplicate_file_message: &'static str,
 }
@@ -353,7 +355,11 @@ pub async fn parse_and_stage_multipart_upload(
                         &mut description,
                         next_field,
                         "description",
-                        |text| Ok(RecordText::try_entered(text.trim())?),
+                        |text| {
+                            let text = RecordText::try_entered(text.trim())?;
+                            opts.place.check_description(&text)?;
+                            Ok(text)
+                        },
                         max_bytes,
                     )
                     .await?;
@@ -372,13 +378,14 @@ pub async fn parse_and_stage_multipart_upload(
                     )
                     .await?;
                 }
-                "details" if let Some(target) = opts.place => {
+                "details" if opts.allow_details => {
                     read_unique_text_field(
                         &mut place,
                         next_field,
                         "details",
                         |text| {
-                            Ok(target
+                            Ok(opts
+                                .place
                                 .clone()
                                 .with_details(file_details(parse_details(text)?))?)
                         },

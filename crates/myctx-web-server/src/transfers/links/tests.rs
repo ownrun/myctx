@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_database::ServiceError;
+use myctx_database::records::files::place::UploadPlace;
 use myctx_transfers::{FileStore, TransferError};
 use myctx_types::{SpaceName, UploadFilename, Username, VersionUuid};
 
@@ -408,6 +409,9 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
                 async move {
                     match parse_and_stage_gateway_multipart(
                         &store,
+                        &UploadPlace::Replace {
+                            version: VersionUuid::now_v7(),
+                        },
                         multipart,
                         Default::default(),
                         max_bytes,
