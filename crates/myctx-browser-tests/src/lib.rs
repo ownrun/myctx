@@ -1,3 +1,5 @@
 //! Does the console work with a real server?
 //!
-//! `myctx-console-tests` has the code that controls the browser, and the tests with a fake server.
+//! Never knows: How the browser control protocol works.
+//!
+//! `myctx-console-tests` controls the browser and tests the console with a fake server.

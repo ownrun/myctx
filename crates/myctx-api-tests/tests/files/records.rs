@@ -144,12 +144,12 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     // A link knows nothing about sharing, so the assistant hears it when it makes the link.
     let family = json!({"members": [], "circles": ["family"]});
     let place = json!({"document_id": id, "reason": "test"});
-    let link = env.tool_ok(&jwt, "create_upload_link", place).await?;
+    let link = env.tool_ok(&jwt, "upload_file", place).await?;
     assert_eq!(link["cannot_see"], family);
     let sent = created(put(env, &link, "d.txt", "d").await?).await?;
     assert!(sent["cannot_see"].is_null(), "{sent}");
     let place = json!({"document_id": id, "space": "family", "reason": "test"});
-    let link = env.tool_ok(&jwt, "create_upload_link", place).await?;
+    let link = env.tool_ok(&jwt, "upload_file", place).await?;
     assert!(link.get("cannot_see").is_none(), "{link}");
     // Whoever opens the link learns where the file goes and who can open it there.
     let page = env.http.get(json_str(&link, "upload_url")?).send().await?;
@@ -190,13 +190,8 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     // A space that the caller cannot add to is refused before any bytes are stored.
     let before = count_disk_blobs(&env.blob_dir);
     let theirs = json!({"space": env.bob_role, "reason": "test"});
-    env.tool_err(
-        &jwt,
-        "create_upload_link",
-        theirs.clone(),
-        "SPACE_ACCESS_DENIED",
-    )
-    .await?;
+    env.tool_err(&jwt, "upload_file", theirs.clone(), "SPACE_ACCESS_DENIED")
+        .await?;
     let mut args = theirs;
     args["filename"] = json!("c.txt");
     args["content_text"] = json!("not stored");
@@ -213,23 +208,18 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
         .await?;
     let ask = json!({"edit_ids": [passport], "reason": "attach a scan"});
     let link = json!({"document_id": passport, "reason": "test"});
-    env.tool_err(
-        &jwt,
-        "create_upload_link",
-        link.clone(),
-        "APPROVAL_REQUIRED",
-    )
-    .await?;
+    env.tool_err(&jwt, "upload_file", link.clone(), "APPROVAL_REQUIRED")
+        .await?;
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice.answer(&asked, Some(ApprovalTime::TenMinutes)).await?;
     let scan = add(&jwt, json!({"document_id": passport})).await?;
     assert_eq!(scan["sensitive"], true);
-    let link = env.tool_ok(&jwt, "create_upload_link", link).await?;
+    let link = env.tool_ok(&jwt, "upload_file", link).await?;
     let scan = created(put(env, &link, "scan.txt", "a scan").await?).await?;
     let path = format!("/api/content/records/{}", json_str(&scan, "file_id")?);
     assert_eq!(alice.get_json(&path).await?["sensitive"], true);
     let link = json!({"sensitive": true, "reason": "test"});
-    let link = env.tool_ok(&jwt, "create_upload_link", link).await?;
+    let link = env.tool_ok(&jwt, "upload_file", link).await?;
     let codes = created(put(env, &link, "codes.txt", "codes").await?).await?;
     let path = format!("/api/content/records/{}", json_str(&codes, "file_id")?);
     assert_eq!(alice.get_json(&path).await?["sensitive"], true);
@@ -261,7 +251,7 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
     });
     let direct = env.tool_ok(&jwt, "upload_file", with(args)?).await?;
     let args = json!({"text": text, "reason": "test"});
-    let link = env.tool_ok(&jwt, "create_upload_link", with(args)?).await?;
+    let link = env.tool_ok(&jwt, "upload_file", with(args)?).await?;
     let linked = created(put(env, &link, "b.txt", "b").await?).await?;
     let mut given = with(json!({}))?;
     given["starts_on"] = json!("2026-02-01T00:00:00Z");
@@ -304,7 +294,7 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
     ] {
         let mut args = args;
         args["reason"] = json!("test");
-        env.tool_err(&jwt, "create_upload_link", args.clone(), "INVALID_INPUT")
+        env.tool_err(&jwt, "upload_file", args.clone(), "INVALID_INPUT")
             .await?;
         args["filename"] = json!("d.txt");
         args["content_text"] = json!("d");
@@ -356,7 +346,7 @@ pub async fn a_new_version_takes_no_description(env: &TestServer) -> Result<()> 
     // A blank text is none.
     let place =
         json!({"replace_file_id": id, "expected_revision": 1, "text": " ", "reason": "test"});
-    let link = env.tool_ok(&jwt, "create_upload_link", place).await?;
+    let link = env.tool_ok(&jwt, "upload_file", place).await?;
     const PDF: &[u8] = b"%PDF-1.7 signed";
     let before = count_disk_blobs(&env.blob_dir);
     let refused = async |response: Response| {
@@ -432,7 +422,7 @@ pub async fn a_new_version_takes_no_description(env: &TestServer) -> Result<()> 
     let described = json!({
         "replace_file_id": locked, "expected_revision": 1, "text": "Another", "reason": "test"
     });
-    env.tool_err(&jwt, "create_upload_link", described, "INVALID_INPUT")
+    env.tool_err(&jwt, "upload_file", described, "INVALID_INPUT")
         .await?;
     Ok(())
 }
@@ -446,7 +436,7 @@ pub async fn a_document_becomes_sensitive(env: &TestServer) -> Result<()> {
         .await?;
     let place =
         json!({"document_id": document, "text": "The number is on page 2", "reason": "test"});
-    let link = async || env.tool_ok(&jwt, "create_upload_link", place.clone()).await;
+    let link = async || env.tool_ok(&jwt, "upload_file", place.clone()).await;
     let old = link().await?;
     alice.set_sensitive(&document.to_string(), true).await?;
     allow(&alice, &jwt, "edit_ids", document).await?;
@@ -584,7 +574,7 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
         if !level.is_empty() {
             allow(&alice, &jwt, level, file).await?;
         }
-        env.tool_err(&jwt, "create_upload_link", link(1), "APPROVAL_REQUIRED")
+        env.tool_err(&jwt, "upload_file", link(1), "APPROVAL_REQUIRED")
             .await?;
         env.tool_err(&jwt, "upload_file", direct(1, "x"), "APPROVAL_REQUIRED")
             .await?;
@@ -598,7 +588,7 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
     assert_eq!(replaced["sensitive"], true);
 
     // The approval ends after the link was made. It opens again with a new approval.
-    let minted = env.tool_ok(&jwt, "create_upload_link", link(2)).await?;
+    let minted = env.tool_ok(&jwt, "upload_file", link(2)).await?;
     end_approvals(&alice).await?;
     let page = env
         .http
@@ -635,17 +625,15 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
 
     // A link names the version that it replaces.
     let revision = sharper["revision"].as_i64().context("revision")?;
-    env.tool_err(&jwt, "create_upload_link", link(2), "VERSION_CONFLICT")
+    env.tool_err(&jwt, "upload_file", link(2), "VERSION_CONFLICT")
         .await?;
-    let stale = env
-        .tool_ok(&jwt, "create_upload_link", link(revision))
-        .await?;
+    let stale = env.tool_ok(&jwt, "upload_file", link(revision)).await?;
     let place = format!("replace_file_id={file}&expected_revision={revision}");
     created(upload(&alice, &place, "scan.txt", "by a person").await?).await?;
     let refused = put(env, &stale, "scan.txt", "x").await?;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
     let missing = env
-        .tool_err(&env.bob_jwt()?, "create_upload_link", link(1), "NOT_FOUND")
+        .tool_err(&env.bob_jwt()?, "upload_file", link(1), "NOT_FOUND")
         .await?;
     assert!(!missing.to_string().contains("scan"));
 
@@ -681,14 +669,9 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
     let file = sensitive_file(env, "scan.txt", "a blurred scan").await?;
     allow(&alice, &jwt, "edit_ids", file).await?;
     let link = json!({"replace_file_id": file, "expected_revision": 1, "reason": "a sharp scan"});
-    env.tool_err(
-        &other,
-        "create_upload_link",
-        link.clone(),
-        "APPROVAL_REQUIRED",
-    )
-    .await?;
-    let link = env.tool_ok(&jwt, "create_upload_link", link).await?;
+    env.tool_err(&other, "upload_file", link.clone(), "APPROVAL_REQUIRED")
+        .await?;
+    let link = env.tool_ok(&jwt, "upload_file", link).await?;
     created(put(env, &link, "scan.txt", "a sharp scan").await?).await?;
     let opened = env.download_raw(&jwt, file.into_uuid()).await?;
     assert_eq!(opened.text().await?, "a sharp scan");
@@ -913,9 +896,7 @@ pub async fn who_may_upload(env: &TestServer) -> Result<()> {
             .put_status(&format!("/api/agents/{agent}"), limits, StatusCode::OK)
             .await
     };
-    let minted = env
-        .tool_ok(&jwt, "create_upload_link", attached.clone())
-        .await?;
+    let minted = env.tool_ok(&jwt, "upload_file", attached.clone()).await?;
     // A file can be asked for, but a new one is nothing yet, also on a document that could be asked for.
     for (revision, (level, answers)) in [
         (
@@ -934,12 +915,9 @@ pub async fn who_may_upload(env: &TestServer) -> Result<()> {
         set(revision.try_into()?, level).await?;
         for (place, answer) in [&alone, &attached, &replacing].into_iter().zip(answers) {
             match answer {
-                Ok(()) => {
-                    env.tool_ok(&jwt, "create_upload_link", place.clone())
-                        .await?
-                }
+                Ok(()) => env.tool_ok(&jwt, "upload_file", place.clone()).await?,
                 Err(code) => {
-                    env.tool_err(&jwt, "create_upload_link", place.clone(), code)
+                    env.tool_err(&jwt, "upload_file", place.clone(), code)
                         .await?
                 }
             };
@@ -965,16 +943,10 @@ pub async fn who_may_upload(env: &TestServer) -> Result<()> {
         let jwt = env.mint_jwt_with_scopes("rauthy-sub-alice", scopes)?;
         for (place, answer) in [&alone, &attached, &replacing].into_iter().zip(answers) {
             if answer.is_ok() {
-                env.tool_ok(&jwt, "create_upload_link", place.clone())
-                    .await?;
+                env.tool_ok(&jwt, "upload_file", place.clone()).await?;
             } else {
-                env.tool_err(
-                    &jwt,
-                    "create_upload_link",
-                    place.clone(),
-                    "INSUFFICIENT_SCOPE",
-                )
-                .await?;
+                env.tool_err(&jwt, "upload_file", place.clone(), "INSUFFICIENT_SCOPE")
+                    .await?;
             }
         }
     }
@@ -996,7 +968,7 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
     let replacing =
         json!({"replace_file_id": file["file_id"], "expected_revision": 1, "reason": "test"});
     let link = env
-        .tool_ok(&env.alice_jwt()?, "create_upload_link", replacing)
+        .tool_ok(&env.alice_jwt()?, "upload_file", replacing)
         .await?;
     let token = json_str(&link, "upload_url")?
         .rsplit('/')

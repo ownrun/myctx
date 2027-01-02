@@ -781,7 +781,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         &env.http,
         &srv.base_url,
         &alice_jwt,
-        "create_upload_link",
+        "upload_file",
         json!({
             "document_id": document_a.to_string(),
             "text": "5 MiB single-part MPU via /u/{tok}",
@@ -789,7 +789,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         }),
     )
     .await?;
-    assert!(!is_err, "create_upload_link failed: {link_5m}");
+    assert!(!is_err, "upload_file failed: {link_5m}");
     let link_url_5m = link_5m["upload_url"]
         .as_str()
         .context("upload_url")?
@@ -1176,7 +1176,7 @@ async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Resul
         &env.http,
         &srv.base_url,
         &alice_jwt,
-        "create_upload_link",
+        "upload_file",
         json!({
             "document_id": document_a.to_string(),
             "text": "Restart-resumable /u/{tok} upload",
@@ -1898,7 +1898,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
         &env.http,
         &srv.base_url,
         &bob_jwt,
-        "create_upload_link",
+        "upload_file",
         json!({ "document_id": bob_document.to_string(), "reason": "mid-upload disable part test" }),
     )
     .await?;
@@ -1909,7 +1909,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
         &env.http,
         &srv.base_url,
         &bob_jwt,
-        "create_upload_link",
+        "upload_file",
         json!({ "document_id": bob_document.to_string(), "reason": "mid-upload disable complete test" }),
     )
     .await?;
@@ -2353,7 +2353,7 @@ async fn link_expiry(env: &TestServer, fixture: UploadFixture) -> Result<()> {
         &env.http,
         &srv.base_url,
         &alice_jwt,
-        "create_upload_link",
+        "upload_file",
         json!({ "document_id": document_a.to_string(), "reason": "scenario 8 link csrf/expiry/retry" }),
     )
     .await?;
@@ -2726,7 +2726,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
         &env.http,
         &srv.base_url,
         &alice_jwt,
-        "create_upload_link",
+        "upload_file",
         json!({ "document_id": document_a.to_string(), "reason": "stale initializing reclaim test" }),
     )
     .await?;
@@ -3271,11 +3271,11 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         alice.post(&question, allow, StatusCode::OK).await
     };
     let link = json!({"replace_file_id": file, "expected_revision": 1, "reason": "a sharp scan"});
-    let (failed, refused) = tool("create_upload_link", link.clone()).await?;
+    let (failed, refused) = tool("upload_file", link.clone()).await?;
     assert!(failed);
     assert_eq!(refused["error"]["code"], "APPROVAL_REQUIRED");
     allow().await?;
-    let (failed, link) = tool("create_upload_link", link).await?;
+    let (failed, link) = tool("upload_file", link).await?;
     assert!(!failed, "{link}");
     let url = link["upload_url"].as_str().context("upload_url")?;
 

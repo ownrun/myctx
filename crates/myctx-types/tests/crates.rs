@@ -13,6 +13,8 @@ use serde::Deserialize;
 
 struct FoundCrate {
     name: String,
+    has_introduction: bool,
+    forbidden_connections: Vec<String>,
     /// Its public items that hand out the database, each with its file.
     gives_database: Vec<(String, PathBuf)>,
     /// Its files with an exception that covers too much for `clippy::disallowed_methods`.
@@ -60,7 +62,7 @@ const CONNECTION_OF_A_TRANSACTION: (&str, &str) =
     ("type Target = PgConnection;", "myctx-database/src/tx.rs");
 
 /// The topics of `myctx-database`. Each uses only those before it, as decision 0021 says.
-const TOPICS: [&str; 7] = [
+const TOPICS: [&str; 8] = [
     "auth",
     "access",
     "records",
@@ -68,6 +70,7 @@ const TOPICS: [&str; 7] = [
     "connected_accounts",
     "changes",
     "search",
+    "maintenance",
 ];
 
 /// All Rust files below a folder, without the ones for tests, such as `tests.rs` and `test_support.rs`.
@@ -232,6 +235,59 @@ struct Package {
     manifest_path: PathBuf,
     targets: Vec<Target>,
     features: BTreeMap<String, Vec<String>>,
+    dependencies: Vec<Dependency>,
+}
+
+#[derive(Deserialize)]
+struct Dependency {
+    name: String,
+}
+
+// Use the package name, even when the dependency has a different name in the code.
+fn forbidden_connection(package: &str, name: &str) -> bool {
+    let connector = name.starts_with("myctx-connector-");
+    match package {
+        "myctx-database" => {
+            connector
+                || matches!(
+                    name,
+                    "myctx-net-guard" | "myctx-oidc" | "async-imap" | "tokio-rustls"
+                )
+        }
+        "myctx-connector-host" => {
+            connector && !matches!(name, "myctx-connector-api" | "myctx-connector-imap")
+        }
+        _ => false,
+    }
+}
+
+// Like the other source checks, this looks for names. A string or a block comment can match too.
+fn names_socket(source: &str) -> bool {
+    const SOCKETS: [&str; 8] = [
+        "TcpStream",
+        "TcpListener",
+        "TcpSocket",
+        "UdpSocket",
+        "UnixStream",
+        "UnixListener",
+        "UnixDatagram",
+        "UnixSocket",
+    ];
+    without_tests(source)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .filter_map(|line| line.split(" //").next())
+        .flat_map(|line| line.split(|c: char| !c.is_alphanumeric() && c != '_'))
+        .any(|name| SOCKETS.contains(&name))
+}
+
+fn has_introduction(source: &str) -> bool {
+    let mut lines = source.lines().take_while(|line| line.starts_with("//!"));
+    lines.next().is_some_and(|line| line.contains('?'))
+        && lines.any(|line| {
+            line.strip_prefix("//! Never knows: ")
+                .is_some_and(|limit| !limit.trim().is_empty())
+        })
 }
 
 #[derive(Deserialize)]
@@ -258,6 +314,15 @@ fn found_crates(metadata: Metadata) -> Result<Vec<FoundCrate>> {
                 .map(|path| Ok((fs::read_to_string(&path)?, path)))
                 .collect::<Result<_>>()?;
             Ok(FoundCrate {
+                has_introduction: files
+                    .iter()
+                    .any(|(code, path)| path == &root.src_path && has_introduction(code)),
+                forbidden_connections: package
+                    .dependencies
+                    .into_iter()
+                    .map(|dep| dep.name)
+                    .filter(|name| forbidden_connection(&package.name, name))
+                    .collect(),
                 gives_database: files
                     .iter()
                     .flat_map(|(code, path)| {
@@ -288,6 +353,18 @@ fn problems(found: &[FoundCrate]) -> Vec<String> {
         .flat_map(|c| {
             feature_problem(c)
                 .into_iter()
+                .chain((!c.has_introduction).then(|| {
+                    format!(
+                        "Start {} with its question and what it never knows.",
+                        c.name
+                    )
+                }))
+                .chain(c.forbidden_connections.iter().map(move |name| {
+                    format!(
+                        "{} must not use {name} directly. See decision 0021.",
+                        c.name
+                    )
+                }))
                 .chain(connector_problem(c))
                 .chain(database_problems(c))
                 .chain(exception_problems(c))
@@ -430,6 +507,8 @@ fn topics_in_the_wrong_order_are_found(#[case] code: &str, #[case] expected: &[&
 #[case::parent_of_the_parent("access/rights.rs", "use super::super::records::texts;", &["records"])]
 #[case::same_name_in_the_topic("access/rights.rs", "use super::records::texts;", &[])]
 #[case::no_topic("db.rs", "use crate::records::texts;", &[])]
+#[case::maintenance_comes_last("search/mod.rs", "use crate::maintenance;", &["maintenance"])]
+#[case::maintenance_uses_search("maintenance.rs", "use crate::search;", &[])]
 fn topics_are_found_from_every_file(
     #[case] file: &str,
     #[case] code: &str,
@@ -439,12 +518,18 @@ fn topics_are_found_from_every_file(
 }
 
 #[test]
-fn topics_use_only_those_before_them() -> Result<()> {
+fn database_files_keep_to_the_topic_order_and_leave_connections_to_sqlx() -> Result<()> {
     let database = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/myctx-database/src");
     let files = files_in(&database)?;
     anyhow::ensure!(!files.is_empty(), "no code in {}", database.display());
     files.iter().try_for_each(|file| {
-        let later = later_topics(file.strip_prefix(&database)?, &fs::read_to_string(file)?);
+        let code = fs::read_to_string(file)?;
+        anyhow::ensure!(
+            !names_socket(&code),
+            "{} names a socket. Only sqlx connects in myctx-database.",
+            file.display()
+        );
+        let later = later_topics(file.strip_prefix(&database)?, &code);
         anyhow::ensure!(
             later.is_empty(),
             "{} uses {later:?}, which come after its own topic",
@@ -452,6 +537,44 @@ fn topics_use_only_those_before_them() -> Result<()> {
         );
         Ok(())
     })
+}
+
+#[rstest]
+#[case("//! What is shared?\n//!\n//! Never knows: The server.", true)]
+#[case("//! What is shared?\nmod other;\n//! Never knows: The server.", false)]
+#[case("//! Shared values\n//! Never knows: The server.", false)]
+#[case("//! What is shared?\n//! Never knows:   ", false)]
+fn a_crate_starts_with_its_question_and_limit(#[case] code: &str, #[case] expected: bool) {
+    assert_eq!(has_introduction(code), expected);
+}
+
+#[rstest]
+#[case("myctx-database", "myctx-connector-files", true)]
+#[case("myctx-database", "myctx-net-guard", true)]
+#[case("myctx-database", "sqlx", false)]
+#[case("myctx-database", "tokio-rustls", true)]
+#[case("myctx-connector-host", "myctx-connector-files", true)]
+#[case("myctx-connector-host", "myctx-connector-api", false)]
+#[case("myctx-connector-host", "myctx-connector-imap", false)]
+fn direct_connections_are_checked(
+    #[case] package: &str,
+    #[case] name: &str,
+    #[case] forbidden: bool,
+) {
+    assert_eq!(forbidden_connection(package, name), forbidden);
+}
+
+#[rstest]
+#[case("use tokio::net::{TcpListener, TcpStream};", true)]
+#[case("std::net::UdpSocket::bind(address)", true)]
+#[case("use std::net::IpAddr; // TcpStream", false)]
+#[case(
+    "let pair = (\"https://example.com\", TcpStream::connect(address));",
+    true
+)]
+#[case("#[cfg(test)]\nuse tokio::net::TcpStream;", false)]
+fn socket_types_are_found_outside_tests(#[case] code: &str, #[case] found: bool) {
+    assert_eq!(names_socket(code), found);
 }
 
 /// The files that may name mailboxes, for what nothing else can do. Decision 0021 says which actions these are.
@@ -535,11 +658,30 @@ fn mailbox_code_still_cannot_name_another_system() {
 fn example(name: &str) -> FoundCrate {
     FoundCrate {
         name: name.to_owned(),
+        has_introduction: true,
+        forbidden_connections: Vec::new(),
         gives_database: Vec::new(),
         broad_exceptions: Vec::new(),
         features: Vec::new(),
         clippy: None,
     }
+}
+
+#[test]
+fn a_missing_introduction_does_not_hide_forbidden_connections() {
+    let found = FoundCrate {
+        has_introduction: false,
+        forbidden_connections: vec!["myctx-net-guard".to_owned(), "async-imap".to_owned()],
+        ..example("myctx-database")
+    };
+    let problems = problems(&[found]);
+    assert_eq!(problems.len(), 3);
+    assert!(
+        ["question", "myctx-net-guard", "async-imap"]
+            .into_iter()
+            .all(|text| problems.iter().any(|p| p.contains(text))),
+        "{problems:#?}"
+    );
 }
 
 #[rstest]

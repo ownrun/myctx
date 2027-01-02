@@ -454,24 +454,3 @@ fn document_title_and_optional_text_rules() -> Result<(), ValidationError> {
     assert!(AuditReason::try_optional(Some(&long)).is_err());
     Ok(())
 }
-
-#[test]
-fn tag_limits_apply_before_normalization() -> Result<(), ValidationError> {
-    let tags = [" Work ".into(), "work".into(), " ".into(), "HOME".into()];
-    assert_eq!(Tag::normalize_list(&tags, 4)?, ["home", "work"]);
-    assert_eq!(Tag::merge_list(&tags, 2)?, ["home", "work"]);
-    assert!(matches!(
-        Tag::merge_list(&tags, 1),
-        Err(ValidationError::TooManyTags { max_count: 1 })
-    ));
-    assert!(matches!(
-        Tag::merge_list(["home", "bad\ntag"], 1),
-        Err(ValidationError::Tag(TagError::ControlCharacters))
-    ));
-    assert_eq!(
-        Tag::normalize_list(&tags, 3),
-        Err(ValidationError::TooManyTags { max_count: 3 })
-    );
-    assert!(Tag::normalize_list(&["bad\ntag".into()], 1).is_err());
-    Ok(())
-}

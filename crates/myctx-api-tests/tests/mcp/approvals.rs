@@ -935,7 +935,7 @@ pub async fn what_assistants_did(env: &TestServer) -> Result<()> {
         .await?;
     alice.answer_change(&refused, true).await?;
     let link = json!({ "document_id": trip, "reason": "The ticket" });
-    let link = env.tool_ok(&jwt, "create_upload_link", link).await?;
+    let link = env.tool_ok(&jwt, "upload_file", link).await?;
     let added = env
         .http
         .put(json_str(&link, "raw_upload_url")?)
