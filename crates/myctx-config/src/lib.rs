@@ -54,7 +54,7 @@ use myctx_net_guard::Host;
 pub use quotas::QuotasConfig;
 use reading::parse_toml;
 pub use secret_file::{MAX_SECRET_FILE_BYTES, read_secret_file};
-pub use secrets::{RuntimeSecrets, database_url_override, load_store_identities};
+pub use secrets::{RuntimeSecrets, database_url_override};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 pub use server::{DEFAULT_ALLOWED_ORIGINS, ServerConfig};
@@ -352,9 +352,7 @@ impl Config {
     }
 
     fn runtime(raw: RawConfig) -> Result<Self> {
-        Self::resolve(raw, true, |files| {
-            RuntimeSecrets::load_from_env_for_stores(&files.encrypted_stores())
-        })
+        Self::resolve(raw, true, RuntimeSecrets::default())
     }
 
     /// Resolve inline settings, as supplied by `MYCTX_CONFIG_TOML`. Disk readers must use `StartupSettings::read`.
@@ -365,14 +363,14 @@ impl Config {
             )?
             .plain()?,
             true,
-            |_| Ok(secrets),
+            secrets,
         )
     }
 
     fn resolve(
-        raw: RawConfig,
+        mut raw: RawConfig,
         require_identities: bool,
-        load_secrets: impl FnOnce(&FilesConfig) -> Result<RuntimeSecrets>,
+        mut secrets: RuntimeSecrets,
     ) -> Result<Self> {
         raw.check_limits()?;
         let server = resolve_raw_server(
@@ -380,9 +378,18 @@ impl Config {
             raw.secrets.is_encrypted(),
         )?;
         let auth = resolve_raw_auth(raw.auth.context("missing [auth]")?)?;
+        let keys = raw.files.take_store_keys();
         let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
         let secrets = if require_identities {
-            load_secrets(&files)?
+            keys.into_iter().try_for_each(|(name, key)| {
+                let encryption = files
+                    .encrypted_store(&name)
+                    .context("missing encrypted store")?;
+                let identities = encryption.read_key(&name, &key)?;
+                secrets.store_identities.insert(name, identities);
+                anyhow::Ok(())
+            })?;
+            secrets
         } else {
             // Garbage collection needs the stores but never opens private keys.
             RuntimeSecrets::default()
@@ -403,15 +410,15 @@ impl Config {
 
     fn validate(&self, require_identities: bool) -> Result<()> {
         if require_identities {
-            self.files.encrypted_stores().into_keys().try_for_each(|name| {
-                if self.secrets.store_identities(&name).is_none() {
-                    let upper = name.env_suffix();
-                    anyhow::bail!(
-                        "missing age private identities for encrypted store {name:?}: set MYCTX_STORE_{upper}_IDENTITIES_FILE (or MYCTX_BLOBS_IDENTITIES_FILE)"
-                    );
-                }
-                anyhow::Ok(())
-            })?;
+            self.files
+                .encrypted_stores()
+                .into_keys()
+                .try_for_each(|name| {
+                    if self.secrets.store_identities(&name).is_none() {
+                        anyhow::bail!("missing files.stores.{name}.encryption.store_key");
+                    }
+                    anyhow::Ok(())
+                })?;
         }
 
         Ok(())

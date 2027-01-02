@@ -884,17 +884,18 @@ recipients = [{recipients_toml}]
         id1.to_string().expose_secret(),
         id2.to_string().expose_secret()
     );
-    let rewrap_bundle =
-        Config::from_toml_for_encrypted_cli_with_env(&dual_toml_v2, &store_name, true, |var| {
-            match var {
-                "MYCTX_STORE_MYB2_IDENTITIES" => Some(both_ids.clone()),
-                _ => None,
-            }
-        })?;
+    let during_rotation = dual_toml_v2.replace(
+        "[files.stores.myb2.encryption]",
+        &format!("[files.stores.myb2.encryption]\nstore_key = \"\"\"{both_ids}\"\"\""),
+    );
+    let rewrap_bundle = Config::from_toml_for_encrypted_cli(&during_rotation, &store_name, true)?;
     let rewrap_out = rewrap_keys(
         &stores::maintenance(&rewrap_bundle)?,
         None,
-        &AgeIdentities::parse(&both_ids.as_str().into(), ClassicalKeys::Refused)?,
+        rewrap_bundle
+            .identities
+            .as_ref()
+            .context("missing store key")?,
         NewKeyCheck::SameIdentities,
     )
     .await?;

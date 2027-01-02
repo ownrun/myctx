@@ -325,9 +325,8 @@ pub async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
         check_store_database(&db_url, original.as_ref()).await?;
         let identities = bundle.identities.take().with_context(|| {
             format!(
-                "missing age private identities for store {:?} (set MYCTX_STORE_{}_IDENTITIES_FILE or MYCTX_BLOBS_IDENTITIES_FILE)",
-                bundle.store_name,
-                bundle.store_name.env_suffix()
+                "missing files.stores.{}.encryption.store_key",
+                bundle.store_name
             )
         })?;
         let store = stores::open_encrypted_store(&bundle, &identities).await?;

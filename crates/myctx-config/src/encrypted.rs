@@ -61,6 +61,9 @@ impl RawConfig {
         {
             visit("server.database_key".into(), key);
         }
+        self.files.store_keys_mut().for_each(|(name, key)| {
+            visit(format!("files.stores.{name}.encryption.store_key"), key);
+        });
     }
 
     fn visit_secrets(&mut self, mut visit: impl FnMut(String, &mut SecretSetting)) {
@@ -465,6 +468,35 @@ mod tests {
             StartupSettings::from_toml(&text)?
                 .start(Some(Path::new("/dev/null")))
                 .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_store_key_can_hold_two_identities_in_the_opened_list() -> Result<()> {
+        let (main, recipient) = new_identity()?;
+        let (first, _) = new_identity()?;
+        let (second, _) = new_identity()?;
+        let list = format!(
+            "files.stores.vault.encryption.store_key = '''{}\n{}'''",
+            first.as_ref().expose(),
+            second.as_ref().expose()
+        );
+        let message = age::encrypt_and_armor(&recipient.to_age()?, list.as_bytes())?;
+        let settings = StartupSettings::from_toml(&format!(
+            "[files.stores.vault]\ntype = 'local'\nblob_dir = '/tmp/vault'\n\
+             [files.stores.vault.encryption]\nmode = 'encrypted'\nstore_key = {{ encrypted = true }}\n\
+             [secrets]\nencrypted = '''{message}'''"
+        ))?;
+        let dir = tempfile::tempdir()?;
+        let file = secret_file(&dir, "main", main.as_ref().expose())?;
+        let mut opened = settings.open_file(Path::new(&file))?;
+        let keys = opened.files.take_store_keys();
+        let key = keys.values().next().context("missing store key")?;
+        assert!(key.was_encrypted());
+        assert_eq!(
+            AgeIdentities::parse(&key.read()?, ClassicalKeys::Refused)?.count(),
+            2
         );
         Ok(())
     }

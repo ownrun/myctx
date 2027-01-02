@@ -11,7 +11,7 @@
 # Use myctx transport-key after the first start. A separate worker needs --unlock-listen.
 # Keep the main key and its copies outside all stores and backup paths.
 # For encrypted records and connected accounts set database_key in [server].
-#   MYCTX_STORE_<NAME>_IDENTITIES_FILE=/etc/myctx/blobs-pq.key   # the private keys of an encrypted store
+# For encrypted stores, set store_key in each encryption table.
 #   RUST_LOG=info,myctx=info,sqlx=warn
 
 [server]
@@ -83,10 +83,8 @@ fresh_auth_ttl = "10m"               # fresh-auth window for sensitive Account a
 # [files.stores.local_enc]
 # type = "local"
 # blob_dir = "/var/lib/myctx/blobs-encrypted"
-# # Pass PQ age identities separately from blob_dir via env or `*_FILE` (0400/0600, never in TOML):
-# #   MYCTX_STORE_LOCAL_ENC_IDENTITIES_FILE=/etc/myctx/local-enc-pq.key
-# #   (or shared fallback: MYCTX_BLOBS_IDENTITIES_FILE=/etc/myctx/blobs-pq.key)
 # [files.stores.local_enc.encryption]
+# store_key = { file = "/etc/myctx/local-enc-pq.key" }
 # mode = "encrypted"
 # recipient_policy = "pq-required"
 # recipients = ["age1pq1..."]
@@ -109,8 +107,8 @@ fresh_auth_ttl = "10m"               # fresh-auth window for sensitive Account a
 # access_key_id = "..."
 # secret_access_key = "..."
 # # session_token = "..."            # only for a temporary key
-# # The private age key is not in this file: MYCTX_STORE_MYB2_IDENTITIES_FILE=/etc/myctx/blobs-pq.key
 # [files.stores.myb2.encryption]
+# store_key = { file = "/etc/myctx/blobs-pq.key" }
 # mode = "encrypted"
 # recipient_policy = "pq-required"
 # recipients = ["age1pq1..."]

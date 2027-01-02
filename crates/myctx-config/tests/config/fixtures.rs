@@ -1,10 +1,9 @@
 //! Settings and keys shared by unit tests and tests of the public interface.
 
-use std::collections::BTreeMap;
 use std::fs;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
+use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
 use myctx_types::StoreName;
 
 use crate::{Config, RuntimeSecrets};
@@ -27,19 +26,6 @@ pub(crate) fn test_identities() -> Result<AgeIdentities> {
         private.as_ref(),
         ClassicalKeys::Refused,
     )?)
-}
-
-/// The public keys tell which private ones were loaded.
-pub(crate) fn public_keys(identities: Option<&AgeIdentities>) -> Result<Vec<AgeRecipient>> {
-    Ok(identities.context("no private keys")?.recipients()?)
-}
-
-/// Stores that only take post-quantum keys.
-pub(crate) fn encrypted_stores(names: &[&StoreName]) -> BTreeMap<StoreName, ClassicalKeys> {
-    names
-        .iter()
-        .map(|name| ((*name).clone(), ClassicalKeys::Refused))
-        .collect()
 }
 
 pub(crate) fn texts<T: AsRef<str>>(list: &[T]) -> Vec<&str> {

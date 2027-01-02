@@ -1,4 +1,4 @@
-//! The private `age` keys that a command gets, from the file that an option names or from the environment.
+//! The private `age` keys that a command gets, from the file that an option names or from the settings.
 
 use std::path::Path;
 
@@ -18,13 +18,12 @@ pub(crate) fn read_identities(
         .with_context(|| format!("cannot use the file in {option}"))
 }
 
-/// Takes the private keys of a store that came from the environment, for a command that also has `--identity`.
+/// Takes the private keys of a store that came from the settings, for a command that also has `--identity`.
 pub(crate) fn take_identities(bundle: &mut EncryptedStoreCliConfig) -> Result<AgeIdentities> {
     bundle.identities.take().with_context(|| {
         format!(
-            "missing age private identities for store {:?} (set MYCTX_STORE_{}_IDENTITIES_FILE, MYCTX_BLOBS_IDENTITIES_FILE, or pass --identity <path>)",
-            bundle.store_name,
-            bundle.store_name.env_suffix()
+            "set files.stores.{}.encryption.store_key or pass --identity <path>",
+            bundle.store_name
         )
     })
 }

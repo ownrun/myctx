@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::{AgeRecipient, ClassicalKeys};
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_blobs::options::{
     MAX_STORE_RECIPIENTS, PinnedGeneration, RecipientPolicy, S3AccessKeyId, S3Credentials,
     S3Limits, S3SecretAccessKey, S3SessionToken, S3SseMode, max_chunks_per_part,
@@ -18,6 +18,7 @@ use nutype::nutype;
 use serde::{Deserialize, Deserializer};
 use url::Url;
 
+use crate::encrypted::KeySource;
 use crate::entered::{
     AddressRefused, no_login, no_query_or_fragment, none_if_empty, url, web_address,
     without_slashes_at_the_end,
@@ -86,6 +87,14 @@ pub struct StoreEncryptionConfig {
 }
 
 impl StoreEncryptionConfig {
+    pub(crate) fn read_key(&self, name: &StoreName, source: &KeySource) -> Result<AgeIdentities> {
+        let classical = self.recipient_policy.classical_keys();
+        source
+            .read()
+            .and_then(|text| Ok(AgeIdentities::parse(&text, classical)?))
+            .with_context(|| format!("invalid files.stores.{name}.encryption.store_key"))
+    }
+
     /// Return the configured `store_id` or fail if absent (strict mode guarantees `Some`).
     pub fn require_store_id(&self) -> Result<StoreId> {
         self.store_id
@@ -221,6 +230,7 @@ fn active_generation<'de, D: Deserializer<'de>>(
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawStoreEncryptionConfig {
+    store_key: Option<KeySource>,
     mode: EncryptionMode,
     #[serde(default, deserialize_with = "none_if_empty")]
     store_id: Option<StoreId>,
@@ -380,6 +390,25 @@ pub(crate) struct RawFilesConfig {
 }
 
 impl RawFilesConfig {
+    fn key_slots(&mut self) -> impl Iterator<Item = (&StoreName, &mut Option<KeySource>)> {
+        self.stores
+            .iter_mut()
+            .flatten()
+            .filter_map(|(name, store)| Some((name, &mut store.encryption.as_mut()?.store_key)))
+    }
+
+    pub(crate) fn store_keys_mut(&mut self) -> impl Iterator<Item = (&StoreName, &mut KeySource)> {
+        self.key_slots()
+            .filter_map(|(name, key)| Some((name, key.as_mut()?)))
+    }
+
+    /// Keep sources separate from the settings passed to the stores. Read only after validation.
+    pub(crate) fn take_store_keys(&mut self) -> BTreeMap<StoreName, KeySource> {
+        self.key_slots()
+            .filter_map(|(name, key)| Some((name.clone(), key.take()?)))
+            .collect()
+    }
+
     /// Backups validate store locations and generation pins without opening any credentials.
     pub(crate) fn for_backup(self) -> Result<FilesConfig<()>> {
         resolve_stores(self, FilesValidationMode::Strict, |_, _| Ok(()))
