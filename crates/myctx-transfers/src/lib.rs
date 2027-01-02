@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 pub use error::{TransferError, UploadError, UploadErrorCode, UploadErrorKind};
-pub use file_type::KNOWN_UPLOAD_FORMATS;
+pub use file_type::{known_upload_format_names, known_upload_types};
 pub use link_uploads::{LinkMultipartInput, NoUpload, ReservedUpload, UploadOffer};
 pub use links::{
     DownloadLink, DownloadToken, FileLinks, NewUploadLink, UploadLink, UploadState, UploadToken,

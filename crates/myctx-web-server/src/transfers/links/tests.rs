@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use myctx_blobs::BlobStore;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::{Caller, ServiceError};
-use myctx_transfers::{KNOWN_UPLOAD_FORMATS, TransferError};
+use myctx_transfers::TransferError;
 use myctx_types::{EffectiveScopes, SpaceName, UploadFilename, UserId, Username, VersionUuid};
 
 use super::*;
@@ -337,7 +337,7 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
         .await?;
     assert_eq!(refused.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
     let body = axum::body::to_bytes(refused.into_body(), 16 * 1024).await?;
-    assert!(std::str::from_utf8(&body)?.contains(KNOWN_UPLOAD_FORMATS));
+    assert!(std::str::from_utf8(&body)?.contains(&myctx_transfers::known_upload_format_names()));
 
     // 1. Oversized multipart framing/preamble triggers `LengthLimitError` inside
     //    `multipart.next_field()` and MUST map to 413 Payload Too Large (not 400).
@@ -424,7 +424,7 @@ fn the_picker_offers_other_formats_only_if_a_file_can_use_them(
         upload_cutoff_bytes: 5_242_881,
         ..upload_page()
     });
-    assert!(html.contains(KNOWN_UPLOAD_FORMATS));
+    assert!(html.contains(&myctx_transfers::known_upload_format_names()));
     assert!(html.contains("var uploadCutoffBytes = 5242881;"));
     assert!(html.contains("multipartEnabled && f.size > uploadCutoffBytes"));
     if other_formats {
@@ -432,10 +432,9 @@ fn the_picker_offers_other_formats_only_if_a_file_can_use_them(
         assert!(html.contains("up to and including 5242881 bytes"));
         assert!(html.contains("Larger files can use any format with JavaScript enabled."));
     } else {
-        assert!(html.contains(&format!(
-            r#" accept="{}""#,
-            myctx_types::INLINE_PREVIEW_MIMES.join(",")
-        )));
+        assert!(html.contains(
+            r#" accept="application/pdf,image/jpeg,image/png,image/gif,image/webp,image/heic""#
+        ));
         assert!(html.contains("Only these formats are allowed."));
         assert!(!html.contains("any format"));
     }

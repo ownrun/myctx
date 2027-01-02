@@ -6,8 +6,11 @@ use axum::response::{Html, IntoResponse, Response};
 use jiff::{SignedDuration, Timestamp};
 use myctx_database::records::files::place::UploadReaders;
 use myctx_secret::SecretText;
-use myctx_transfers::{FileTransfers, KNOWN_UPLOAD_FORMATS, NoUpload, UploadOffer, UploadToken};
-use myctx_types::{INLINE_PREVIEW_MIMES, format_bytes};
+use myctx_transfers::{
+    FileTransfers, NoUpload, UploadOffer, UploadToken, known_upload_format_names,
+    known_upload_types,
+};
+use myctx_types::format_bytes;
 
 use crate::http::escape_html;
 use crate::transfers::links::{apply_interstitial_headers, html_error_page, upload_error_response};
@@ -44,8 +47,12 @@ pub fn render_upload_page(params: &UploadPageRenderParams<'_>) -> String {
             ),
         )
     } else {
+        let types = known_upload_types()
+            .map(|(kind, _)| kind.mime)
+            .collect::<Vec<_>>()
+            .join(",");
         (
-            format!(r#" accept="{}""#, INLINE_PREVIEW_MIMES.join(",")),
+            format!(r#" accept="{types}""#),
             "Only these formats are allowed.".to_owned(),
         )
     };
@@ -53,7 +60,7 @@ pub fn render_upload_page(params: &UploadPageRenderParams<'_>) -> String {
         .trim_end_matches('\n')
         .replace("{{REMAINING_MINS}}", &remaining_mins.to_string())
         .replace("{{MAX_LABEL}}", &format_bytes(params.max_bytes))
-        .replace("{{FORMATS}}", KNOWN_UPLOAD_FORMATS)
+        .replace("{{FORMATS}}", &known_upload_format_names())
         .replace("{{FORMAT_HINT}}", &format_hint)
         .replace("{{PLACE_NOTICE}}", params.place_notice)
         .replace("{{DESCRIPTION_ATTR}}", params.description_attr)
