@@ -91,7 +91,7 @@ jobs:
 
       - name: Install restic for the backup test
         if: matrix.name == 'Command and storage tests'
-        run: sudo apt-get update && sudo apt-get install --yes restic
+        run: sudo apt-get update && sudo apt-get install --yes restic jq
 
       # Some tests of private code need the database too, so this includes the unit tests.
       - name: Test the server with PostgreSQL

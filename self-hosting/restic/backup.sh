@@ -23,6 +23,7 @@
 #   - For encrypted S3 stores, either set `S3_BACKUP_REMOTE` below to stage `<prefix>/` into restic
 #     at T1 >= T0, or mirror S3 buckets append-only per docs/operations.md.
 #
+# Requires jq to read the ID of the snapshot that restic just made.
 # Required env vars:
 #   RESTIC_REPOSITORY       Restic destination (e.g. s3:..., b2:..., sftp:...)
 #   RESTIC_PASSWORD_FILE    Path to restic repository password file (0600)
@@ -83,6 +84,11 @@ fi
 
 if ! command -v "${MYCTX_BIN}" >/dev/null 2>&1; then
   echo "ERROR: myctx binary not found: ${MYCTX_BIN}" >&2
+  exit 1
+fi
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "ERROR: install jq to read the restic snapshot ID." >&2
   exit 1
 fi
 
@@ -258,10 +264,17 @@ if [[ -n "${S3_BACKUP_REMOTE}" ]]; then
   BACKUP_PATHS+=("${S3_STAGE_DIR}")
 fi
 
-restic backup "${BACKUP_PATHS[@]}" \
-  "${RESTIC_EXCLUDES[@]}" \
-  --tag myctx \
-  --tag automated
+# restic may save a partial snapshot and exit with an error. With pipefail, only
+# a successful backup reaches the tag command. Never tag an empty ID or latest.
+snapshot_id=$(
+  restic backup --json "${BACKUP_PATHS[@]}" "${RESTIC_EXCLUDES[@]}" --tag myctx-pending |
+    jq -er 'select(.message_type == "summary") | .snapshot_id'
+)
+if [[ ! "${snapshot_id}" =~ ^([0-9a-f]{8}|[0-9a-f]{64})$ ]]; then
+  echo "ERROR: restic did not return a single snapshot ID." >&2
+  exit 1
+fi
+restic tag --set myctx,automated,myctx-complete "${snapshot_id}"
 
 # Release coordination lock now that T1 >= T0 snapshot capture has succeeded.
 if (( LOCK_HELD == 1 )); then
@@ -272,7 +285,7 @@ fi
 
 # 4. Retention pruning (operates only on remote restic repository)
 restic forget \
-  --tag myctx \
+  --tag myctx-complete \
   --keep-daily 14 \
   --keep-weekly 8 \
   --keep-monthly 12 \

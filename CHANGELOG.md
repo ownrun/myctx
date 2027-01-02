@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The [restic backup script](self-hosting/restic/backup.sh) now needs `jq`.** Restore and prune only snapshots tagged `myctx-complete`. A failed backup can leave a partial snapshot. Older backups stay outside automatic retention. See [how to select a backup](docs/operations/backup-and-restore.md#restore-a-backup).
 - **The server and worker must log in directly as `myctx_mcp`.** If you use another login that switches to this role, change `server.db_url` to connect as `myctx_mcp` and remove the role override. Startup and `myctx db check` also refuse a server login that can grant `myctx_user` or inherits its rights. Run [the database setup](docs/server-installation.md#prepare-postgresql) again as the original administrator to correct the membership.
 - **From a version before v0.2.0, upgrade to v0.2.0 first, then to this version.** `myctx db migrate` and the setup job refuse an older database and change nothing. An empty database and one of v0.2.0 work as before. See [how to go through v0.2.0](docs/operations/secrets.md#secret-fields).
 

@@ -29,7 +29,7 @@ use crate::cli::cli_with;
 
 // Uses the same PostgreSQL 18 programs as the service, after a change of the generation key and before `gc`.
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL 18, restic and flock"]
+#[ignore = "requires disposable PostgreSQL 18, restic, jq and flock"]
 async fn a_restored_backup_opens_all_files() -> Result<()> {
     Box::pin(isolated(async |db| {
         db.prepare().await?;
@@ -278,9 +278,13 @@ fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTemp
     );
 
     run(command("bash").arg(&script))?;
+    // A later attempt saved only the config. Restoring it would lose the dump and stores.
+    run(command("restic")
+        .args(["backup", "--tag", "myctx-pending"])
+        .arg(&config))?;
     let restored = root.join("restored");
     run(command("restic")
-        .args(["restore", "latest", "--target"])
+        .args(["restore", "latest", "--tag", "myctx-complete", "--target"])
         .arg(&restored))?;
     let dump = restored
         .join(staging.strip_prefix("/")?)

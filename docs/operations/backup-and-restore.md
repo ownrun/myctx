@@ -11,7 +11,7 @@ Dump PostgreSQL first, then copy files. Uploads can continue because myctx store
 Never run `gc`, `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a backup. Otherwise the dump can name files that are gone before you copy them.
 
 - **Compose:** run `docker compose stop gc` before the backup and `docker compose start gc` after it. The clean-up then runs at once.
-- **Host:** [`backup.sh`](../../self-hosting/restic/backup.sh) and [`myctx-gc.service`](../../self-hosting/systemd/myctx-gc.service) wait for the same lock file. By default `backup.sh` stops if the clean-up is running. Set `LOCK_WAIT_SECS` to let it wait.
+- **Host:** [`backup.sh`](../../self-hosting/restic/backup.sh) needs `jq` to read the restic snapshot ID. The script and [`myctx-gc.service`](../../self-hosting/systemd/myctx-gc.service) wait for the same lock file. By default `backup.sh` stops if the clean-up is running. Set `LOCK_WAIT_SECS` to let it wait.
 
 A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), so encrypt it.
 
@@ -79,6 +79,14 @@ A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), 
 A database dump does not contain the roles, and it loads only into an empty database. The steps below prepare both. For other [image-only installations](../server-installation.md#database-bootstrap), do what the [standalone stack](#restore-standalone-stack) does with the bootstrap job.
 
 Drill restores on an isolated same-release host with the offline restore identity. Put `context.dump` in the working directory and keep myctx stopped until the offline checks pass.
+
+**With the restic script**, use a separate repository per installation. Restore into a new private directory. The script marks a snapshot `myctx-complete` only after restic succeeds. A newer `myctx-pending` snapshot can be incomplete. Automatic retention covers only completed snapshots. Inspect pending ones separately.
+
+```sh
+restic restore latest --tag myctx-complete --target ./restored
+```
+
+Use the dump and stores from that same snapshot. For an older backup with only the `myctx` and `automated` tags, check that the job succeeded and restore by its exact snapshot ID. Never fall back to an unfiltered `latest`.
 
 Always restore as `context`, never as `postgres`. A backup can contain code that runs during the restore. `postgres` only loads `pg_trgm` for that login, which one of the search functions needs.
 
