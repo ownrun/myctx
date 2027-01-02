@@ -107,10 +107,10 @@ impl StoreEncryptionConfig {
 
 /// Named S3-compatible remote blob store configuration (`[files.stores.<name>]` with `type = "s3"`).
 #[derive(Debug, Clone)]
-pub struct S3StoreConfig {
+pub struct S3StoreConfig<C = S3Credentials> {
     /// Validated endpoint URL (canonicalized scheme/host/path without default port or trailing `/`).
     pub endpoint: Url,
-    pub credentials: S3Credentials,
+    pub credentials: C,
     pub region: S3Region,
     pub bucket: S3Bucket,
     pub prefix: S3Prefix,
@@ -128,7 +128,7 @@ pub struct S3StoreConfig {
     pub encryption: StoreEncryptionConfig,
 }
 
-impl S3StoreConfig {
+impl<C> S3StoreConfig<C> {
     /// Canonicalized endpoint URL used for transport requests and namespace overlap checks.
     pub fn canonical_endpoint(&self) -> &str {
         self.endpoint.as_str().trim_end_matches('/')
@@ -140,14 +140,14 @@ impl S3StoreConfig {
     }
 
     /// Effective single-shot upload cutoff in bytes (store override or global `files.upload_cutoff_bytes`).
-    pub(crate) fn effective_upload_cutoff_bytes(&self, files: &FilesConfig) -> u64 {
+    pub(crate) fn effective_upload_cutoff_bytes(&self, files: &FilesConfig<C>) -> u64 {
         self.upload_cutoff_bytes
             .unwrap_or(files.upload_cutoff_bytes)
             .into_inner()
     }
 
     /// Effective `LCB2` chunks per non-final multipart part (store override or global `files.multipart_chunks_per_part`).
-    pub(crate) fn effective_chunks_per_part(&self, files: &FilesConfig) -> u32 {
+    pub(crate) fn effective_chunks_per_part(&self, files: &FilesConfig<C>) -> u32 {
         self.chunks_per_part
             .unwrap_or(files.multipart_chunks_per_part)
             .into_inner()
@@ -156,13 +156,13 @@ impl S3StoreConfig {
 
 /// Resolved named blob store backend (`LocalPlaintext`, `LocalEncrypted`, or `S3Encrypted`).
 #[derive(Debug, Clone)]
-pub enum StoreConfig {
+pub enum StoreConfig<C = S3Credentials> {
     LocalPlaintext(LocalPlaintextConfig),
     LocalEncrypted(Box<LocalEncryptedConfig>),
-    S3Encrypted(Box<S3StoreConfig>),
+    S3Encrypted(Box<S3StoreConfig<C>>),
 }
 
-impl StoreConfig {
+impl<C> StoreConfig<C> {
     fn plaintext(blob_dir: Option<BlobDir>) -> Self {
         let blob_dir = blob_dir.map_or_else(
             || PathBuf::from("/var/lib/myctx/blobs"),
@@ -380,6 +380,11 @@ pub(crate) struct RawFilesConfig {
 }
 
 impl RawFilesConfig {
+    /// Backups validate store locations and generation pins without opening any credentials.
+    pub(crate) fn for_backup(self) -> Result<FilesConfig<()>> {
+        resolve_stores(self, FilesValidationMode::Strict, |_, _| Ok(()))
+    }
+
     pub(crate) fn has_secret(&self) -> bool {
         self.stores.iter().flat_map(BTreeMap::values).any(|store| {
             store.access_key_id.is_some()
@@ -418,11 +423,11 @@ impl Default for RawFilesConfig {
 }
 
 #[derive(Debug, Clone)]
-pub struct FilesConfig {
+pub struct FilesConfig<C = S3Credentials> {
     /// Target store name for all new uploads (defaults to `"local"` when omitted).
     pub default_store: StoreName,
     /// All configured named stores (`1..=N`), ordered deterministically by `StoreName`.
-    pub stores: BTreeMap<StoreName, StoreConfig>,
+    pub stores: BTreeMap<StoreName, StoreConfig<C>>,
     pub max_blob_bytes: BlobBytes,
     pub max_direct_upload_bytes: DirectUploadBytes,
     pub download_ttl: DownloadTtl,
@@ -439,7 +444,7 @@ pub struct FilesConfig {
     pub multipart_strict_mime_allowlist: bool,
 }
 
-impl FilesConfig {
+impl<C> FilesConfig<C> {
     /// Iterate all local filesystem stores (`LocalPlaintext` and `LocalEncrypted`) in deterministic order,
     /// yielding `(store_name, blob_dir, is_encrypted)`.
     pub fn local_stores(&self) -> impl Iterator<Item = (&StoreName, &Path, bool)> {
@@ -451,7 +456,7 @@ impl FilesConfig {
     }
 
     /// Look up any configured store by `StoreName`.
-    pub fn store(&self, name: &StoreName) -> Option<&StoreConfig> {
+    pub fn store(&self, name: &StoreName) -> Option<&StoreConfig<C>> {
         self.stores.get(name)
     }
 
@@ -472,7 +477,7 @@ impl FilesConfig {
     }
 
     /// Look up a configured `S3Encrypted` store by `StoreName`.
-    pub fn s3_store(&self, name: &StoreName) -> Option<&S3StoreConfig> {
+    pub fn s3_store(&self, name: &StoreName) -> Option<&S3StoreConfig<C>> {
         match self.stores.get(name) {
             Some(StoreConfig::S3Encrypted(s3)) => Some(s3.as_ref()),
             _ => None,
@@ -612,10 +617,39 @@ fn largest_encrypted_file(max_blob_bytes: u64) -> Result<u64> {
     })
 }
 
+fn s3_credentials(label: &str, store: &mut RawStoreConfig) -> Result<S3Credentials> {
+    let missing = |setting: &str| format!("{label}.{setting} is missing");
+    let secret = |setting: &str, entered: Option<SecretSetting>| {
+        entered
+            .map(SecretSetting::into_text)
+            .transpose()
+            .with_context(|| format!("invalid {label}.{setting}"))
+    };
+    let needed =
+        |setting: &str, entered| secret(setting, entered)?.with_context(|| missing(setting));
+    Ok(S3Credentials {
+        access_key_id: S3AccessKeyId::new(needed("access_key_id", store.access_key_id.take())?),
+        secret_access_key: S3SecretAccessKey::new(needed(
+            "secret_access_key",
+            store.secret_access_key.take(),
+        )?),
+        session_token: secret("session_token", store.session_token.take())?
+            .map(S3SessionToken::new),
+    })
+}
+
 pub(crate) fn resolve_raw_files(
     raw: RawFilesConfig,
     mode: FilesValidationMode,
 ) -> Result<FilesConfig> {
+    resolve_stores(raw, mode, s3_credentials)
+}
+
+fn resolve_stores<C>(
+    raw: RawFilesConfig,
+    mode: FilesValidationMode,
+    credentials: impl Fn(&str, &mut RawStoreConfig) -> Result<C>,
+) -> Result<FilesConfig<C>> {
     let max_blob_bytes = raw.max_blob_bytes.into_inner();
     let max_direct_upload_bytes = raw.max_direct_upload_bytes.into_inner();
     if (max_direct_upload_bytes as u64) > max_blob_bytes {
@@ -631,7 +665,7 @@ pub(crate) fn resolve_raw_files(
         );
     }
 
-    let mut stores: BTreeMap<StoreName, StoreConfig> = BTreeMap::new();
+    let mut stores: BTreeMap<StoreName, StoreConfig<C>> = BTreeMap::new();
 
     match raw.stores {
         None => {
@@ -647,10 +681,10 @@ pub(crate) fn resolve_raw_files(
                 anyhow::bail!("[files.stores] must configure at least one store");
             }
             let mut local_plaintext_count = 0usize;
-            raw_stores.into_iter().try_for_each(|(name, raw_store)| {
+            raw_stores.into_iter().try_for_each(|(name, mut raw_store)| {
                 let label = format!("files.stores.{name}");
                 raw_store.refuse_settings_of_the_other_kind(&label)?;
-                match (raw_store.kind, raw_store.encryption) {
+                match (raw_store.kind, raw_store.encryption.take()) {
                     (StoreKind::Local, None) => {
                         local_plaintext_count += 1;
                         if local_plaintext_count > 1 {
@@ -681,17 +715,9 @@ pub(crate) fn resolve_raw_files(
                     }
                     (StoreKind::S3, encryption) => {
                         let missing = |setting: &str| format!("{label}.{setting} is missing");
-                        let secret = |setting: &str, entered: Option<SecretSetting>| {
-                            entered
-                                .map(SecretSetting::into_text)
-                                .transpose()
-                                .with_context(|| format!("invalid {label}.{setting}"))
-                        };
-                        let needed = |setting: &str, entered| {
-                            secret(setting, entered)?.with_context(|| missing(setting))
-                        };
                         let endpoint = raw_store
                             .endpoint
+                            .take()
                             .with_context(|| missing("endpoint"))?
                             .into_inner();
                         let allow_insecure_http = raw_store.allow_insecure_http.unwrap_or(false);
@@ -699,18 +725,7 @@ pub(crate) fn resolve_raw_files(
                             endpoint.scheme() == "https" || allow_insecure_http,
                             "{label}.endpoint must use https://. Set allow_insecure_http = true only for a server in your own network"
                         );
-                        let credentials = S3Credentials {
-                            access_key_id: S3AccessKeyId::new(needed(
-                                "access_key_id",
-                                raw_store.access_key_id,
-                            )?),
-                            secret_access_key: S3SecretAccessKey::new(needed(
-                                "secret_access_key",
-                                raw_store.secret_access_key,
-                            )?),
-                            session_token: secret("session_token", raw_store.session_token)?
-                                .map(S3SessionToken::new),
-                        };
+                        let credentials = credentials(&label, &mut raw_store)?;
                         let encryption = encryption.with_context(|| missing("encryption"))?;
                         let s3 = S3StoreConfig {
                             endpoint,

@@ -173,7 +173,7 @@ pub fn open(files: &FilesConfig, opts: GcBlobsOptions) -> Result<OpenedGc> {
 }
 
 /// Complete mapping used for collection, recovery and backup coverage checks.
-pub fn store_ids(files: &FilesConfig) -> Result<BTreeMap<StoreName, Option<StoreId>>> {
+pub fn store_ids<C>(files: &FilesConfig<C>) -> Result<BTreeMap<StoreName, Option<StoreId>>> {
     files
         .stores
         .iter()

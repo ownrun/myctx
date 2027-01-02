@@ -71,6 +71,30 @@ recipients = ["{pq}"]
 }
 
 #[test]
+fn backup_checks_s3_locations_and_pins_without_credentials() -> anyhow::Result<()> {
+    let public = myctx_test_basics::test_pq_age_recipient(21)?;
+    let store = s3_store_block(
+        "archive",
+        "https://s3.example.com",
+        "archive",
+        "files",
+        &StoreId::now_v7().to_string(),
+        &public,
+    );
+    let settings = format!("[files]\ndefault_store = 'archive'\n{store}")
+        .replace("access_key_id = \"AKIAEXAMPLE\"", "")
+        .replace("secret_access_key = \"SECRETEXAMPLE\"", "");
+    let name = StoreName::try_new("archive")?;
+    let files = Config::from_toml_files_only(&settings)?;
+    let archive = files.s3_store(&name).context("missing archive")?;
+    assert_eq!(archive.bucket.as_str(), "archive");
+    assert!(Config::from_toml_for_encrypted_keys_init(&settings, &name).is_err());
+    let invalid = settings.replace("active_gen = 1", "active_gen = 2");
+    assert!(Config::from_toml_files_only(&invalid).is_err());
+    Ok(())
+}
+
+#[test]
 fn blob_commands_check_the_whole_config_but_files_only_commands_do_not() -> anyhow::Result<()> {
     let toml = base_toml("[files]\nmax_direct_upload_bytes = 3000000\nmax_blob_bytes = 4000000");
     let error = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())

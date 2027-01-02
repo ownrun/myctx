@@ -196,10 +196,10 @@ impl Config {
     }
 
     /// Only `[files]`, for `backup-manifest`. It needs no secret from a variable.
-    pub fn from_toml_files_only(toml_str: &str) -> Result<FilesConfig> {
+    pub fn from_toml_files_only(toml_str: &str) -> Result<FilesConfig<()>> {
         let raw: RawFilesOnlyConfig =
             crate::parse_toml(toml_str).context("failed to parse [files] in config.toml")?;
-        resolve_raw_files(raw.files, FilesValidationMode::Strict)
+        raw.files.for_backup()
     }
 
     /// Load a local store (`LocalPlaintext` or `LocalEncrypted`) in bootstrap mode for `myctx local-qualify --store <name>`.

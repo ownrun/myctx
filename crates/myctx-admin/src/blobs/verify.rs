@@ -69,7 +69,7 @@ pub(crate) async fn refuse_unknown_stores<'e>(
 }
 
 /// Pure validation helper checking that every `store:*` URI references a configured encrypted store.
-pub fn validate_referenced_store_uris(files: &FilesConfig, uris: &[String]) -> Result<()> {
+pub fn validate_referenced_store_uris<C>(files: &FilesConfig<C>, uris: &[String]) -> Result<()> {
     let mut malformed: BTreeSet<String> = BTreeSet::new();
     let mut unconfigured: BTreeSet<String> = BTreeSet::new();
 
