@@ -3,14 +3,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::Result;
 use myctx_console_api::access::{
-    CircleEnvelope, CircleView, CirclesListResponse, ConfirmCircleRequest, CreateCircleRequest,
-    InviteCircleMemberRequest, RemoveCircleMemberResponse,
+    ActionsResponse, CircleEnvelope, CircleView, CirclesListResponse, ConfirmCircleRequest,
+    CreateCircleRequest, InviteCircleMemberRequest, RemoveCircleMemberResponse, SetRoleRequest,
+    UpdateCircleRequest,
 };
 use myctx_console_tests::fixtures::{
     api_error, asks_first, circle_member_view, circle_view, empty_circles_response, empty_overview,
     signed_in_me,
 };
-use myctx_console_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use tokio::sync::{Mutex, Notify, watch};
 
 fn single_owner_family_circles(description: &str) -> Result<CirclesListResponse> {
@@ -598,5 +599,281 @@ async fn a_late_answer_leaves_the_other_circle_alone() -> Result<()> {
     family.notify_one();
     nothing_changed(2).await?;
     assert_eq!(archive.count().await?, 1);
+    page.close().await
+}
+
+/// Alice and Carol own the circle `family`, Bob writes to it. Dave is not in it.
+fn shared_family() -> Result<CircleView> {
+    circle_view(
+        "family",
+        "Home docs",
+        vec![
+            circle_member_view("alice", myctx_types::AclRole::Owner)?,
+            circle_member_view("bob", myctx_types::AclRole::Write)?,
+            circle_member_view("carol", myctx_types::AclRole::Owner)?,
+        ],
+    )
+}
+
+/// Serves the circles as they are now. Archived ones only if the page asks for them.
+async fn serve_circles(page: &Page, circles: Arc<Mutex<Vec<CircleView>>>) -> Result<()> {
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    page.route("**/api/circles{,?*}", move |req| {
+        let circles = Arc::clone(&circles);
+        async move {
+            let archived_too = req.query_param("include_archived").is_some();
+            let mut shown = circles.lock().await.clone();
+            shown.retain(|circle| archived_too || circle.archived_at.is_none());
+            RouteAction::from_result(empty_circles_response().map(|mut response| {
+                response.circles = shown;
+                RouteAction::json(response)
+            }))
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_owner_changes_roles_removes_a_member_and_steps_down() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let circles = Arc::new(Mutex::new(vec![shared_family()?]));
+    serve_circles(&page, Arc::clone(&circles)).await?;
+    page.route("**/api/circles/family/members/*", move |req| {
+        let circles = Arc::clone(&circles);
+        async move {
+            let member = req.url.rsplit('/').next().unwrap_or_default().to_string();
+            let mut circles = circles.lock().await;
+            let Some(family) = circles.first_mut() else {
+                return RouteAction::Abort;
+            };
+            if req.method == "DELETE" {
+                family.members.retain(|m| m.member.as_str() != member);
+                return RouteAction::json(RemoveCircleMemberResponse {
+                    removed: true,
+                    circle: Some(family.clone()),
+                });
+            }
+            let Ok(asked) = req.post_data_as::<SetRoleRequest>() else {
+                return RouteAction::json_status(400, api_error("Invalid SetRoleRequest"));
+            };
+            if let Some(found) = family.members.iter_mut().find(|m| m.member == *member) {
+                found.role = asked.role;
+            }
+            if member == "alice" {
+                family.my_role = asked.role;
+            }
+            RouteAction::json(CircleEnvelope {
+                circle: family.clone(),
+            })
+        }
+    })
+    .await?;
+
+    page.goto(&env.url("/?tab=circles&circle=family")).await?;
+    let members = page.get_by_role("region", Some(NameMatch::exact("Circle members")));
+    let row = |name: &str| members.locator(".list-row").filter_has_text(name);
+    row("carol")
+        .get_by_text("Only carol can step down")
+        .wait_for()
+        .await?;
+    assert_eq!(row("carol").get_by_role("button", None).count().await?, 0);
+    row("bob")
+        .get_by_role("link", Some(NameMatch::exact("What bob can see")))
+        .wait_for()
+        .await?;
+
+    row("bob")
+        .get_by_role("button", Some(NameMatch::exact("Role for bob")))
+        .click()
+        .await?;
+    page.get_by_role("option", Some(NameMatch::contains("View only")))
+        .click()
+        .await?;
+    page.get_by_text("Updated bob's role in \"family\" to read.")
+        .wait_for()
+        .await?;
+
+    // A name that is in the circle already is not sent.
+    let invite = page.get_by_placeholder("Username to invite...");
+    invite.fill("carol").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Invite")))
+        .click()
+        .await?;
+    page.get_by_text("carol is already a member of this circle.")
+        .wait_for()
+        .await?;
+
+    row("bob")
+        .get_by_role("button", Some(NameMatch::exact("Remove")))
+        .click()
+        .await?;
+    page.get_by_text("Removed bob from \"family\".")
+        .wait_for()
+        .await?;
+    row("bob").wait_for_detached().await?;
+
+    row("alice")
+        .get_by_role(
+            "button",
+            Some(NameMatch::exact("Step down from owner role")),
+        )
+        .click()
+        .await?;
+    page.get_by_role("option", Some(NameMatch::contains("write (step down)")))
+        .click()
+        .await?;
+    page.get_by_text("Updated alice's role in \"family\" to write.")
+        .wait_for()
+        .await?;
+    invite.wait_for_detached().await?;
+    assert!(page.get_by_label("Description").is_disabled().await?);
+    page.close().await
+}
+
+#[tokio::test]
+async fn the_settings_of_a_circle_are_reset_or_saved() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let circles = Arc::new(Mutex::new(vec![shared_family()?]));
+    serve_circles(&page, Arc::clone(&circles)).await?;
+    page.route("**/api/circles/family", move |req| {
+        let circles = Arc::clone(&circles);
+        async move {
+            let Ok(asked) = req.post_data_as::<UpdateCircleRequest>() else {
+                return RouteAction::json_status(400, api_error("Invalid UpdateCircleRequest"));
+            };
+            let mut circles = circles.lock().await;
+            let Some(family) = circles.first_mut() else {
+                return RouteAction::Abort;
+            };
+            // Only what changed is sent.
+            if asked.description.is_some() {
+                return RouteAction::json_status(400, api_error("The description did not change"));
+            }
+            family.joint_ownership = asked.joint_ownership.unwrap_or(family.joint_ownership);
+            RouteAction::json(CircleEnvelope {
+                circle: family.clone(),
+            })
+        }
+    })
+    .await?;
+
+    page.goto(&env.url("/?tab=circles&circle=family")).await?;
+    let description = page.get_by_label("Description");
+    description.wait_for().await?;
+    let unsaved = page.get_by_text("Unsaved changes");
+    assert_eq!(unsaved.count().await?, 0);
+    description.fill("Other").await?;
+    unsaved.wait_for().await?;
+    page.get_by_role("button", Some(NameMatch::exact("Reset")))
+        .click()
+        .await?;
+    unsaved.wait_for_detached().await?;
+    assert_eq!(description.input_value().await?, "Home docs");
+
+    page.get_by_role("switch", Some(NameMatch::exact("Toggle joint ownership")))
+        .click()
+        .await?;
+    unsaved.wait_for().await?;
+    page.get_by_role("button", Some(NameMatch::exact("Save")))
+        .click()
+        .await?;
+    page.get_by_text("Saved settings for \"family\".")
+        .wait_for()
+        .await?;
+    unsaved.wait_for_detached().await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn an_address_of_an_archived_circle_offers_to_show_it() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut family = shared_family()?;
+    family.archived_at = Some(myctx_console_tests::fixtures::utc_ts(
+        2026, 12, 20, 12, 0, 0,
+    ));
+    serve_circles(&page, Arc::new(Mutex::new(vec![family]))).await?;
+
+    page.goto(&env.url("/?tab=circles&circle=family")).await?;
+    page.get_by_text("Circle \"family\" not found")
+        .wait_for()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Show archived circles")))
+        .click()
+        .await?;
+    page.locator(".archived-badge").wait_for().await?;
+
+    page.goto(&env.url("/?tab=circles&circle=nobody")).await?;
+    page.get_by_role("button", Some(NameMatch::exact("Back to Circles")))
+        .click()
+        .await?;
+    page.get_by_role("heading", Some(NameMatch::exact("Circles")))
+        .wait_for()
+        .await?;
+
+    // A name that the server would refuse stays in the form.
+    page.get_by_role("button", Some(NameMatch::contains("New circle")))
+        .click()
+        .await?;
+    let name = page.get_by_label("Circle name");
+    name.fill("Not a name!").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Create circle")))
+        .click()
+        .await?;
+    page.get_by_role("alert", None).wait_for().await?;
+    assert_eq!(name.input_value().await?, "Not a name!");
+    page.get_by_role("button", Some(NameMatch::exact("Cancel")))
+        .click()
+        .await?;
+    name.wait_for_detached().await?;
+    page.close().await
+}
+
+/// The answer comes after the person went to another page. It must still ask them to sign in.
+#[tokio::test]
+async fn a_lost_sign_in_shows_also_after_the_person_left_the_circles() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    serve_circles(&page, Arc::new(Mutex::new(vec![shared_family()?]))).await?;
+    page.route_json(
+        "**/api/actions*",
+        ActionsResponse {
+            actions: Vec::new(),
+            next_cursor: None,
+        },
+    )
+    .await?;
+    let (asked, answer) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (asked_route, answer_route) = (Arc::clone(&asked), Arc::clone(&answer));
+    page.route("**/api/circles/family/members/bob", move |_| {
+        let (asked, answer) = (Arc::clone(&asked_route), Arc::clone(&answer_route));
+        async move {
+            asked.notify_one();
+            answer.notified().await;
+            RouteAction::json_status(401, api_error("Sign in required."))
+        }
+    })
+    .await?;
+
+    // So that the browser has a page to go back to.
+    page.goto(&env.url("/?tab=actions")).await?;
+    page.eval_json(
+        "history.pushState(null, '', '/?tab=circles&circle=family'); dispatchEvent(new PopStateEvent('popstate'))",
+    )
+    .await?;
+    let remove = page.get_by_role("button", Some(NameMatch::exact("Remove")));
+    remove.click().await?;
+    asked.notified().await;
+    page.eval_json("history.back()").await?;
+    page.locator(".circles-view").wait_for_detached().await?;
+    answer.notify_one();
+
+    page.get_by_role("heading", Some(NameMatch::exact("Sign in required")))
+        .wait_for()
+        .await?;
     page.close().await
 }
