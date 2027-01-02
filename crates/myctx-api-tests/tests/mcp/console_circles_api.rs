@@ -1066,6 +1066,21 @@ async fn run_flow_15e_document_links_api(
     )
     .await?;
 
+    // A document has no link to itself, and there is none to remove.
+    let itself = json!({ "to_id": src_id, "relation": "related_to" });
+    for method in [Method::POST, Method::DELETE] {
+        let refused = alice
+            .expect_err(
+                method,
+                &src_links_path,
+                Some(itself.clone()),
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+            )
+            .await?;
+        assert!(refused.to_string().contains("to itself"), "{refused}");
+    }
+
     // 8. Delete outgoing link -> 200 { deleted: true }, repeat -> 404
     assert_eq!(
         alice

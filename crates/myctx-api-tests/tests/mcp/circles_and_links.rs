@@ -1751,6 +1751,17 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     assert_eq!(ex_in[0]["id"], dossier_id);
     assert_eq!(ex_in[0]["relation"], "related_to");
 
+    for action in ["link", "unlink"] {
+        let itself = json!({
+            "action": action, "from_id": dossier_id, "to_id": dossier_id, "relation": "related_to",
+            "reason": "test"
+        });
+        let refused = env
+            .tool_err(alice_jwt, "manage_record_links", itself, "INVALID_INPUT")
+            .await?;
+        assert!(refused.to_string().contains("to itself"), "{refused}");
+    }
+
     // 12.3 Two-sided privacy-safe RLS on get_record & context.audit_log
     env.tool_ok(
         alice_jwt,

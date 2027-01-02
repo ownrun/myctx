@@ -9,6 +9,7 @@ use myctx_types::{
 use sqlx::Row;
 use sqlx::types::Uuid;
 
+use crate::records::documents::links::check_link_ends;
 use crate::records::texts::{StoredText, stored_text, text};
 use crate::tx::UserTx;
 use crate::{
@@ -438,7 +439,9 @@ impl ImportLink {
         tx: &mut UserTx,
         from: Option<RecordUuid>,
     ) -> Result<(), ServiceError> {
-        self.check_ends(from)?;
+        if let Some(from) = from {
+            check_link_ends(from, self.to_id)?;
+        }
         let target: Option<(bool, bool)> = sqlx::query_as(
             "SELECT kind = 'file', context.has_scope('vault:write') FROM context.records WHERE id = $1",
         )
@@ -461,23 +464,13 @@ impl ImportLink {
         }
     }
 
-    fn check_ends(&self, from: Option<RecordUuid>) -> Result<(), ServiceError> {
-        if from == Some(self.to_id) {
-            return Err(ServiceError::tool(
-                ErrorCode::InvalidInput,
-                "Cannot link a document to itself.",
-            ));
-        }
-        Ok(())
-    }
-
     /// Whether this changed anything.
     pub(crate) async fn save(
         &self,
         tx: &mut UserTx,
         from: RecordUuid,
     ) -> Result<bool, ServiceError> {
-        self.check_ends(Some(from))?;
+        check_link_ends(from, self.to_id)?;
         sqlx::query_scalar(
             "INSERT INTO context.record_links (from_id, to_id, relation, note)
              VALUES ($1, $2, $3, $4)
