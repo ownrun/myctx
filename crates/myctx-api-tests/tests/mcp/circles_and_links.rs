@@ -1104,8 +1104,15 @@ pub async fn mcp_uploads(
         )
         .await?;
     assert!(json_str(&retired["error"], "message")?.contains("`upload_file`"));
+    // The MCP library refuses a null field while decoding the arguments, before the handler.
+    let null_contents =
+        json!({"name": "upload_file", "arguments": {"reason": "test", "content_text": null}});
+    let refused = env.mcp_call(alice_jwt, "tools/call", null_contents).await?;
+    assert_eq!(refused["result"]["isError"], true);
     for args in [
         json!({"filename": "note.txt"}),
+        json!({"filename": "note.txt", "mime_type": "text/plain"}),
+        json!({"content_base64": "YQ=="}),
         json!({"mime_type": "text/plain"}),
         json!({"content_text": "no filename"}),
         json!({"filename": "note.txt", "content_text": ""}),
@@ -1131,10 +1138,12 @@ pub async fn mcp_uploads(
             "INVALID_INPUT",
         )
         .await?;
+    let hint = json_str(&oversized_err["error"], "message")?;
     assert!(
-        json_str(&oversized_err["error"], "message")?.contains("raw_upload_url"),
-        "oversized upload_file error must suggest raw_upload_url, got {oversized_err}"
+        hint.contains("`upload_file`") && hint.contains("`raw_upload_url`"),
+        "{hint}"
     );
+    assert!(!hint.contains("create_upload_link"), "{hint}");
 
     assert_eq!(links().await?, before);
     env.tool_err(
