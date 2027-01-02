@@ -116,9 +116,12 @@ pub enum UnlockError {
 impl StartupSettings {
     pub fn read() -> Result<Self> {
         refuse_old_variables()?;
-        let config = Config::read_config_toml()?;
+        let config = Config::read_source()?;
         let mut raw: RawConfig = parse_toml(&config.contents)
             .with_context(|| format!("failed to parse configuration from {}", config.source))?;
+        if !config.inline {
+            raw.check_disk_keys()?;
+        }
         let names = raw.plain_names();
         config.refuse_open_secret(!names.is_empty())?;
         Self::from_raw(raw)
@@ -143,8 +146,9 @@ impl StartupSettings {
     }
 
     pub fn from_toml(text: &str) -> Result<Self> {
-        key_files(text)?;
-        Self::from_raw(parse_toml(text).context("failed to parse config.toml")?)
+        let mut raw: RawConfig = parse_toml(text).context("failed to parse config.toml")?;
+        raw.check_disk_keys()?;
+        Self::from_raw(raw)
     }
 
     pub(super) fn from_raw(mut raw: RawConfig) -> Result<Self> {

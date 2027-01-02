@@ -8,7 +8,7 @@ use myctx_secret::SecretText;
 use serde::{Deserialize, Deserializer};
 
 use crate::encrypted::{Envelope, command_settings};
-use crate::{Config, ConfigReadError, ConfigToml, parse_toml, read_secret_file};
+use crate::{Config, ConfigReadError, ConfigToml, RawConfig, parse_toml, read_secret_file};
 
 /// Only filling a mark after opening the age message can produce `Opened`.
 /// An inline plaintext key is a separate source for the recovery proof.
@@ -70,11 +70,16 @@ impl KeySource {
         }
     }
 
-    fn check_disk(&self, name: &str, paths: &mut Vec<PathBuf>) -> Result<()> {
+    fn refuse_plain_key(&self, name: &str) -> Result<()> {
         anyhow::ensure!(
             !matches!(self, Self::Text(_)),
             "{name} cannot be plain text in config.toml. Use a key file or an encrypted setting. Only MYCTX_CONFIG_TOML accepts the key itself"
         );
+        Ok(())
+    }
+
+    fn check_disk(&self, name: &str, paths: &mut Vec<PathBuf>) -> Result<()> {
+        self.refuse_plain_key(name)?;
         if let Some(file) = self.file_path() {
             paths.push(file.to_owned());
         }
@@ -109,6 +114,18 @@ pub(crate) fn key_files(text: &str) -> Result<Vec<PathBuf>> {
     parse_toml::<Sources>(text)
         .context("failed to parse configuration")?
         .check_disk()
+}
+
+impl RawConfig {
+    pub(super) fn check_disk_keys(&mut self) -> Result<()> {
+        let mut result = Ok(());
+        self.visit_keys(|name, key| {
+            if result.is_ok() {
+                result = key.refuse_plain_key(&name);
+            }
+        });
+        result
+    }
 }
 
 impl ConfigToml {

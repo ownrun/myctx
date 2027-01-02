@@ -261,7 +261,7 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
     let compose = fs::read_to_string(rauthy_dir.join("docker-compose.yml"))?;
     // The lines under this variable, without their indentation.
     let (_, inline) = compose
-        .split_once("MYCTX_CONFIG_TOML: |\n")
+        .split_once("MYCTX_CONFIG_TOML: &demo-config |\n")
         .context("the demo has no settings")?;
     let rauthy_toml: String = inline
         .split_inclusive('\n')

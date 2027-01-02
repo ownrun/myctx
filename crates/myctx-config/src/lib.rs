@@ -358,10 +358,16 @@ impl Config {
         })
     }
 
+    /// Resolve inline settings, as supplied by `MYCTX_CONFIG_TOML`. Disk readers must use `StartupSettings::read`.
     pub fn from_toml_and_secrets(toml_str: &str, secrets: RuntimeSecrets) -> Result<Self> {
-        Self::resolve(StartupSettings::from_toml(toml_str)?.plain()?, true, |_| {
-            Ok(secrets)
-        })
+        Self::resolve(
+            StartupSettings::from_raw(
+                parse_toml(toml_str).context("failed to parse config.toml")?,
+            )?
+            .plain()?,
+            true,
+            |_| Ok(secrets),
+        )
     }
 
     fn resolve(
