@@ -270,7 +270,7 @@
 
 1. Plan the upgrade together for all databases that use the same roles. Read the steps below for your setup, quotas and archived files before stopping v0.2.0. Save the old settings and service units.
 2. Stop the server, workers and scheduled jobs. Wait for backups and deletions to finish. Stop all other clients and leave PostgreSQL running. With the old Compose file run `docker compose rm -sf gc`. On Railway remove the old `gc` job. On a host disable and stop `myctx-gc.timer` and remove it and `myctx-gc.service`.
-3. With v0.2.0 run `myctx db check` as `context`. Make and verify a [backup with v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/backup-and-restore.md#back-up-the-instance). Keep the services and clean-up stopped.
+3. With v0.2.0 run `myctx db check` as `context`. Make and verify a [backup with v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/backup-and-restore.md#back-up-the-instance). Keep the services and clean-up stopped. With `docker-compose.yml` run `docker compose run --rm --no-deps -T myctx backup-manifest` in place of the guide's `docker compose exec -T myctx myctx backup-manifest`, which needs a running server container.
 4. Check that all three old roles exist and none of the new names are taken. As a separate cluster administrator, [rename the roles](docs/decisions/0026-clean-up-in-the-worker.md#62-rename-the-roles) in a maintenance database. With Compose, run this from the stack directory, even without a checkout.
 
    ```sh
@@ -445,7 +445,7 @@ To keep a file shared with the circle, and open it for these people too, restore
 
 You can [go back](docs/operations.md#upgrade) with `myctx db revert` as long as no earlier version of a file has tags or dates. After that it refuses, and you need the backup. It also refuses if the upgrade stopped sharing an archived file, and while an upload in parts is open that has a title, tags, dates, search aliases, or a description that is long or has several lines. Finish or cancel these uploads and try again. It also refuses once the audit log says that the contents of a file were missing. Then you need the backup. It refuses while a password manager is connected too: delete it in the console first. And it refuses if you have an imported conversation that is encrypted or does not list all its mails in its text, as all that you import after the upgrade, because the version before finds the mails only there. After going back, the server no longer knows whether an earlier version of a file had no tags or whether they were never saved.
 
-After reverting the migrations with the new binary, [rename the roles back](docs/decisions/0026-clean-up-in-the-worker.md#63-roll-back-the-rename) before starting v0.2.0. Restore its settings, authentication rules and Compose file or service units. [Reload the old rules and run the checks](docs/operations.md#undo-an-upgrade).
+After reverting the migrations with the new binary, [rename the roles back](docs/decisions/0026-clean-up-in-the-worker.md#63-roll-back-the-rename) before starting v0.2.0. If you renamed the Linux users and groups, give them their old names again. Restore the old settings, authentication rules and Compose file or service units. [Reload the old rules and run the checks](docs/operations.md#undo-an-upgrade).
 
 <a name="new-names"></a>
 
