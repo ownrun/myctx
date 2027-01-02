@@ -1,9 +1,8 @@
 //! `search_passwords`: what the person has in their password managers, without any secret. `get_password`: one of the
 //! secrets, once, after the person allowed it in the console and on their phone.
 use myctx_connector_host::ConnectedAccountSyncEngine;
-use myctx_connector_host::sync::PasswordForAssistant;
-use myctx_database::access::assistant_action::{AskedSecret, AssistantAction};
-use myctx_database::access::requests::{RequestAnswer, request_answer};
+use myctx_connector_host::sync::{PasswordForAssistant, SecretToAsk};
+use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use myctx_types::{AuthScope, MAX_QUERY_CHARS, QuestionUuid};
 use rmcp::model::CallToolResult;
@@ -17,7 +16,7 @@ use crate::schema::passwords::{
 use crate::tools::connected_accounts::access::may_use;
 use crate::tools::connected_accounts::errors::service_error;
 use crate::tools::requests::{ask_person, denied, no_request, waits};
-use crate::tools::{ToolDeps, approval_url, json_success, reject_if};
+use crate::tools::{ToolDeps, approval_url, invalid_input, json_success, reject_if};
 
 const MAX_HITS: usize = 30;
 const NEVER_SHOWN: &str = "Bitwarden asks for the master password again before it shows a secret of this item, so you never get one. The person opens it in Bitwarden.";
@@ -93,25 +92,22 @@ pub(crate) async fn get_password(
         parse_uuid(&input.item_id, "item_id")?,
     );
     closed.check(account_id)?;
-    let found = enabled
+    let wanted = enabled
         .sync
-        .listed_secret(auth, account_id, item_id, &input.key)
+        .secret_to_ask(&auth.caller, account_id, item_id, input.key)
         .await
-        .map_err(service_error)?
-        .ok_or_else(|| {
-            ServiceError::tool(
-                ErrorCode::NotFound,
-                "No list has such a secret. Use the `account_id`, `item_id` and `key` that `search_passwords` returns.",
-            )
-        })?;
-    reject_if(found.item.reprompt, NEVER_SHOWN)?;
-    let action = AssistantAction::ShowPassword(AskedSecret {
-        connected_account_id: account_id,
-        item_id,
-        key: input.key,
-        revision: found.item.revision,
-    });
-    ask_person(deps, auth, &input.reason, &action).await
+        .map_err(service_error)?;
+    match wanted {
+        SecretToAsk::Ask(asked) => {
+            let action = AssistantAction::ShowPassword(asked);
+            ask_person(deps, auth, &input.reason, &action).await
+        }
+        SecretToAsk::NeverShown => Err(invalid_input(NEVER_SHOWN)),
+        SecretToAsk::NotListed => Err(ServiceError::tool(
+            ErrorCode::NotFound,
+            "No list has such a secret. Use the `account_id`, `item_id` and `key` that `search_passwords` returns.",
+        )),
+    }
 }
 
 /// The secret of a request, once, if the person allowed it on the page and on their phone.
@@ -121,14 +117,6 @@ async fn allowed_password(
     auth: &AuthUser,
     id: QuestionUuid,
 ) -> Result<CallToolResult, ServiceError> {
-    let answer = request_answer(&deps.database, &auth.caller, id)
-        .await?
-        .ok_or_else(no_request)?;
-    match answer {
-        RequestAnswer::Waits(ends_at) => return Err(waits(deps, id, ends_at)),
-        RequestAnswer::Denied(ends_at) => return Err(denied(deps, auth, ends_at)),
-        RequestAnswer::Done { .. } => {}
-    }
     let message = match sync
         .password_for_assistant(auth, id)
         .await
@@ -140,16 +128,15 @@ async fn allowed_password(
                 valid_until: revealed.valid_until,
             });
         }
-        PasswordForAssistant::Denied => {
+        PasswordForAssistant::NotAnswered(ends_at) => return Err(waits(deps, id, ends_at)),
+        PasswordForAssistant::Refused(ends_at) => return Err(denied(deps, auth, ends_at)),
+        PasswordForAssistant::DeniedOnPhone => {
             return Err(ServiceError::tool(
                 ErrorCode::RequestDenied,
                 "The person said no on their phone. Do not ask about this item again, unless they tell you to.",
             ));
         }
         PasswordForAssistant::Over => return Err(no_request()),
-        PasswordForAssistant::LookAgain => {
-            return Box::pin(allowed_password(deps, sync, auth, id)).await;
-        }
         PasswordForAssistant::ItemChanged => {
             return Err(ServiceError::tool(
                 ErrorCode::NotFound,

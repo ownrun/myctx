@@ -1,3 +1,4 @@
+use myctx_connector_host::sync::ListedSecret;
 use myctx_console_api::access as wire;
 use myctx_console_api::access::{
     AccessChangedResponse, AccessRecordView, ActionAssistantView, ActionEffectView, ActionMailView,
@@ -206,7 +207,7 @@ fn file_left_out_view(left: FileLeftOut) -> FileLeftOutView {
 
 pub fn request_view(
     row: Request,
-    password: Option<AskedPasswordView>,
+    secret: Option<ListedSecret>,
 ) -> Result<QuestionView, ServiceError> {
     let change = match row.change {
         Some(change) => change_view(change)?,
@@ -234,7 +235,13 @@ pub fn request_view(
         answer_until: row.answer_until,
         records: Vec::new(),
         change: Some(change),
-        password,
+        password: secret.map(|secret| AskedPasswordView {
+            connected_account: secret.connected_account_name.into_inner(),
+            item: secret.item.name,
+            username: secret.item.username,
+            key: secret.key,
+            label: secret.label,
+        }),
         allowed: row.allowed,
     })
 }
