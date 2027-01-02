@@ -21,13 +21,10 @@ internal_url = "http://rauthy:8085"
 forward_public_host = true
 "#;
     let cfg = Config::from_toml_and_secrets(toml, RuntimeSecrets::default())?;
+    assert_eq!(cfg.server.allowed_origins.len(), 1);
     assert_eq!(
-        cfg.server.canonical_allowed_origins(),
-        &["https://app.example.com".to_string()]
-    );
-    assert_eq!(
-        cfg.server.rmcp_allowed_origins()?,
-        vec!["https://app.example.com:443".to_string()]
+        cfg.server.allowed_origins[0].ascii_serialization(),
+        "https://app.example.com"
     );
     assert_eq!(cfg.auth.providers[0].id_str(), DEFAULT_OIDC_PROVIDER_ID);
     assert_eq!(

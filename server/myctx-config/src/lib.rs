@@ -57,7 +57,7 @@ pub use secrets::{
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
-pub use server::{DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig};
+pub use server::{DEFAULT_ALLOWED_ORIGINS, ServerConfig};
 
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
 use crate::embeddings::{EmbeddingsConfig, RawEmbeddingsConfig, resolve_raw_embeddings};

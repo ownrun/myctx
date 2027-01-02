@@ -97,7 +97,7 @@ allowed_groups = ["myctx"]
     );
     assert!(!cfg.server.public_tool_list);
     assert_eq!(
-        cfg.server.canonical_allowed_origins().len(),
+        cfg.server.allowed_origins.len(),
         DEFAULT_ALLOWED_ORIGINS.len()
     );
     assert_eq!(cfg.auth.providers.len(), 1);

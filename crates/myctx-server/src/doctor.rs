@@ -8,7 +8,7 @@ use myctx_config::{Config, LocalPlaintextConfig, StoreConfig};
 use myctx_oidc::probe;
 use myctx_types::{ProviderRegistrationMode, StoreName};
 
-use crate::options::{oauth_options, pool_options, texts};
+use crate::options::{oauth_options, pool_options, rmcp_allowed_origins, texts};
 use crate::run::connect_database;
 
 /// Outcome of one diagnostic check in `myctx doctor`.
@@ -328,7 +328,7 @@ fn check_external_as_sanity(config: &Config) -> DoctorCheck {
     let result = (|| -> Result<String> {
         let base = config.server.public_base_url_trimmed();
         let host = config.server.public_host()?;
-        let rmcp_origins = config.server.rmcp_allowed_origins()?;
+        let rmcp_origins = rmcp_allowed_origins(&config.server.allowed_origins)?;
         let https_note = if base.starts_with("https://") {
             "HTTPS"
         } else {
