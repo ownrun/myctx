@@ -24,6 +24,7 @@ pub enum BrokenRule {
     AssistantCannotAsk,
     AssistantCannotChangeFiles,
     UploadOriginalChanged,
+    AssistantCannotChangeFeed,
     AssistantCannotChangeMail,
     MailChangesNotExplained,
     AccountChangesNotExplained,
@@ -96,6 +97,10 @@ impl BrokenRule {
             Self::UploadOriginalChanged => (
                 ErrorCode::WriteAccessDenied,
                 "The original changed or you cannot open it now. Check the record and its permissions before uploading.",
+            ),
+            Self::AssistantCannotChangeFeed => (
+                ErrorCode::WriteAccessDenied,
+                "To skip items or show them again you need the level `edit`. Ask the person if they want to allow it.",
             ),
             Self::AssistantCannotChangeMail => (
                 ErrorCode::WriteAccessDenied,

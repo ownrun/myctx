@@ -905,6 +905,21 @@ context.end_file_changes(uuid[], text[]),
 context.file_delete_answer(uuid) TO myctx_request;
 
 -- ingest.email_triage
+-- A refusal must reach the assistant even when there is no mark to remove. A row policy alone would let
+-- DELETE report success with zero rows. The console and the sync still have their own row rules.
+CREATE FUNCTION context.check_feed_change() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF context.is_assistant() AND context.my_level('document') < 3 THEN
+    RAISE EXCEPTION 'permission denied: this assistant cannot change the feed'
+      USING ERRCODE = '42501', DETAIL = 'assistant_cannot_change_feed';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER check_feed_change BEFORE INSERT OR DELETE ON ingest.email_triage
+FOR EACH STATEMENT EXECUTE FUNCTION context.check_feed_change();
+
 GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO myctx_request;
 CREATE POLICY own_read ON ingest.email_triage FOR SELECT
 USING (

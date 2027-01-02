@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::imports::{lease, mail, mail_payload, mails, old_mail, paperless_payload};
+use crate::saving::set_level;
 
 fn manual_imap_payload(name: &str, default_tags: &[&str]) -> Value {
     let mut payload = mail_payload(name, "super-secret-app-pw", "manual");
@@ -122,6 +123,30 @@ pub async fn on_demand_email(
             "`reason` is only valid for `dismiss` or `undismiss`."
         );
     }
+    // set_level changes the first assistant. It must be the one that made the calls below.
+    let agents = alice_web.get_json("/api/agents").await?;
+    let [agent] = agents.as_array().context("assistants")?.as_slice() else {
+        anyhow::bail!("expected one assistant");
+    };
+    let assistant = json_str(agent, "id")?;
+    for level in ["find", "read"] {
+        set_level(&alice_web, level).await?;
+        for action in ["dismiss", "undismiss"] {
+            let refused = env
+                .tool_err(
+                    alice_jwt,
+                    "manage_connected_account",
+                    json!({ "action": action, "items": [listed] }),
+                    "WRITE_ACCESS_DENIED",
+                )
+                .await?;
+            assert_eq!(
+                refused["error"]["message"],
+                "To skip items or show them again you need the level `edit`. Ask the person if they want to allow it."
+            );
+        }
+    }
+    set_level(&alice_web, "edit").await?;
     let dis_res = env
         .tool_ok(
             alice_jwt,
@@ -164,6 +189,7 @@ pub async fn on_demand_email(
     assert_eq!(changes[1]["reason"], "Filed already");
     assert!(changes[0]["reason"].is_null());
     changes.iter().for_each(|entry| {
+        assert_eq!(entry["assistant"]["id"], assistant);
         assert_eq!(entry["allowed"], false);
         assert_eq!(entry["item_count"], 1);
         assert_eq!(entry["feed_account"], manual_connected_account_id);
@@ -261,6 +287,22 @@ pub async fn on_demand_email(
             .unwrap_or_default()
             .starts_with("thread:")
     );
+
+    // Finding the same conversation still works with Read, even though clearing feed marks needs Edit.
+    set_level(&alice_web, "read").await?;
+    let existing = env
+        .tool_ok(
+            alice_jwt,
+            "import_connected_items",
+            json!({
+                "items": mails(&manual_connected_account_id, &[202, 203]),
+                "reason": "find the saved conversation"
+            }),
+        )
+        .await?;
+    assert_eq!(existing["outcome"], "existing");
+    assert_eq!(existing["id"], imp_thread["id"]);
+    set_level(&alice_web, "edit").await?;
 
     // A reply imports the thread again. The attachment that became sensitive must not come back
     // as an ordinary file, which any assistant could open.
