@@ -18,8 +18,8 @@ use sha2::{Digest, Sha256};
 use crate::error::{TransferError, UploadError};
 use crate::links::UploadLink;
 use crate::{
-    FileTransfers, MultipartCaller, MultipartInitInput, MultipartInitResponse, Staged, UploadState,
-    UploadToken, parse_expected_sha256,
+    FileTransfers, IncomingFile, MultipartCaller, MultipartInitInput, MultipartInitResponse,
+    ReceivedFile, Staged, UploadState, UploadToken, parse_expected_sha256,
 };
 
 /// Not `Debug`, because the description can be sensitive.
@@ -361,14 +361,26 @@ impl ReservedUpload<'_> {
         &self.link
     }
 
+    /// As [`FileTransfers::begin_upload`], and before it check again that the link may still upload to its place.
+    pub async fn begin_upload(&self) -> Result<IncomingFile<'_>, TransferError> {
+        let UploadLink { place, caller, .. } = &self.link;
+        place.preflight(&self.transfers.database, caller).await?;
+        self.transfers.begin_upload(caller, place).await
+    }
+
+    /// As [`FileTransfers::publish`]. Only this uses up the link.
     pub async fn publish(
         &self,
-        filename: String,
+        file: ReceivedFile,
         description: Option<RecordText>,
-        mime_type: String,
-        Staged(blob): Staged,
         default_reason: &'static str,
     ) -> Result<UploadedFileResult, TransferError> {
+        let ReceivedFile {
+            filename,
+            mime_type,
+            staged: Staged(blob),
+            _slot,
+        } = file;
         let link = &self.link;
         let result = publish_upload(
             &self.transfers.pools,

@@ -22,6 +22,7 @@
 - **A connection that breaks no longer uses up an upload link.** Before, the link stopped after five of them, for example on a phone with bad reception. Now only an upload that is wrong counts, such as a file that is too large.
 - **An upload through a link now has as much time as one in the console.** That is at least 6 minutes. Before, it ended after `file_request_timeout`, which is 2 minutes by default. The parts of a large upload had this time already. All uploads through links together now use at most half of `files.max_concurrent_transfers`, so slow ones do not stop downloads. Only with a limit of 1 they still can.
 - If the form of an upload link is broken, or the link cannot be checked, a person now sees a page. Before, it was plain text or JSON.
+- If an upload link may no longer save to its place, or the storage is used up, the upload now says so at once, also while the server is busy. Before, it waited for a free place first and could answer that the server is busy.
 - **An upload through a link goes on if the database does not answer for a moment.** Before, it could stop, and the link then refused a new try for up to a minute.
 - If the sign-in provider sends an empty user name and no name, a new person gets the email address as the display name. Before, the display name stayed empty.
 - **If an account is disabled while a request or an upload runs, the code is now `user_disabled`.** Before, it was `space_access_denied`. If your app looks for that code, look for the new one.
