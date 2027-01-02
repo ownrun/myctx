@@ -1446,8 +1446,13 @@ async fn verify_console_edits(
         assert_eq!(error["error"]["code"], code);
     }
 
-    let invalid = patch(json!({"expected_revision":version,"title":"  "})).await?;
-    assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    for wrong in [
+        json!({"expected_revision":version,"title":"  "}),
+        json!({"expected_revision":0,"title":"New"}),
+    ] {
+        let invalid = patch(wrong).await?;
+        assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
     let body = "x".repeat(90 * 1024);
     let edit = |title| patch(json!({"expected_revision":version,"title":title,"text":body}));
     let (first, second) = tokio::try_join!(edit("First edit"), edit("Second edit"))?;

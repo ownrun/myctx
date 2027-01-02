@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use myctx_types::{AuthScope, MAX_BULK_ARCHIVE_IDS, RecordKind, RecordUuid, SpaceName};
+use myctx_types::{
+    AuthScope, ExpectedRevision, MAX_BULK_ARCHIVE_IDS, RecordKind, RecordUuid, SpaceName,
+};
 use serde_json::json;
 use sqlx::Row;
 
@@ -104,6 +106,11 @@ pub(crate) type ShownRevisions = BTreeMap<RecordUuid, Option<i32>>;
 pub struct RecordsToChange(ShownRevisions);
 
 impl RecordsToChange {
+    /// One record with the revision that the page showed.
+    pub fn one(id: RecordUuid, revision: ExpectedRevision) -> Self {
+        Self([(id, Some(revision.into_inner()))].into())
+    }
+
     /// `shown` has the revisions that the page showed. An assistant names none.
     pub fn new(
         ids: &[RecordUuid],
@@ -115,6 +122,13 @@ impl RecordsToChange {
                 ids.len()
             )));
         }
+        shown.iter().try_for_each(|(id, revision)| {
+            ExpectedRevision::try_new(*revision)
+                .map(|_| ())
+                .map_err(|err| {
+                    ServiceError::Invalid(format!("{id} in `expected_revisions`: {err}"))
+                })
+        })?;
         // Each once, or the second one would find no revision.
         let ids: BTreeSet<_> = ids.iter().copied().collect();
         let records = ids.into_iter().map(|id| (id, shown.remove(&id))).collect();
@@ -428,6 +442,7 @@ mod tests {
         assert_eq!(some(&[b, a, b, a], &[(a, 3)]), Some(both));
         assert!(some(&[a], &[]).is_some());
         assert_eq!(some(&[a], &[(b, 1)]), None);
+        assert_eq!(some(&[a], &[(a, 0)]), None);
         assert_eq!(some(&[], &[]), None);
         let many: Vec<_> = (0..101).map(|_| RecordUuid::now_v7()).collect();
         assert_eq!(some(&many, &[]), None);

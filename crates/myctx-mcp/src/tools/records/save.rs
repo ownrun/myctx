@@ -4,8 +4,8 @@ use myctx_database::records::documents::save::{
 };
 use myctx_database::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_types::{
-    AuditReason, AuthScope, DocumentTitle, ExternalKey, RecordPrefix, RecordText, RecordTitle,
-    RecordUuid, SpaceName, Tag,
+    AuditReason, AuthScope, DocumentTitle, ExpectedRevision, ExternalKey, RecordPrefix, RecordText,
+    RecordTitle, RecordUuid, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -121,12 +121,7 @@ async fn update_existing_document(
             "`expected_revision` is required when updating a document or file (call `get_record` first).",
         )
     })?;
-    if expected_revision < 1 {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "`expected_revision` must be >= 1.",
-        ));
-    }
+    let expected_revision = ExpectedRevision::try_new(expected_revision)?;
 
     let clear = input.clear_fields.unwrap_or_default();
     let clear_starts_on = clear.contains(&ClearableField::StartsOn);

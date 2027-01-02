@@ -21,7 +21,8 @@ use myctx_database::{ErrorCode, ServiceError};
 use myctx_transfers::TransferError;
 use myctx_transfers::text::{NoText, OfLargeText, TextToShow, text_to_show};
 use myctx_types::{
-    AuditReason, RecordKind, RecordPrefix, RecordText, RecordTitle, RecordUuid, Tag, TextOf,
+    AuditReason, ExpectedRevision, RecordKind, RecordPrefix, RecordText, RecordTitle, RecordUuid,
+    Tag, TextOf,
 };
 use serde::{Deserialize, Deserializer};
 
@@ -209,7 +210,7 @@ async fn get_api_content_document(
 
 #[derive(Debug, PartialEq, Eq)]
 struct ValidatedUpdateDocument {
-    expected_revision: i32,
+    expected_revision: ExpectedRevision,
     patch: RecordPatch,
     reason: String,
 }
@@ -267,11 +268,7 @@ impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
 fn validate_update_document_request(
     req: UpdateContentDocumentRequest,
 ) -> Result<ValidatedUpdateDocument, ServiceError> {
-    if req.expected_revision < 1 {
-        return Err(ServiceError::Unusable(
-            "expected_revision must be >= 1.".to_string(),
-        ));
-    }
+    let expected_revision = ExpectedRevision::try_new(req.expected_revision)?;
     let tags = req
         .tags
         .as_deref()
@@ -302,7 +299,7 @@ fn validate_update_document_request(
     );
 
     Ok(ValidatedUpdateDocument {
-        expected_revision: req.expected_revision,
+        expected_revision,
         patch,
         reason,
     })

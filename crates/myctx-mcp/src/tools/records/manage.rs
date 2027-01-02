@@ -6,7 +6,7 @@ use myctx_database::records::documents::history::restore_version;
 use myctx_database::records::sensitive::set_sensitive;
 use myctx_database::records::trash::check_ask_to_delete;
 use myctx_database::{AuthUser, ServiceError};
-use myctx_types::{AuditReason, AuthScope};
+use myctx_types::{AuditReason, AuthScope, ExpectedRevision};
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::sharing::ChangeOutput;
@@ -81,10 +81,7 @@ async fn change_record(
                 "`restore_version` needs `id`, `expected_revision` and `version`. `get_record` with `include_versions` lists the versions.",
             ));
         };
-        reject_if(
-            expected_revision < 1,
-            format!("`expected_revision` must be >= 1, not {expected_revision}."),
-        )?;
+        let expected_revision = ExpectedRevision::try_new(expected_revision)?;
         let id = parse_uuid(&id, "id")?;
         let restored = restore_version(&deps.database, &caller, id, expected_revision, version)
             .await

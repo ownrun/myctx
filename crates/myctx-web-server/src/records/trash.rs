@@ -14,7 +14,7 @@ use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::rights::RecordsToChange;
 use myctx_database::records::trash;
 use myctx_identity::WebSessionUser;
-use myctx_types::{AuditReason, Sha256Hex};
+use myctx_types::{AuditReason, ExpectedRevision, Sha256Hex};
 
 use crate::ConsoleState;
 use crate::access::sharing::change;
@@ -99,7 +99,8 @@ async fn delete_version(
     let id = parse_document_id(&raw_id)?;
     let version = parse_version(&raw_version)?;
     let req = parse_json(payload)?;
-    let record = RecordsToChange::new(&[id], [(id, req.expected_revision)].into())?;
+    let revision = ExpectedRevision::try_new(req.expected_revision).map_err(ServiceError::from)?;
+    let record = RecordsToChange::one(id, revision);
     delete(
         &state,
         &session,

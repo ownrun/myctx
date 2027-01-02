@@ -11,6 +11,7 @@ use myctx_console_api::records::{
     DocumentLinkDirection, RecordChangeView, SetSensitiveRequest, VersionMutationRequest,
 };
 use myctx_console_api::{DeletedResponse, endpoints};
+use myctx_database::ServiceError;
 use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::rights::{ChangedRecords, RecordsToChange};
 use myctx_database::records::documents::archive::archive_records;
@@ -18,7 +19,7 @@ use myctx_database::records::documents::history::restore_version;
 use myctx_database::records::documents::links::{delete_document_link, upsert_document_link};
 use myctx_database::records::sensitive::set_sensitive;
 use myctx_identity::WebSessionUser;
-use myctx_types::{AuditReason, RecordUuid};
+use myctx_types::{AuditReason, ExpectedRevision, RecordUuid};
 
 use crate::ConsoleState;
 use crate::access::sharing::change;
@@ -179,11 +180,13 @@ async fn restore_record_version(
     let id = parse_document_id(&raw_id)?;
     let version = parse_version(&raw_version)?;
     let req = parse_json(payload)?;
+    let expected_revision =
+        ExpectedRevision::try_new(req.expected_revision).map_err(ServiceError::from)?;
     let default_reason = format!("Restored version {version}");
     let caller = session
         .caller()
         .with_reason(req.reason.map_or(default_reason, AuditReason::into_inner));
-    let restored = restore_version(&state.database, &caller, id, req.expected_revision, version)
+    let restored = restore_version(&state.database, &caller, id, expected_revision, version)
         .await
         .map_err(reload_first)?;
     Ok(mutation(id, restored.revision, restored.changed))
