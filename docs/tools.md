@@ -189,12 +189,11 @@ A credit card has several secrets, and each needs this. If the password manager 
 | --- | --- | --- | --- |
 | `reason` | Yes | text | Why. |
 | `clear_fields` | - | list of `starts_on`, `ends_on`, `external_key`, `prefix` | Update only. |
+| `edits` | - | list of `old_text` and `new_text` | With `id` and `expected_revision`, instead of `text`. Each `old_text` must occur exactly once in the current text. An empty `new_text` deletes it. |
 | `ends_on` | - | text | As `starts_on`, such as when a passport expires. |
 | `expected_revision` | - | number | Needed with `id`: the revision that was read. If somebody changed the record since, the call is refused. |
 | `external_key` | - | text | Your upsert slug, while it is in `space`. |
 | `id` | - | text | Document or file to update. |
-| `new_texts` | - | list of texts | One replacement for each piece in `old_texts`, in the same order. An empty string deletes that piece. |
-| `old_texts` | - | list of texts | With `id` and `expected_revision`, instead of `text`. Each piece must occur exactly once in the current text. |
 | `prefix` | - | text | Like `Travel/2026`. Reuse one from `orient`. |
 | `search_aliases` | - | list of texts | Synonyms, translations, name variants. No secrets. Replaces all. Without it, they stay. Changing only these adds no version and no entry in the history. |
 | `sensitive` | - | yes or no | Create only: encrypt the text. Later reads need approval. |
@@ -205,7 +204,7 @@ A credit card has several secrets, and each needs this. If the password manager 
 | `title` | - | text | Title or file name. Needed without `id`. |
 
 To change parts of a text, read it with `get_record` first. For a file, read `text_of: "description"`. The file itself stays as it is.
-Send 1 to 50 pieces and as many replacements. For example, `"old_texts": ["Tea 2", "Milk 3"], "new_texts": ["Tea 4", ""]` changes the price of tea and removes the milk entry.
+Send up to 50 edits. For example, `"edits": [{"old_text": "Tea 2", "new_text": "Tea 4"}, {"old_text": "Milk 3", "new_text": ""}]` changes the price of tea and removes the milk entry.
 
 All pieces refer to the text before the save. They cannot overlap. Copy the spaces, case, punctuation and line breaks.
 The server also recognizes special spaces as spaces, separate accents as part of a letter, and pieces copied without soft hyphens or zero-width spaces.

@@ -162,7 +162,7 @@ pub async fn a_long_text(env: &TestServer) -> Result<()> {
 }
 
 fn replace(id: RecordUuid, revision: i32, old: &str, new: &str) -> Value {
-    json!({ "id": id, "expected_revision": revision, "old_texts": [old], "new_texts": [new], "reason": "test" })
+    json!({ "id": id, "expected_revision": revision, "edits": [{ "old_text": old, "new_text": new }], "reason": "test" })
 }
 
 /// Two assistants change different parts of the version that both have read. The second one has to read again.
@@ -215,37 +215,39 @@ pub async fn a_part_of_a_long_text(env: &TestServer) -> Result<()> {
         save
     };
     let edit = |old: &str, new: &str| {
-        let mut save = with("old_texts", json!(["| 1 |", old]));
-        save["new_texts"] = json!(["| - |", new]);
-        save
+        let edits = [("| 1 |", "| - |"), (old, new)];
+        with(
+            "edits",
+            edits
+                .map(|(old, new)| json!({ "old_text": old, "new_text": new }))
+                .into(),
+        )
     };
-    let mut many = with("old_texts", json!(vec![last; 51]));
-    many["new_texts"] = json!(vec!["new"; 51]);
-    let mut empty = with("old_texts", json!([]));
-    empty["new_texts"] = json!([]);
+    let many = with(
+        "edits",
+        json!(vec![json!({ "old_text": last, "new_text": "new" }); 51]),
+    );
+    let mut empty = replace(id, 1, last, "new");
+    empty["edits"] = json!([]);
     let mut by_key = with("external_key", json!("prices"));
     by_key["id"].take();
     by_key["expected_revision"].take();
     let refused = [
         (
             edit("| 3000 |", "new"),
-            "Entry 2 in `old_texts` is not in the current",
+            "`old_text` of edit 2 is not in the current",
         ),
         (edit("K\u{e4}se", "new"), "more than once"),
-        (edit("| 1 | K", "new"), "Entries 1 and 2"),
-        (edit("", "new"), "Entry 2 in `old_texts` is empty"),
-        (edit(last, "a\0b"), "Entry 2 in `new_texts`"),
+        (edit("| 1 | K", "new"), "Edits 1 and 2"),
+        (edit("", "new"), "`old_text` of edit 2 is empty"),
+        (edit(last, "a\0b"), "`new_text` of edit 2"),
         (
             edit(last, "a\u{202e}b"),
-            "Entry 2 in `new_texts` has the character U+202E",
+            "`new_text` of edit 2 has the character U+202E",
         ),
         (many, "at most 50"),
-        (empty, "Got 0 and 0."),
-        (with("old_texts", Value::Null), "Got 0 and 1."),
-        (with("new_texts", Value::Null), "Got 1 and 0."),
-        (with("new_texts", json!(["x", "y"])), "Got 1 and 2."),
-        (with("old_texts", json!([last, "x"])), "Got 2 and 1."),
-        (with("text", json!("All")), "either `text`"),
+        (empty, "at least one field"),
+        (with("text", json!("All")), "not both"),
         (by_key, "existing `id`"),
         (
             with("expected_revision", Value::Null),
@@ -320,8 +322,10 @@ pub async fn a_part_of_a_long_text(env: &TestServer) -> Result<()> {
 
     // Several edits make one version.
     let mut several = replace(id, 3, last, "");
-    several["old_texts"] = json!([last, "| No |"]);
-    several["new_texts"] = json!(["", "| Number |"]);
+    several["edits"] = json!([
+        { "old_text": last, "new_text": "" },
+        { "old_text": "| No |", "new_text": "| Number |" },
+    ]);
     let saved = env.tool_ok(&jwt, "save_record", several).await?;
     assert_eq!(
         (&saved["version"], &saved["revision"]),

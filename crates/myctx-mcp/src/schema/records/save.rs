@@ -15,6 +15,14 @@ pub enum ClearableField {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(inline)]
+pub struct TextEdit {
+    pub old_text: String,
+    pub new_text: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SaveRecordInput {
     pub id: Option<String>,
     pub expected_revision: Option<i32>,
@@ -25,10 +33,8 @@ pub struct SaveRecordInput {
     pub title: Option<String>,
     /// Replaces all Markdown. For a file, its description or what it says.
     pub text: Option<String>,
-    /// Update without `text`. Copy each piece exactly. Must occur once. All or none.
-    pub old_texts: Option<Vec<String>>,
-    /// Replacements in order. Empty string deletes.
-    pub new_texts: Option<Vec<String>>,
+    /// Not with `text`. Copy `old_text` exactly. Must occur once. Empty `new_text` deletes. All or none.
+    pub edits: Option<Vec<TextEdit>>,
     pub tags: Option<Vec<String>>,
     /// Replaces all synonyms and translations. No secrets.
     pub search_aliases: Option<Vec<String>>,
@@ -80,23 +86,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn save_record_takes_two_flat_lists_of_texts() -> anyhow::Result<()> {
+    fn each_edit_needs_both_texts_and_nothing_else() -> anyhow::Result<()> {
         let schema = serde_json::to_value(schemars::schema_for!(SaveRecordInput))?;
         assert_eq!(schema["required"], json!(["reason"]));
-        ["old_texts", "new_texts"].into_iter().for_each(|name| {
-            assert_eq!(schema["properties"][name]["items"]["type"], "string");
-        });
-        let input: SaveRecordInput = serde_json::from_value(json!({
-            "reason": "test", "old_texts": ["one", "two"], "new_texts": ["", "2"]
-        }))?;
-        assert_eq!(input.old_texts, Some(vec!["one".into(), "two".into()]));
-        assert_eq!(input.new_texts, Some(vec!["".into(), "2".into()]));
-        assert!(
-            serde_json::from_value::<SaveRecordInput>(json!({
-                "reason": "test", "old_texts": [{"old_text": "one", "new_text": ""}]
-            }))
-            .is_err()
-        );
+        let edit = &schema["properties"]["edits"]["items"];
+        assert_eq!(edit["required"], json!(["old_text", "new_text"]));
+        assert_eq!(edit["additionalProperties"], false);
+        let parse = |edit| {
+            serde_json::from_value::<SaveRecordInput>(json!({ "edits": [edit], "reason": "test" }))
+        };
+        let input = parse(json!({ "old_text": "a", "new_text": "" }))?;
+        assert_eq!(input.edits.map(|edits| edits.len()), Some(1));
+        // Without the new text, it is not clear if the piece should go away.
+        assert!(parse(json!({ "old_text": "a" })).is_err());
+        assert!(parse(json!({ "new_text": "a" })).is_err());
+        assert!(parse(json!({ "old_text": "a", "new_text": "", "all": true })).is_err());
         Ok(())
     }
 }

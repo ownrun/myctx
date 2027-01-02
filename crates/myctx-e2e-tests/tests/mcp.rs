@@ -163,7 +163,7 @@ async fn an_agent_edits_two_pieces_of_the_revision_it_read(
     let before = read().await?;
     let change = json!({
         "id": id, "expected_revision": before["revision"],
-        "old_texts": ["torch", "Tent, "], "new_texts": ["lamp", ""],
+        "edits": [{"old_text": "torch", "new_text": "lamp"}, {"old_text": "Tent, ", "new_text": ""}],
         "reason": "Pack a lamp and leave the tent at home"
     });
     let saved = agent.call("save_record", change.clone()).await?;
