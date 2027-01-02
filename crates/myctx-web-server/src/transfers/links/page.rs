@@ -6,8 +6,8 @@ use axum::response::{Html, IntoResponse, Response};
 use jiff::{SignedDuration, Timestamp};
 use myctx_database::records::files::place::UploadReaders;
 use myctx_secret::SecretText;
-use myctx_transfers::{FileTransfers, NoUpload, UploadOffer, UploadToken};
-use myctx_types::format_bytes;
+use myctx_transfers::{FileTransfers, KNOWN_UPLOAD_FORMATS, NoUpload, UploadOffer, UploadToken};
+use myctx_types::{INLINE_PREVIEW_MIMES, format_bytes};
 
 use crate::http::escape_html;
 use crate::transfers::links::{apply_interstitial_headers, html_error_page, upload_error_response};
@@ -16,12 +16,10 @@ const UPLOAD_PAGE_TEMPLATE: &str = include_str!("upload_page.html");
 
 pub struct UploadPageRenderParams<'a> {
     pub remaining: SignedDuration,
-    pub max_label: &'a str,
-    pub format_hint: &'a str,
+    pub strict_mime: bool,
     pub place_notice: &'a str,
     pub description_attr: &'a str,
     pub escaped_tok: &'a str,
-    pub accept_attr: &'a str,
     pub script_nonce: &'a str,
     pub max_bytes: u64,
     pub multipart_enabled: bool,
@@ -30,15 +28,37 @@ pub struct UploadPageRenderParams<'a> {
 
 pub fn render_upload_page(params: &UploadPageRenderParams<'_>) -> String {
     let remaining_mins = params.remaining.as_mins().max(1);
+    // The form always checks the contents. Only larger files go in parts, and
+    // the browser cannot filter its file picker differently for each size.
+    let cutoff = params.upload_cutoff_bytes;
+    let (accept_attr, format_hint) = if params.multipart_enabled
+        && !params.strict_mime
+        && cutoff < params.max_bytes
+    {
+        (
+            String::new(),
+            format!(
+                "For files up to and including {cutoff} bytes (about {}), choose one of these formats. \
+                 Larger files can use any format with JavaScript enabled.",
+                format_bytes(cutoff)
+            ),
+        )
+    } else {
+        (
+            format!(r#" accept="{}""#, INLINE_PREVIEW_MIMES.join(",")),
+            "Only these formats are allowed.".to_owned(),
+        )
+    };
     UPLOAD_PAGE_TEMPLATE
         .trim_end_matches('\n')
         .replace("{{REMAINING_MINS}}", &remaining_mins.to_string())
-        .replace("{{MAX_LABEL}}", params.max_label)
-        .replace("{{FORMAT_HINT}}", params.format_hint)
+        .replace("{{MAX_LABEL}}", &format_bytes(params.max_bytes))
+        .replace("{{FORMATS}}", KNOWN_UPLOAD_FORMATS)
+        .replace("{{FORMAT_HINT}}", &format_hint)
         .replace("{{PLACE_NOTICE}}", params.place_notice)
         .replace("{{DESCRIPTION_ATTR}}", params.description_attr)
         .replace("{{ESCAPED_TOK}}", params.escaped_tok)
-        .replace("{{ACCEPT_ATTR}}", params.accept_attr)
+        .replace("{{ACCEPT_ATTR}}", &accept_attr)
         .replace("{{SCRIPT_NONCE}}", params.script_nonce)
         .replace("{{MAX_BYTES}}", &params.max_bytes.to_string())
         .replace(
@@ -132,7 +152,6 @@ pub async fn get_upload_page(
     let script_nonce = SecretText::generate();
     let script_nonce = script_nonce.expose();
     let max_bytes = transfers.options().max_blob_bytes;
-    let max_label = format_bytes(max_bytes);
     let remaining = expires_at.duration_since(Timestamp::now());
     let multipart_enabled = transfers.accepts_uploads_in_parts();
     let upload_cutoff_bytes = transfers.default_upload_cutoff_bytes();
@@ -144,23 +163,12 @@ pub async fn get_upload_page(
     let place_notice = place_notice(replaces, &readers);
     let description_attr = if replaces { " hidden" } else { "" };
 
-    let (accept_attr, format_hint) = if multipart_enabled && !strict_mime {
-        ("", "resumable chunked uploads enabled for large files")
-    } else {
-        (
-            r#" accept="application/pdf,image/*""#,
-            "PDF, JPEG, PNG, GIF, WebP, HEIC",
-        )
-    };
-
     let html = render_upload_page(&UploadPageRenderParams {
         remaining,
-        max_label: &max_label,
-        format_hint,
+        strict_mime,
         place_notice: &place_notice,
         description_attr,
         escaped_tok: &escaped_tok,
-        accept_attr,
         script_nonce,
         max_bytes,
         multipart_enabled,

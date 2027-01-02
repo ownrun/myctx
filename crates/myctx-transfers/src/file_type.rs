@@ -5,6 +5,9 @@ use myctx_types::{MimeType, UploadFilename};
 
 use crate::error::TransferError;
 
+/// Formats accepted when the server checks the first bytes against the allowlist.
+pub const KNOWN_UPLOAD_FORMATS: &str = "PDF, JPEG, PNG, GIF, WebP, HEIC";
+
 /// The type that a client declares. A blank text is none.
 pub(crate) fn parse_declared_mime(raw: Option<&str>) -> Result<Option<MimeType>, TransferError> {
     raw.map(str::trim)
@@ -76,10 +79,9 @@ pub(crate) fn enforce_upload_mime_policy(
         let sniff_ok = sniff_mime(prefix).is_some_and(|s| s.mime == resolved_mime)
             && is_inline_preview_allowed(&resolved_mime);
         if !sniff_ok {
-            return Err(TransferError::WrongFileType(
-                "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
-                    .to_string(),
-            ));
+            return Err(TransferError::WrongFileType(format!(
+                "Unsupported file type. Allowed formats: {KNOWN_UPLOAD_FORMATS}."
+            )));
         }
     }
     let adjusted_filename = UploadFilename::try_with_mime(sanitized_filename, &resolved_mime)?;

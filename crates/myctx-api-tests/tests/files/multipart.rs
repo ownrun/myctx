@@ -802,6 +802,11 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     assert!(csp.contains("connect-src 'self'"), "missing CSP: {csp}");
     let link_html = link_page.text().await?;
     assert!(link_html.contains("multipartEnabled = true"));
+    // The link uses the store cutoff, not the smaller global one.
+    assert!(link_html.contains("var uploadCutoffBytes = 3145728;"));
+    assert!(link_html.contains("up to and including 3145728 bytes"));
+    assert!(link_html.contains("Larger files can use any format"));
+    assert!(!link_html.contains(" accept="));
 
     // A rejected digest must release the link, so the corrected request below works at once.
     let bad_digest = env
