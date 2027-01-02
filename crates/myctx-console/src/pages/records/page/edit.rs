@@ -7,16 +7,16 @@ use leptos::task::spawn_local;
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, DocumentDetailQuery, UpdateContentDocumentRequest,
 };
-use myctx_types::{RecordKind, RecordTitle, RecordUuid, Tag, UserId};
+use myctx_types::{ExternalKey, RecordKind, RecordTitle, RecordUuid, Tag, UserId};
 
-use super::model::{
-    DocPanel, clear_local_draft, format_save_conflict_message, load_local_draft, save_local_draft,
-};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{KnownPrefixes, PrefixField};
 use crate::editor::{EditorState, LocalDraftBackup, PlaceAndDates, SaveBanner};
 use crate::pages::records::change::Questions;
 use crate::pages::records::history::HistoryMode;
+use crate::pages::records::page::model::{
+    DocPanel, clear_local_draft, format_save_conflict_message, load_local_draft, save_local_draft,
+};
 use crate::routes::FlashMessage;
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, FlashError, GenCounter, Icon, IconName, IconSize,
@@ -884,6 +884,10 @@ fn PlaceAndDatesFields(edit: EditorController) -> impl IntoView {
             .with(|slot| slot.as_ref().map(|ed| ed.search_aliases.clone()))
             .unwrap_or_default()
     });
+    let import_key = Memo::new(move |_| {
+        edit.doc_state.with(|doc| matches!(doc, Some(Ok(doc))
+            if doc.external_key.as_deref().is_some_and(|key| ExternalKey::try_new(key).is_ok_and(|key| key.is_import()))))
+    });
     let change = move |update: &dyn Fn(&mut PlaceAndDates)| {
         let mut next = typed.get_untracked();
         update(&mut next);
@@ -946,6 +950,27 @@ fn PlaceAndDatesFields(edit: EditorController) -> impl IntoView {
                     }
                 />
             </label>
+            {(edit.kind == RecordKind::Document).then(|| view! {
+                <label class="field">
+                    <span>"External key"</span>
+                    <input
+                        type="text"
+                        autocomplete="off"
+                        spellcheck="false"
+                        aria-label="External key"
+                        prop:value=move || typed.get().external_key.unwrap_or_default()
+                        on:input=move |ev| {
+                            let key = event_target_value(&ev);
+                            change(&|next| next.external_key = Some(key.clone()));
+                        }
+                    />
+                    <small class="hint">{move || if import_key.get() {
+                        "An import key takes priority. Clear and save it before changing to a personal key. This also removes your own keys."
+                    } else {
+                        "Your assistants can save to this document by key. Leave blank to clear your keys."
+                    }}</small>
+                </label>
+            })}
             <Show when=move || !sensitive.get()>
                 <label class="field">
                     <span>"Other words to find it by"</span>

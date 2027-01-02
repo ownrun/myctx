@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, AuditReason, LinkRelation, RecordPrefix, RecordText, RecordTitle, RecordUuid,
-    Sha256Hex, ShortDescription, SpaceName, TextOf, VersionUuid,
+    AclRole, AuditReason, DocumentTitle, ExternalKey, LinkRelation, RecordPrefix, RecordText,
+    RecordTitle, RecordUuid, Sha256Hex, ShortDescription, SpaceName, TextOf, VersionUuid,
 };
 pub use myctx_types::{DocumentLinkDirection, PreviewKind, RecordKind};
 use serde::{Deserialize, Serialize};
@@ -97,6 +97,20 @@ pub struct AttachedToView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CreateDocumentRequest {
+    pub title: DocumentTitle,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    pub text: RecordText,
+    /// The person's own space if omitted.
+    pub space: Option<SpaceName>,
+    #[serde(default)]
+    pub sensitive: bool,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateContentDocumentRequest {
     pub expected_revision: i32,
     #[serde(default)]
@@ -121,6 +135,13 @@ pub struct UpdateContentDocumentRequest {
         deserialize_with = "deserialize_present"
     )]
     pub ends_on: Option<Option<Timestamp>>,
+    /// Only for documents. Omit to keep the key or send `null` to remove it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub external_key: Option<Option<ExternalKey>>,
     /// Refused for a sensitive record.
     #[serde(default)]
     pub search_aliases: Option<Vec<String>>,

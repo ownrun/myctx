@@ -1,15 +1,20 @@
 use myctx_console_api::Timestamp;
 use myctx_console_api::records::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 use myctx_markdown::{BlockNode, plain_text};
-use myctx_types::{AuditReason, RecordPrefix, RecordText, RecordTitle, Tag, ValidationError};
+use myctx_types::{
+    AuditReason, ExternalKey, RecordPrefix, RecordText, RecordTitle, Tag, ValidationError,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::ui::{date_text, image_text, read_without_links};
 
-/// The prefix and the dates as the fields show them. A date is `2026-12-31`, or empty if there is none.
+/// The prefix, external key and dates as the fields show them. A date is `2026-12-31`, or empty if there is none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaceAndDates {
     pub prefix: String,
+    /// Missing in a draft from an earlier version. Only an explicit empty string clears a key.
+    #[serde(default)]
+    pub external_key: Option<String>,
     pub starts_on: String,
     pub ends_on: String,
 }
@@ -18,9 +23,24 @@ impl PlaceAndDates {
     fn of(doc: &ContentDocumentDetailResponse) -> Self {
         Self {
             prefix: doc.prefix.to_string(),
+            external_key: doc.external_key.clone(),
             starts_on: date_text(doc.starts_on),
             ends_on: date_text(doc.ends_on),
         }
+    }
+
+    fn key_change(&self, saved: &Self) -> Result<Option<Option<ExternalKey>>, ValidationError> {
+        if self.external_key == saved.external_key {
+            return Ok(None);
+        }
+        let Some(value) = self.external_key.as_deref() else {
+            return Ok(None);
+        };
+        if value.is_empty() {
+            return Ok(saved.external_key.is_some().then_some(None));
+        }
+        let key = ExternalKey::try_new(value)?;
+        Ok((Some(key.as_str()) != saved.external_key.as_deref()).then_some(Some(key)))
     }
 }
 
@@ -252,6 +272,7 @@ impl EditorState {
         let (draft, acked) = (&self.draft_place_and_dates, &self.acked_place_and_dates);
         draft.starts_on != acked.starts_on
             || draft.ends_on != acked.ends_on
+            || !matches!(draft.key_change(acked), Ok(None))
             || !RecordPrefix::try_new(&draft.prefix)
                 .is_ok_and(|prefix| prefix.as_str() == acked.prefix)
     }
@@ -367,6 +388,7 @@ impl EditorState {
         let (draft, acked) = (&self.draft_place_and_dates, &self.acked_place_and_dates);
         let prefix = RecordPrefix::try_new(&draft.prefix).map_err(ValidationError::from)?;
         let prefix_change = (prefix.as_str() != acked.prefix).then_some(prefix);
+        let external_key = draft.key_change(acked)?;
         let starts_on = date_change(&draft.starts_on, &acked.starts_on)?;
         let ends_on = date_change(&draft.ends_on, &acked.ends_on)?;
         let search_aliases = self.search_aliases_change();
@@ -375,6 +397,7 @@ impl EditorState {
             && body_change.is_none()
             && tags_change.is_none()
             && prefix_change.is_none()
+            && external_key.is_none()
             && starts_on.is_none()
             && ends_on.is_none()
             && search_aliases.is_none()
@@ -383,10 +406,14 @@ impl EditorState {
         }
 
         let dates_change = starts_on.is_some() || ends_on.is_some();
-        let others: Vec<_> = [(prefix_change.is_some(), "prefix"), (dates_change, "dates")]
-            .into_iter()
-            .filter_map(|(changed, part)| changed.then_some(part))
-            .collect();
+        let others: Vec<_> = [
+            (prefix_change.is_some(), "prefix"),
+            (dates_change, "dates"),
+            (external_key.is_some(), "external key"),
+        ]
+        .into_iter()
+        .filter_map(|(changed, part)| changed.then_some(part))
+        .collect();
         let reason_text = if self.sensitive {
             "Edited in the console".to_string()
         } else {
@@ -406,6 +433,7 @@ impl EditorState {
             text: body_change,
             tags: tags_change,
             prefix: prefix_change,
+            external_key,
             starts_on,
             ends_on,
             search_aliases,
@@ -482,6 +510,13 @@ impl EditorState {
             self.body_editable = true;
         }
         self.acked_tags = updated.tags.clone();
+        // A personal key can change without changing the record's revision. Do not send an
+        // earlier key back with a title or text typed while the save was in flight.
+        if self.draft_place_and_dates.external_key == self.acked_place_and_dates.external_key {
+            self.draft_place_and_dates
+                .external_key
+                .clone_from(&updated.external_key);
+        }
         self.acked_place_and_dates = PlaceAndDates::of(updated);
         let aliases = updated.search_aliases.clone().unwrap_or_default();
         if self.search_aliases_rev.is_none_or(|rev| rev <= sent_rev) {
@@ -538,7 +573,13 @@ impl EditorState {
             tags: self.draft_tags.clone(),
             tags_modified: self.tags_modified,
             saved_at_ms: now_ms,
-            place_and_dates: Some(self.draft_place_and_dates.clone()),
+            place_and_dates: Some({
+                let mut typed = self.draft_place_and_dates.clone();
+                if typed.external_key == self.acked_place_and_dates.external_key {
+                    typed.external_key = None;
+                }
+                typed
+            }),
             search_aliases: self.search_aliases_rev.map(|_| self.search_aliases.clone()),
         })
     }
@@ -556,6 +597,11 @@ impl EditorState {
         }
         if let Some(typed) = &backup.place_and_dates {
             self.draft_place_and_dates = typed.clone();
+            if typed.external_key.is_none() {
+                self.draft_place_and_dates
+                    .external_key
+                    .clone_from(&self.acked_place_and_dates.external_key);
+            }
         }
         self.mark_dirty();
         if let Some(typed) = &backup.search_aliases {
@@ -1324,6 +1370,76 @@ mod tests {
             build_auto_edit_reason(None, "a", None, &no_tags, Some(&many_tags), &[]),
             "Updated tags"
         );
+    }
+
+    #[test]
+    fn only_a_deliberate_edit_changes_the_external_key() -> anyhow::Result<()> {
+        let mut doc = sample_doc(5, false)?;
+        doc.external_key = Some("journal".into());
+        let mut ed = EditorState::from_document(&doc);
+        ed.enter_edit(&doc);
+        let mut draft = ed.to_backup(0.0).context("draft")?;
+        draft.place_and_dates = Some(PlaceAndDates::default());
+        ed.restore_backup(&draft);
+        assert_eq!(ed.draft_place_and_dates.external_key, doc.external_key);
+        assert_eq!(ed.build_patch()?, None);
+
+        let mut typed = ed.draft_place_and_dates.clone();
+        typed.external_key = Some(" journal  ".into());
+        ed.set_place_and_dates(typed.clone());
+        assert_eq!(ed.build_patch()?, None);
+        typed.external_key = Some("bad\0key".into());
+        ed.set_place_and_dates(typed.clone());
+        assert!(matches!(
+            ed.build_patch(),
+            Err(EditorInputError::Invalid(ValidationError::ExternalKey(_)))
+        ));
+        typed.external_key = Some(" note ".into());
+        ed.set_place_and_dates(typed.clone());
+        let (rev, first) = ed.begin_save().context("set key")?;
+        assert_eq!(first.expected_revision, 5);
+        assert_eq!(
+            first.external_key,
+            Some(Some(ExternalKey::try_new("note")?))
+        );
+        assert_eq!(
+            first.reason.as_ref().map(AuditReason::as_str),
+            Some("Updated external key")
+        );
+        typed.external_key = Some(String::new());
+        ed.set_place_and_dates(typed);
+        doc.external_key = Some("note".into());
+        doc.revision = 6;
+        let (_, next) = ed.on_save_ok(rev, &doc).context("clear key")?;
+        assert_eq!(next.expected_revision, 6);
+        assert_eq!(next.external_key, Some(None));
+        Ok(())
+    }
+
+    #[test]
+    fn a_title_draft_does_not_put_back_an_old_personal_key() -> anyhow::Result<()> {
+        let mut doc = sample_doc(5, false)?;
+        doc.external_key = Some("old".into());
+        let mut ed = EditorState::from_document(&doc);
+        ed.enter_edit(&doc);
+        ed.set_title("March".into());
+        let draft = ed.to_backup(0.0).context("draft")?;
+        let (rev, _) = ed.begin_save().context("save title")?;
+        ed.set_title("April".into());
+        doc.external_key = Some("new".into());
+        let mut restored = EditorState::from_document(&doc);
+        restored.enter_edit(&doc);
+        restored.restore_backup(&draft);
+        assert_eq!(
+            restored.build_patch()?.context("saved draft")?.external_key,
+            None
+        );
+        doc.title = "March".into();
+        doc.revision += 1;
+        let (_, req) = ed.on_save_ok(rev, &doc).context("second title")?;
+        assert_eq!(req.external_key, None);
+        assert_eq!(ed.draft_place_and_dates.external_key, doc.external_key);
+        Ok(())
     }
 
     #[test]

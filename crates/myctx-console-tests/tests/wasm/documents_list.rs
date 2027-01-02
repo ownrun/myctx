@@ -6,18 +6,22 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_console_api::auth::UploadCapabilitiesView;
-use myctx_console_api::records::{ChangeRecordsRequest, ChangedRecordsResponse, RecordChangeView};
+use myctx_console_api::records::{
+    ChangeRecordsRequest, ChangedRecordsResponse, ContentDocumentMutationResponse, RecordChangeView,
+};
 use myctx_console_api::search::RecordsResponse;
 use myctx_console_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, content_file_view, document_summary, empty_overview,
-    empty_records_response, file_list_entry, signed_in_me, signed_in_me_builder, tag_summary,
-    trash_response,
+    DEFAULT_TIMESTAMP, api_error, content_file_view, document_detail, document_summary,
+    empty_overview, empty_records_response, file_list_entry, signed_in_me, signed_in_me_builder,
+    tag_summary, trash_response,
 };
 use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{AclRole, AuditReason, RecordUuid};
 use serde_json::json;
 use tokio::sync::{Mutex, Notify};
 use url::Url;
+
+use crate::document_access::serve_document;
 
 async fn check_documents_request<F, Fut>(
     page: &Page,
@@ -743,6 +747,77 @@ async fn bulk_archive_offers_only_owned_records_and_sends_exactly_the_selection(
 }
 
 #[tokio::test]
+async fn creating_a_document_needs_a_click_and_keeps_the_text_on_error() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    page.route_json("**/api/content/records?*", empty_records_response())
+        .await?;
+    let mut doc = document_detail(
+        RecordUuid::now_v7(),
+        "alice",
+        "Trip notes",
+        "Visit the lake.",
+    )?;
+    doc.sensitive = true;
+    serve_document(&page, &doc).await?;
+    let created = ContentDocumentMutationResponse {
+        id: doc.id,
+        revision: doc.revision,
+        archived_at: None,
+        changed: true,
+    };
+    let sent = page
+        .answer_in_turn(
+            "**/api/content/records",
+            "POST",
+            vec![
+                RouteAction::json_status(400, api_error("Check the title")),
+                RouteAction::json(created),
+            ],
+        )
+        .await?;
+
+    page.goto(&env.url("/")).await?;
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    button("New document").click().await?;
+    let create = button("Create document");
+    assert!(create.is_disabled().await?);
+    let title = page.get_by_label("Document title");
+    let text = page.get_by_label("Document text");
+    title.fill(" Trip notes ").await?;
+    text.fill(&doc.text).await?;
+    page.get_by_label("Mark as sensitive").check().await?;
+    button("Cancel").click().await?;
+    button("Keep writing").click().await?;
+    assert_eq!(text.input_value().await?, doc.text);
+    assert!(sent.lock().await.is_empty());
+    create.click().await?;
+    page.get_by_text("Check the title").wait_for().await?;
+    assert_eq!(text.input_value().await?, doc.text);
+    assert!(page.get_by_label("Mark as sensitive").is_checked().await?);
+    create.click().await?;
+    page.locator(".reader-doc-sheet:not(.reader-doc-sheet-loading)")
+        .wait_for()
+        .await?;
+    page.locator(".reader-title-row")
+        .get_by_text("Trip notes")
+        .wait_for()
+        .await?;
+    let sent = sent.lock().await.clone();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+    assert_eq!(sent[0]["title"], doc.title);
+    assert_eq!(sent[0]["text"], doc.text);
+    assert_eq!(sent[0]["sensitive"], true);
+    assert!(sent[0]["space"].is_null());
+    assert!(sent[0].get("external_key").is_none());
+    page.close().await
+}
+
+#[tokio::test]
 async fn documents_capability_empty_state_reflects_connected_accounts_enabled() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
@@ -784,6 +859,9 @@ async fn documents_capability_empty_state_reflects_connected_accounts_enabled() 
     // There is nothing to filter or sort yet, also on a phone.
     page.set_viewport_size(390, 844).await?;
     page.locator(".collection-filterbar").wait_for().await?;
+    page.get_by_role("button", Some(NameMatch::exact("New document")))
+        .wait_for()
+        .await?;
     page.get_by_role("button", Some(NameMatch::exact("Upload")))
         .wait_for()
         .await?;

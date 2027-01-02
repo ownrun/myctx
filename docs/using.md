@@ -9,6 +9,10 @@
 
 ## 1. Save a decision and find it in a new chat
 
+In the console, open **All records** and choose **New**. Enter a title and text, choose **Mark as sensitive** if needed and click **Create document**. It starts in your personal space, even when you were looking at a circle.
+
+If your assistant saves to the same document by key, open **Edit** and enter an **External key** such as `journal`. Clear the field to remove your keys for the document. If it shows an import key, clearing it removes that key too. Save the empty field before switching from an import key to your own key.
+
 Connect two agents to the same myctx account. Check that they appear separately under **Assistants** in the console. Chats under the same entry share its [access limits](permissions.md#limits-set-by-the-person).
 
 The first agent needs permission to create and edit notes. Ask it to save a decision.

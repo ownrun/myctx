@@ -85,6 +85,26 @@ fn connected_account_debug_redacts_sensitive_fields() -> TestResult {
 }
 
 #[test]
+fn documents_keep_the_text_private_in_logs_and_send_only_key_changes() -> anyhow::Result<()> {
+    let note = serde_json::json!({"title": "Plans", "text": "call on Friday"});
+    let new: crate::records::CreateDocumentRequest = serde_json::from_value(note)?;
+    assert!(!format!("{new:?}").contains("call on Friday"));
+    assert_eq!(serde_json::to_value(new)?["text"], "call on Friday");
+
+    let sent = |value| -> serde_json::Result<serde_json::Value> {
+        let request: UpdateContentDocumentRequest = serde_json::from_value(value)?;
+        serde_json::to_value(request)
+    };
+    let missing = sent(serde_json::json!({"expected_revision": 1}))?;
+    assert!(missing.get("external_key").is_none());
+    let clear = sent(serde_json::json!({"expected_revision": 1, "external_key": null}))?;
+    assert_eq!(clear.get("external_key"), Some(&serde_json::Value::Null));
+    let set = sent(serde_json::json!({"expected_revision": 1, "external_key": "plans"}))?;
+    assert_eq!(set["external_key"], "plans");
+    Ok(())
+}
+
+#[test]
 fn request_structs_reject_unknown_fields() {
     let bad = serde_json::from_value::<UpdateContentDocumentRequest>(serde_json::json!({
         "expected_revision": 1,

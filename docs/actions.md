@@ -12,7 +12,7 @@ the reasons.
 | | What |
 | --- | --- |
 | **Only in the console** | Enter a password, update the list of a password manager, change or delete a connected account, see the trash, restore from it and empty it, answer what assistants ask, manage other assistants, see logs, and manage sign-ins. An assistant can only give the person a link to the page |
-| **Only an assistant** | Create a document and change its `external_key`. The console cannot do that yet. Find an item of a password manager, and get one secret of it after a click and the phone |
+| **Only an assistant** | Find an item of a password manager, and get one secret of it after a click and the phone |
 | **At once in the console, but an assistant asks** | Open something sensitive or its history, edit it, link it, or add a file to it. Import mail that is saved as something sensitive. Change what this assistant may do |
 | **The console asks, but an assistant does it at once** | Make something sensitive, archive, restore a record from the archive, and stop sharing with a person, or with a circle if the record is yours. For an ordinary record also remove a link, detach or replace a file, go back to an earlier version, or move it with its files |
 | **Both ask** | Share or move something sensitive, make it ordinary, and for something sensitive also remove a link, detach or replace a file, or go back to an earlier version. Add an owner, step down, leave, remove a member, and delete. Turn on joint ownership of a circle, and invite to a circle with something sensitive or restore it |
@@ -70,8 +70,8 @@ What confirms an action depends on what can go wrong:
 
 | Action | Console | Assistant: ordinary | Assistant: sensitive | MCP | Server |
 | --- | --- | --- | --- | --- | --- |
-| Create a document | Not built | At once | At once | `save_record` | - |
-| Change text, title, tags, dates, prefix, `external_key`, or search aliases, which only ordinary records have | At once, without `external_key` | At once | Approval | `save_record` | `PATCH /api/content/records/{id}` |
+| Create a document | [New](using.md#save-a-note) in All records | At once | At once | `save_record` | `POST /api/content/records` |
+| Change text, title, tags, dates, prefix, `external_key`, or search aliases, which only ordinary records have | At once | At once | Approval | `save_record` | `PATCH /api/content/records/{id}` |
 | Upload or replace a file | At once. Dialog to replace one | At once. With a link, the person chooses the file | Approval to replace one, or to add one to a sensitive document | `upload_file` | `POST /api/content/files`, `POST /api/content/files/multipart/init`, `PUT /api/content/files/multipart/{upload_id}/parts/{part_number}`, `GET /api/content/files/multipart/{upload_id}/status`, `POST /api/content/files/multipart/{upload_id}/complete`, `DELETE /api/content/files/multipart/{upload_id}` |
 | Link two documents, or attach a file | At once | At once | Approval | `manage_record_links: link` | `POST /api/content/records/{id}/links` |
 | Remove a link, or detach a file | Dialog | At once | Approval | `manage_record_links: unlink` | `DELETE /api/content/records/{id}/links` |
@@ -272,4 +272,4 @@ The [limits of requests](permissions.md#requests) are listed with the permission
 
 ## 4. What is left
 
-- **Not built in the console:** creating a document and changing its `external_key`.
+The console creates a document in your personal space. You can then set, change or clear its `external_key` with **Edit**. An assistant can also save by key to update the document that the key names.

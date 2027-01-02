@@ -136,6 +136,10 @@ endpoints! {
 
     // One record, its history and links
 
+    /// Creates a new document. A key can be set later by ID and revision.
+    pub const CREATE_DOCUMENT:
+        Endpoint<(), (), CreateDocumentRequest, ContentDocumentMutationResponse> =
+        Endpoint::post("/api/content/records");
     /// Also an earlier version, and the text of a file.
     pub const GET_RECORD:
         Endpoint<RecordUuid, DocumentDetailQuery, NoBody, ContentDocumentDetailResponse> =

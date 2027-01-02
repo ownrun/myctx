@@ -235,7 +235,7 @@ again, no assistant ever gets a secret of it. PostgreSQL has the list of items o
 - Apps that cannot be identified share their requests and denials.
 - A link opens a page, but not always at the one connected account or entry that it is about.
 
-**Left out for now, not on purpose:** the console cannot write a new document, or change the `external_key` of one.
+To keep **New** from overwriting another document, the console sets an `external_key` only when editing a document by ID at the revision the person saw.
 
 <a name="alternatives"></a>
 
