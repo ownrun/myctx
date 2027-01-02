@@ -93,7 +93,7 @@ impl BrokenRule {
             ),
             Self::OriginalNoLongerAvailable => (
                 ErrorCode::WriteAccessDenied,
-                "An original is in the trash or needs approval now. Check the saved record before asking again.",
+                "Nothing moved. A saved record is in the trash or the assistant needs approval to read it. Leave that item out or ask the assistant to request access again.",
             ),
             Self::AccountChangesNotExplained => (
                 ErrorCode::AccountNotAllowed,

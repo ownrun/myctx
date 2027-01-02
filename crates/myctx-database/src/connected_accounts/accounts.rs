@@ -45,8 +45,7 @@ pub fn parse_connected_account_row(
         assistant_access: row.validated("assistant_access")?,
         changes_explained: match kind {
             ConnectorKind::Imap => current && row.opt_timestamp("changes_explained_at").is_some(),
-            ConnectorKind::Paperless => current,
-            ConnectorKind::Bitwarden => true,
+            ConnectorKind::Paperless | ConnectorKind::Bitwarden => true,
         },
         last_sync_at: row.opt_timestamp("last_sync_at"),
         last_success_at: row.opt_timestamp("last_success_at"),

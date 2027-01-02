@@ -69,6 +69,8 @@ pub type MailDeleteResult<P> = (
 #[derive(Debug)]
 pub enum MailDeleteAnswer<P> {
     Pending(Timestamp),
+    /// The person chose the mails and at least one move is still within its deadline.
+    Running,
     Denied(Timestamp),
     Done {
         connected_account_id: ConnectedAccountUuid,
@@ -125,9 +127,12 @@ pub async fn ask_mail_delete<P: Serialize>(
 }
 
 // Keep readable mail details out of the question, including its fingerprint. Copies have the same
-// import key, so include the item ID. The owner confirms the sealed bytes separately.
+// import key, so include the item ID. A different trash folder needs a new question.
 fn item_digest<P>(mails: &[MailToDelete<P>]) -> Result<Sha256Hex, ServiceError> {
-    let items: Vec<_> = mails.iter().map(|one| (&one.item, &one.key)).collect();
+    let items: Vec<_> = mails
+        .iter()
+        .map(|one| (&one.item, &one.key, &one.trash))
+        .collect();
     let ids = serde_json::to_vec(&items).map_err(|err| ServiceError::Internal(err.into()))?;
     Ok(Sha256Hex::try_from_bytes(Sha256::digest(ids).into())?)
 }
@@ -301,7 +306,8 @@ pub async fn mail_delete_answer<P: DeserializeOwned>(
     };
     let account: ConnectedAccountUuid = row.entity_uuid("connected_account_id")?;
     let changes = sqlx::query(
-        "SELECT id, state::text, sealed::bytea FROM ingest.mail_changes
+        "SELECT id, state::text, sealed::bytea, coalesce(runs_until > clock_timestamp(), false) AS running
+         FROM ingest.mail_changes
          WHERE connected_account_id = $1 AND action = 'delete' AND id = ANY($2)",
     )
     .bind(account.as_uuid())
@@ -310,6 +316,9 @@ pub async fn mail_delete_answer<P: DeserializeOwned>(
     .await
     .map_err(from_sqlx)?;
     tx.commit().await?;
+    if changes.iter().any(|row| row.get::<bool, _>("running")) {
+        return Ok(Some(MailDeleteAnswer::Running));
+    }
     let mails: Vec<MailToDelete<P>> = open(keys, &row, &row.sealed("mail_list")?)?;
     let by_id: HashMap<Uuid, _> = changes
         .iter()
@@ -382,6 +391,9 @@ mod tests {
         one.mail.sender = "bob@example.com".into();
         one.mail.subject = "Changed".into();
         assert_eq!(item_digest(std::slice::from_ref(&one))?, same);
+        one.trash = SyncPart::try_new("Bin")?;
+        assert_ne!(item_digest(std::slice::from_ref(&one))?, same);
+        one.trash = SyncPart::try_new("Trash")?;
         one.item = ConnectedAccountItem::try_new("b")?;
         assert_ne!(item_digest(std::slice::from_ref(&one))?, same);
         one.mail.before = 3;

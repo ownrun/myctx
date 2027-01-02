@@ -1184,6 +1184,34 @@ async fn an_old_account_waits_until_the_person_knows_about_changes() -> Result<(
         .await?;
         assert_eq!(explained, [("New".to_owned(), true, true), ("Old".to_owned(), false, false)]);
 
+        let refuses_deletion = async || {
+            let refused = cmd_revert(&owner, &before).await.err().context("it was undone")?;
+            assert!(format!("{refused:#}").contains("mail deletion requests or actions"), "{refused:#}");
+            anyhow::Ok(())
+        };
+        sqlx::raw_sql(
+            "WITH assistant AS (
+               INSERT INTO context.agents (user_id, agent_id, default_name)
+               SELECT id, repeat('a', 64), 'Reader' FROM context.users RETURNING user_id, agent_id, access_revision)
+             INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, mail_list)
+             SELECT user_id, agent_id, access_revision, jsonb_build_object('do', 'delete_mail'), '{}',
+                    decode('02' || repeat('00', 48), 'hex') FROM assistant",
+        )
+        .execute(&owner)
+        .await?;
+        refuses_deletion().await?;
+        sqlx::raw_sql(
+            "DELETE FROM context.action_requests;
+             INSERT INTO context.audit_log (table_name, action, space, call_action)
+             VALUES ('ingest.mail_changes', 'INSERT', 'alice', 'delete_mail')",
+        )
+        .execute(&owner)
+        .await?;
+        refuses_deletion().await?;
+        sqlx::raw_sql("DELETE FROM context.audit_log WHERE call_action = 'delete_mail'")
+            .execute(&owner)
+            .await?;
+
         let refuses = async |action: &str, why: &str| {
             sqlx::query(
                 "INSERT INTO ingest.mail_changes (id, connected_account_id, action)

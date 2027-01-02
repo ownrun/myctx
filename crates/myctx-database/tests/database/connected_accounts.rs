@@ -318,3 +318,115 @@ async fn new_replies_are_saved_only_if_all_readers_can_read_the_destination() ->
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_mail_question_survives_a_poll_and_only_one_click_can_move_the_selection() -> Result<()> {
+    use jiff::Timestamp;
+    use myctx_database::access::agents::{AgentClientIdentity, observe_agent};
+    use myctx_database::access::approvals::approvals;
+    use myctx_database::access::assistant_action::AssistantAction;
+    use myctx_database::changes::{answer_request, open_request};
+    use myctx_database::connected_accounts::mail_changes::{MovedMail, end_mail_changes};
+    use myctx_database::connected_accounts::mail_deletions::{
+        MailDeleteAnswer, MailToDelete, ask_mail_delete, claim_mail_delete, mail_delete_answer,
+        open_mail_delete,
+    };
+    use myctx_types::{
+        AuditReason, ConnectedAccountItem, MailChangeState, OidcSubject, Sha256Hex,
+        StoredOidcIssuer,
+    };
+
+    isolated(async |db| {
+        let pools = connect(db).await?;
+        let keys = Keys::from(myctx_test_database::new_data_key()?.1);
+        let database = Database::new(pools.clone(), keys.clone(), 3);
+        let alice = db.create_user("alice").await?;
+        let id = add_mailbox(db, alice).await?;
+        let updated: jiff_sqlx::Timestamp = sqlx::query_scalar(
+            "UPDATE ingest.connected_accounts SET assistant_access = 'allow' WHERE id = $1 RETURNING updated_at",
+        )
+        .bind(id)
+        .fetch_one(&db.admin)
+        .await?;
+        let account = AccountRevision {
+            id: ConnectedAccountUuid::from_non_nil(id)?,
+            updated_at: updated.to_jiff(),
+        };
+        let alice = UserId::from_non_nil(alice)?;
+        let person = in_console(alice);
+        let scopes = EffectiveScopes::from_external_scope_str("context:read context:write")?;
+        let scopes = observe_agent(
+            &pools,
+            &caller(alice, scopes, "test"),
+            AgentClientIdentity {
+                issuer: StoredOidcIssuer::try_new("https://idp.example.com")?,
+                subject: OidcSubject::try_new("alice")?,
+                client_id: "test".into(),
+            },
+            Timestamp::now(),
+        )
+        .await?;
+        let assistant = caller(alice, scopes, "test");
+        let why = AuditReason::try_new("Clean up the trip receipts")?;
+        let mails: Vec<_> = ["a", "b", "c"].into_iter().map(|item| {
+            anyhow::Ok(MailToDelete {
+                item: ConnectedAccountItem::try_new(item)?,
+                key: ExternalKey::try_new(format!("email:{}:{}", id.simple(), item.repeat(24)))?,
+                saved_keys: Vec::new(),
+                mail: MovedMail {
+                    subject: item.to_owned(),
+                    sender: "alice@example.com".into(),
+                    from: SyncPart::try_new("INBOX")?,
+                    before: (),
+                    item: (),
+                    message_id: None,
+                },
+                date: None,
+                trash: SyncPart::try_new("Trash")?,
+            })
+        }).collect::<Result<_>>()?;
+        let ask = async || -> Result<myctx_types::QuestionUuid> {
+            ask_mail_delete(&database, &assistant, account, &why, &mails).await?.id.context("a question")
+        };
+        let question = ask().await?;
+        assert_eq!(question, ask().await?);
+        let request = open_request(&database, &person, question).await?.context("open")?;
+        assert!(matches!(request.action, AssistantAction::DeleteMail { .. }));
+        let list = open_mail_delete::<()>(&database, &person, question).await?.context("list")?;
+        assert_eq!(list.mails[1].mail.subject, "b");
+        let claim = async |seen| {
+            claim_mail_delete::<()>(
+                &database, &person, question, seen, &[2, 0], Duration::from_secs(300),
+            )
+            .await
+        };
+        let wrong = claim(Sha256Hex::try_from_bytes([0; 32])?).await.err().context("wrong list worked")?;
+        assert_eq!(wrong.code(), ErrorCode::VersionConflict);
+        let claimed = claim(list.seen.clone()).await?.context("first click")?;
+        assert!(claim(list.seen).await?.is_none());
+        let poll = async || { mail_delete_answer::<()>(&database, &assistant, question).await };
+        assert!(matches!(poll().await?, Some(MailDeleteAnswer::Running)));
+        db.admin.execute("UPDATE ingest.mail_changes SET runs_until = now() - interval '1 minute'").await?;
+        let Some(MailDeleteAnswer::Done { results, .. }) = poll().await? else {
+            anyhow::bail!("no result after the deadline");
+        };
+        assert!(matches!(results[0].1, Some((MailChangeState::Unknown, _))));
+        let changes: Vec<_> = claimed.selected.into_iter().map(|one| {
+            let state = if one.index == 0 { MailChangeState::Done } else { MailChangeState::Failed };
+            (one.change, state)
+        }).collect();
+        end_mail_changes(&pools, &keys, &person, &changes).await?;
+        let Some(MailDeleteAnswer::Done { results, .. }) = poll().await? else {
+            anyhow::bail!("no results");
+        };
+        let items: Vec<_> = results.iter().map(|(item, state)| (item.as_str(), state.as_ref().map(|s| s.0))).collect();
+        assert_eq!(items, [("a", Some(MailChangeState::Done)), ("b", None), ("c", Some(MailChangeState::Failed))]);
+
+        let denied = ask().await?;
+        assert!(answer_request(&database, &person, denied, None).await?);
+        let view = approvals(&database, &person, &request.agent_id, None).await?;
+        assert_eq!(view.denied_requests[0].account.as_ref().map(|name| name.as_str()), Some("Mail"));
+        Ok(())
+    }).await
+}

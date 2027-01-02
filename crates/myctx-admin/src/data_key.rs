@@ -447,7 +447,7 @@ async fn replace_data_key(
     );
     if done.mail_lists > 0 {
         println!(
-            "Mail lists for requests encrypted again: {}.",
+            "Mail lists encrypted again: {}. Open requests to move mails to the trash ended.",
             done.mail_lists
         );
     }
