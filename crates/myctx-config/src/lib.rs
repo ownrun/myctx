@@ -42,7 +42,6 @@ pub use cli_loaders::{
     EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget,
     LocalStoreQualifyConfig,
 };
-pub use duration::parse_config_duration;
 pub use files::{
     DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, FilesConfig,
@@ -542,25 +541,26 @@ mod tests {
         let good = load(r#"[" Mail.Example ", "10.0.0.7", "[fd00::1]", "fd00::2"]"#)?;
         assert_eq!(good.connectors.allowed_private_hosts.len(), 4);
         [
-        "",
-        "[mail.example]",
-        "mail.example:993",
-        "10.0.0.0/24",
-        "https://alice:made-up-secret@paperless.example",
-    ]
-    .into_iter()
-    .for_each(|host| {
-        let error = load(&format!("[\"10.0.0.7\", \"{host}\"]"))
-            .err()
-            .map(|err| format!("{err:#}"))
-            .unwrap_or_default();
-        assert!(
-            error.contains("line 7, column 38: connectors.allowed_private_hosts, entry 2: a host must be a name"),
-            "{error}"
-        );
-        assert!(!error.contains("made-up-secret"), "{error}");
-        assert!(host.is_empty() || !error.contains(host), "{error}");
-    });
+            "",
+            "[mail.example]",
+            "mail.example:993",
+            "10.0.0.0/24",
+            "https://alice:made-up-secret@paperless.example",
+        ]
+        .into_iter()
+        .try_for_each(|host| {
+            let refused = load(&format!("[\"10.0.0.7\", \"{host}\"]"))
+                .err()
+                .context("accepted an invalid private host")?;
+            let error = format!("{refused:#}");
+            assert!(
+                error.contains("line 7, column 38: connectors.allowed_private_hosts, entry 2: a host must be a name"),
+                "{error}"
+            );
+            assert!(!error.contains("made-up-secret"), "{error}");
+            assert!(host.is_empty() || !error.contains(host), "{error}");
+            anyhow::Ok(())
+        })?;
         Ok(())
     }
 
