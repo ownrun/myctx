@@ -3028,11 +3028,10 @@ async fn shutdown_during_an_abort(env: &TestServer, fixture: UploadFixture) -> R
     assert!(*stop.borrow());
     assert_eq!(fixture.mock_s3.request_count(), 1);
     // The first abort was acknowledged. The deletion and the second abort can wait.
-    let released: bool = sqlx::query_scalar(
-        "SELECT ticket IS NULL AND request_id IS NULL FROM mcp.maintenance",
-    )
-    .fetch_one(&env.ephemeral_admin_pool)
-    .await?;
+    let released: bool =
+        sqlx::query_scalar("SELECT ticket IS NULL AND request_id IS NULL FROM mcp.maintenance")
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
     assert!(released);
     let next = transfers.run_sweeper_once().await?;
     assert_eq!(next.abort_requested_finalized, 2);

@@ -88,13 +88,16 @@ impl FileTransfers {
             stats.open_expired = expire_open_sessions(&self.pools).await?;
         }
         if !stopping(stop) {
-            self.sweep_stale_completing_sessions(&mut stats, stop).await?;
+            self.sweep_stale_completing_sessions(&mut stats, stop)
+                .await?;
         }
         if !stopping(stop) {
-            self.sweep_object_committed_sessions(&mut stats, stop).await?;
+            self.sweep_object_committed_sessions(&mut stats, stop)
+                .await?;
         }
         if !stopping(stop) {
-            self.sweep_abort_requested_sessions(&mut stats, stop).await?;
+            self.sweep_abort_requested_sessions(&mut stats, stop)
+                .await?;
         }
         if !stopping(stop) {
             stats.terminal_pruned = prune_ended_sessions(&self.pools).await?;
