@@ -480,8 +480,8 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )?;
 
     let upload = |replace_file_id: Option<String>, expected_revision| UploadFileInput {
-        filename: Some("note.txt".to_string()),
-        content_text: Some("hi".to_string()),
+        filename: Some(Some("note.txt".to_string())),
+        content_text: Some(Some("hi".to_string())),
         replace_file_id,
         expected_revision,
         ..upload_link(None)

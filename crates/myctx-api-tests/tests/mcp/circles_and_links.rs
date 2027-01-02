@@ -985,6 +985,8 @@ pub async fn mcp_uploads(
                 "document_id": up_document_id,
                 "filename": "notes.txt",
                 "content_text": text_payload,
+                "content_base64": null,
+                "mime_type": null,
                 "text": "Direct UTF-8 notes",
                 "reason": "attach text notes via upload_file"
             }),
@@ -1017,6 +1019,7 @@ pub async fn mcp_uploads(
                 "document_id": up_document_id,
                 "filename": "scan-v1.pdf",
                 "content_base64": B64_STD.encode(pdf_v1_bytes),
+                "content_text": null,
                 "text": "Initial PDF scan",
                 "reason": "attach pdf v1 via upload_file"
             }),
@@ -1104,12 +1107,13 @@ pub async fn mcp_uploads(
         )
         .await?;
     assert!(json_str(&retired["error"], "message")?.contains("`upload_file`"));
-    // The MCP library refuses a null field while decoding the arguments, before the handler.
-    let null_contents =
-        json!({"name": "upload_file", "arguments": {"reason": "test", "content_text": null}});
-    let refused = env.mcp_call(alice_jwt, "tools/call", null_contents).await?;
-    assert_eq!(refused["result"]["isError"], true);
     for args in [
+        json!({"filename": null}),
+        json!({"filename": null, "content_text": "missing name"}),
+        json!({"mime_type": null}),
+        json!({"content_text": null}),
+        json!({"content_base64": null}),
+        json!({"filename": "note.txt", "content_text": null, "content_base64": null}),
         json!({"filename": "note.txt"}),
         json!({"filename": "note.txt", "mime_type": "text/plain"}),
         json!({"content_base64": "YQ=="}),

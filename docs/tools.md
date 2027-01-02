@@ -241,7 +241,7 @@ A credit card has several secrets, and each needs this. If the password manager 
 - **A link.** Leave out `filename`, `mime_type`, `content_text` and `content_base64`. The person can open `upload_url` on a phone, or a program can PUT the file to `raw_upload_url`.
   The answer says when the link expires (`expires_at`) and how large the file can be (`max_bytes`). The file is saved only when someone uploads it. Find it with `search`.
 
-Empty contents or a null value in any of those four fields are refused. Each request for a link makes a new one. Repeating a direct upload can make another file.
+Empty contents are refused. For a link, omit all four fields. Sending null does not ask for a link. Each request for a link makes a new one. Repeating a direct upload can make another file.
 Tell the person who `cannot_see` the file.
 
 | Argument | Needed | Type or values | Details |

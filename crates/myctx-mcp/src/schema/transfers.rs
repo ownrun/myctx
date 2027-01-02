@@ -11,9 +11,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::schema::access::sharing::CannotSeeOutput;
 
-/// An omitted field can request a link. An explicit null must never do so.
-fn supplied<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(value).map(Some)
+/// The outer option says whether the client sent this field. A direct upload can
+/// include null for an unused field, but only omitted fields request a link.
+fn supplied<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(value).map(Some)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -28,17 +31,17 @@ pub(crate) struct UploadFileInput {
     /// Required with contents. Omit for a link.
     #[serde(default, deserialize_with = "supplied")]
     #[schemars(!default)]
-    pub filename: Option<String>,
+    pub filename: Option<Option<String>>,
     /// UTF-8 text (or `content_base64`).
     #[serde(default, deserialize_with = "supplied")]
     #[schemars(!default)]
-    pub content_text: Option<String>,
+    pub content_text: Option<Option<String>>,
     #[serde(default, deserialize_with = "supplied")]
     #[schemars(!default)]
-    pub content_base64: Option<String>,
+    pub content_base64: Option<Option<String>>,
     #[serde(default, deserialize_with = "supplied")]
     #[schemars(!default)]
-    pub mime_type: Option<String>,
+    pub mime_type: Option<Option<String>>,
     /// The description. For a PDF or scan, what it says, so that a search finds it.
     pub text: Option<String>,
     /// Without it, `filename`.
@@ -58,11 +61,19 @@ impl fmt::Debug for UploadFileInput {
         f.debug_struct("UploadFileInput")
             .field(
                 "content_text_bytes",
-                &self.content_text.as_ref().map(String::len),
+                &self
+                    .content_text
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(String::len),
             )
             .field(
                 "content_base64_len",
-                &self.content_base64.as_ref().map(String::len),
+                &self
+                    .content_base64
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(String::len),
             )
             .field("text_bytes", &self.text.as_ref().map(String::len))
             .finish_non_exhaustive()
@@ -212,19 +223,6 @@ pub(crate) fn decode_upload_content(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_omitting_the_contents_requests_a_link() {
-        ["filename", "mime_type", "content_text", "content_base64"]
-            .into_iter()
-            .for_each(|field| {
-                let input = serde_json::json!({ "reason": "test", (field): null });
-                assert!(
-                    serde_json::from_value::<UploadFileInput>(input).is_err(),
-                    "{field}"
-                );
-            });
-    }
 
     #[test]
     fn only_the_answer_shows_an_upload_link() -> anyhow::Result<()> {

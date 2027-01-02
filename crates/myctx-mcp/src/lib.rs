@@ -352,7 +352,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "upload_file",
-        description = "Store text or base64 with `filename`. Omit contents, `filename` and `mime_type` for a short-lived link (`upload_url` form or `raw_upload_url` PUT). Use `replace_file_id` for a new version. Say who `cannot_see` it.",
+        description = "Store small text or base64 with `filename`. Omit contents, `filename` and `mime_type` for a short-lived link (`upload_url` form or `raw_upload_url` PUT). Then find it with `search`. Use `replace_file_id` for a new version. Say who `cannot_see` it.",
         annotations(
             title = "Upload File",
             read_only_hint = false,
@@ -810,6 +810,7 @@ mod tests {
             .collect();
         per_tool.sort_by_key(|(_, sz)| std::cmp::Reverse(*sz));
         let serialized_bytes = serde_json::to_string(&tools)?.len();
+        println!("tools/list uses {serialized_bytes} bytes. Sizes by tool {per_tool:?}");
         assert!(
             serialized_bytes < 19_500,
             "serialized tools/list JSON must stay < 19,500 bytes (actual: {serialized_bytes} bytes; breakdown: {per_tool:?})"

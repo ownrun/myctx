@@ -60,20 +60,27 @@ pub(crate) async fn upload_file(
         replace,
     };
 
-    if input.content_text.is_none() && input.content_base64.is_none() {
-        if input.filename.is_some() || input.mime_type.is_some() {
-            return Err(ServiceError::Invalid(
-                "For a link, omit `filename` and `mime_type`. To upload now, supply `content_text` or `content_base64`.".into(),
-            ));
-        }
+    if input.content_text.is_none()
+        && input.content_base64.is_none()
+        && input.filename.is_none()
+        && input.mime_type.is_none()
+    {
         let description = RecordText::try_entered(input.text.unwrap_or_default().trim())?;
         place.check_description(&description)?;
         let reason = AuditReason::try_new(&input.reason)?;
         return upload_link(deps, auth, place, description, reason).await;
     }
 
+    let text = input.content_text.flatten();
+    let base64 = input.content_base64.flatten();
+    if text.is_none() && base64.is_none() {
+        return Err(ServiceError::Invalid(
+            "For a link, omit `filename`, `mime_type`, `content_text` and `content_base64`. To upload now, supply text or base64.".into(),
+        ));
+    }
     let filename = input
         .filename
+        .flatten()
         .ok_or_else(|| ServiceError::Invalid("With file contents, supply `filename`.".into()))?;
     let filename = UploadFilename::try_new(filename)?.into_inner();
     let reason = AuditReason::try_new(&input.reason)?;
@@ -82,11 +89,8 @@ pub(crate) async fn upload_file(
     let max_blob_usize = usize::try_from(files.max_blob_bytes).unwrap_or(usize::MAX);
     let max_direct_bytes = files.max_direct_upload_bytes.min(max_blob_usize);
 
-    let (bytes, is_text) = decode_upload_content(
-        input.content_text.as_deref(),
-        input.content_base64.as_deref(),
-        max_direct_bytes,
-    )?;
+    let (bytes, is_text) =
+        decode_upload_content(text.as_deref(), base64.as_deref(), max_direct_bytes)?;
 
     let uploaded = store_direct_upload(
         &deps.transfers,
@@ -95,7 +99,7 @@ pub(crate) async fn upload_file(
             place,
             filename,
             bytes,
-            mime_type: input.mime_type,
+            mime_type: input.mime_type.flatten(),
             is_text,
             description: RecordText::try_entered(input.text.unwrap_or_default())?,
             reason,
