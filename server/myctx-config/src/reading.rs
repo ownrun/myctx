@@ -153,11 +153,7 @@ impl<'de> Entered<'de> {
             DeValue::Array(list) => visitor.visit_seq(Entries {
                 left: list.into_iter().enumerate(),
             }),
-            DeValue::Table(table) => visitor.visit_map(SettingsOf {
-                left: table.into_iter().enumerate(),
-                keys,
-                value: None,
-            }),
+            DeValue::Table(table) => visitor.visit_map(SettingsOf::new(table, keys)),
         }
     }
 }
@@ -201,6 +197,9 @@ impl<'de> Deserializer<'de> for Entered<'de> {
         variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Refused> {
+        if name == PROVIDER {
+            return visitor.visit_enum(self);
+        }
         match self.0.into_inner() {
             DeValue::String(word) => {
                 let word: de::value::CowStrDeserializer<'_, Refused> = word.into_deserializer();
@@ -213,6 +212,76 @@ impl<'de> Deserializer<'de> for Entered<'de> {
     forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf unit unit_struct seq tuple
         tuple_struct identifier ignored_any
+    }
+}
+
+// Serde's internally tagged enums buffer the fields without their spans. Read the tag straight from
+// the table instead, even when it comes last. RawProvider uses this name for its enum.
+const PROVIDER: &str = "provider";
+
+impl<'de> de::EnumAccess<'de> for Entered<'de> {
+    type Error = Refused;
+    type Variant = ProviderFields<'de>;
+
+    fn variant_seed<S: DeserializeSeed<'de>>(
+        self,
+        seed: S,
+    ) -> Result<(S::Value, Self::Variant), Refused> {
+        let (tag, fields) = match self.0.into_inner() {
+            DeValue::Table(mut table) => (table.remove(PROVIDER), ProviderFields::Table(table)),
+            // In a list the tag is always first.
+            DeValue::Array(list) => {
+                let mut left = list.into_iter().enumerate();
+                let tag = left.next().map(|(_, tag)| tag);
+                (tag, ProviderFields::List(Entries { left }))
+            }
+            _ => return Err(de::Error::custom("expected a table of provider settings")),
+        };
+        let tag = tag.ok_or_else(|| de::Error::missing_field(PROVIDER))?;
+        let tag = Entered(tag)
+            .read(seed)
+            .map_err(|err| err.inside(Step::Setting(PROVIDER.into())))?;
+        Ok((tag, fields))
+    }
+}
+
+enum ProviderFields<'i> {
+    Table(DeTable<'i>),
+    List(Entries<'i>),
+}
+
+impl<'de> de::VariantAccess<'de> for ProviderFields<'de> {
+    type Error = Refused;
+
+    fn struct_variant<V: Visitor<'de>>(
+        self,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Refused> {
+        match self {
+            Self::Table(table) => visitor.visit_map(SettingsOf::new(table, Keys::Fields(fields))),
+            Self::List(mut entries) => {
+                let value = visitor.visit_seq(&mut entries)?;
+                if let Some((index, extra)) = entries.left.next() {
+                    return Err(<Refused as de::Error>::custom("extra provider setting")
+                        .at(extra.span())
+                        .inside(Step::Entry(index)));
+                }
+                Ok(value)
+            }
+        }
+    }
+
+    fn unit_variant(self) -> Result<(), Refused> {
+        Err(de::Error::custom("a provider must have named fields"))
+    }
+
+    fn newtype_variant_seed<S: DeserializeSeed<'de>>(self, _seed: S) -> Result<S::Value, Refused> {
+        Err(de::Error::custom("a provider must have named fields"))
+    }
+
+    fn tuple_variant<V: Visitor<'de>>(self, _len: usize, _visitor: V) -> Result<V::Value, Refused> {
+        Err(de::Error::custom("a provider must have named fields"))
     }
 }
 
@@ -249,6 +318,16 @@ struct SettingsOf<'i> {
     keys: Keys,
     /// Of the setting whose name was read last.
     value: Option<(Step, Spanned<DeValue<'i>>)>,
+}
+
+impl<'i> SettingsOf<'i> {
+    fn new(table: DeTable<'i>, keys: Keys) -> Self {
+        Self {
+            left: table.into_iter().enumerate(),
+            keys,
+            value: None,
+        }
+    }
 }
 
 impl<'de> de::MapAccess<'de> for SettingsOf<'de> {

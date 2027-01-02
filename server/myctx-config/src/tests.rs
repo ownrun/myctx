@@ -2734,7 +2734,7 @@ fn the_public_address_is_only_an_address(
 )]
 #[case::unknown_provider_setting(
     "[embeddings.profiles.default]\nprovider = 'bge-m3'\n'DEMO-key' = 7341-01-01",
-    "line 3, column 14: embeddings.profiles.default, entry 2: has a value of the wrong kind"
+    "line 3, column 1: embeddings.profiles.default: unknown field, expected one of: host, token"
 )]
 #[case::multiline_list(
     "[connectors]\nallowed_private_hosts = [\n  'mail.example.com',\n  'DEMO host',\n]",

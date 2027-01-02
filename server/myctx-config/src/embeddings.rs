@@ -44,8 +44,9 @@ impl RawEmbeddingsConfig {
     }
 }
 
+// The reader takes the tag from the table before Serde reads the fields, so each field keeps its place.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "provider", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(rename = "provider", rename_all = "kebab-case", deny_unknown_fields)]
 enum RawProvider {
     BgeM3 {
         host: String,
@@ -154,6 +155,44 @@ mod tests {
     }
 
     const OWN: &str = "provider='compatible'\nmodel='local'\ndimensions=384\n";
+
+    #[test]
+    fn a_positional_provider_still_reads_exactly_its_fields() -> Result<()> {
+        let config = load("[profiles]\ndefault = ['bge-m3', 'novita', 'DEMO-token']")?;
+        assert_eq!(config.profiles["default"].name(), "novita");
+        assert!(load("[profiles]\ndefault = ['bge-m3', 'novita', 'DEMO-token', true]").is_err());
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::unknown(
+        "provider='bge-m3'\nhost='novita'\ntoken='DEMO-token'\n  DEMO-setting=true",
+        "line 5, column 3: profiles.default: unknown field, expected one of: host, token"
+    )]
+    #[case::other_provider(
+        "host='DEMO-host'\nprovider='cloudflare'\ntoken='DEMO-token'",
+        "line 2, column 1: profiles.default: unknown field, expected one of: account_id, token"
+    )]
+    #[case::host(
+        "provider='bge-m3'\nhost = 7341\ntoken='DEMO-token'",
+        "line 3, column 8: profiles.default.host: has a value of the wrong kind, expected a string"
+    )]
+    #[case::provider_last(
+        "model='local'\ndimensions = 'DEMO-value'\nurl='https://a.example'\nprovider='compatible'",
+        "line 3, column 14: profiles.default.dimensions: has a value of the wrong kind, expected usize"
+    )]
+    #[case::unknown_provider(
+        "token='DEMO-token'\nprovider = 'DEMO-provider'",
+        "line 3, column 12: profiles.default.provider: must be one of: bge-m3, cloudflare, compatible"
+    )]
+    fn provider_errors_point_to_the_key_or_value(
+        #[case] settings: &str,
+        #[case] expected: &str,
+    ) -> Result<()> {
+        let error = default_profile(settings).err().context("it was accepted")?;
+        assert_eq!(format!("{error:#}"), expected);
+        Ok(())
+    }
 
     #[rstest]
     #[case::empty("url=''", "invalid url: relative URL without a base")]
