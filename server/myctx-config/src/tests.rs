@@ -465,12 +465,10 @@ client_id = "lc"
         )
         .err()
         .context("accepted a public issuer with open registration")?;
-        let shown = format!("{error:#}");
-        assert!(
-            shown.contains(r#"auth.provider: registration = "anyone" is forbidden for an issuer"#),
-            "{shown}"
+        assert_eq!(
+            format!("{error:#}"),
+            r#"auth.provider: registration = "anyone" is forbidden for an issuer where everybody can get an account; use registration = "invite_only" or "group""#
         );
-        assert!(!shown.contains(bad_issuer), "{shown}");
         Ok(())
     })?;
     // A provider of your own, or one company at Microsoft.
@@ -2684,8 +2682,11 @@ issuer = "https://two.example.com/DEMO"
 client_id = "myctx"
 "#
     );
-    let loaded = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default());
-    refused_without_the_secret(loaded, reason)
+    let error = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())
+        .err()
+        .context("accepted a repeated provider")?;
+    assert_eq!(format!("{error:#}"), reason);
+    Ok(())
 }
 
 /// What the administrator sees when the server does not start.
