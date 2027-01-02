@@ -14,9 +14,10 @@ use myctx_blobs::options::{
 use myctx_blobs::{EncryptedStore, StoreRegistry};
 use myctx_types::StoreName;
 
+use crate::files::LocalEncryptedConfig;
 use crate::{
     Config, EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget,
-    FilesConfig, LocalEncryptedConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
+    FilesConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
 };
 
 /// Open all stores of the settings.

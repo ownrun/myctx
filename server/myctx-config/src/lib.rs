@@ -5,8 +5,8 @@
 //! A program reads the settings and the secrets when it starts. A wrong value is an error. The program then gives every
 //! other crate only its own options, so that no crate sees the secrets of another one.
 //!
-//! It reads `config.toml` and the files with keys, because that is its task, but never uses the network. It logs only a
-//! setting that is ignored now, because the program starts all the same and has no error to return.
+//! It reads settings and key files. Opening the configured stores can access local folders and S3.
+//! It logs an ignored setting when the program can still start.
 
 mod auth;
 mod cli_loaders;
@@ -35,23 +35,21 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 pub use auth::{
     AuthConfig, ClientAuthMethod, DEFAULT_OIDC_PROVIDER_ID, ExternalAsConfig, ExternalScope,
-    OidcProviderConfig, ProviderRegistrationMode, SessionsConfig,
+    OidcProviderConfig,
 };
 pub use cli_loaders::{
     EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget,
     LocalStoreQualifyConfig,
 };
 pub use duration::parse_config_duration;
-pub use embeddings::EmbeddingsConfig;
 pub use files::{
     DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, FilesConfig,
-    LocalEncryptedConfig, LocalPlaintextConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
+    LocalPlaintextConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
 };
-pub use limits::{FreshAuthTtl, InitialMessages, PollInterval, PoolConnections, RequestTimeout};
+pub use limits::{FreshAuthTtl, InitialMessages, PollInterval, RequestTimeout};
 use myctx_net_guard::Host;
-pub use myctx_types::{DbRole, Username};
-pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
+pub use quotas::QuotasConfig;
 use reading::parse_toml;
 pub use secret_file::read_secret_file;
 pub use secrets::{
@@ -62,14 +60,14 @@ use serde::de::IgnoredAny;
 pub use server::{DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig};
 
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
-use crate::embeddings::{RawEmbeddingsConfig, resolve_raw_embeddings};
+use crate::embeddings::{EmbeddingsConfig, RawEmbeddingsConfig, resolve_raw_embeddings};
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
 use crate::limits::{ConnectedAccountsPerUser, MessageBytes, WorkerPollInterval, unwrap_in_const};
 use crate::old_variables::refuse_old_variables;
 use crate::server::{RawServerConfig, resolve_raw_server};
 
 /// Primary default configuration file path when `MYCTX_CONFIG` is unset.
-pub const DEFAULT_CONFIG_PATH: &str = "/etc/myctx/config.toml";
+const DEFAULT_CONFIG_PATH: &str = "/etc/myctx/config.toml";
 
 /// Resolve the active configuration file path (`MYCTX_CONFIG`, falling back to
 /// `/etc/myctx/config.toml`).

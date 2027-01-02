@@ -4,9 +4,9 @@ use anyhow::Result;
 use myctx_blobs::options::StoreOptions;
 use myctx_blobs::{EncryptedStore, LocalPlaintextBlobStore, refuse_overlapping_stores};
 use myctx_config::stores;
-use myctx_config::{Config, LocalPlaintextConfig, ProviderRegistrationMode, StoreConfig};
+use myctx_config::{Config, LocalPlaintextConfig, StoreConfig};
 use myctx_oidc::probe;
-use myctx_types::StoreName;
+use myctx_types::{ProviderRegistrationMode, StoreName};
 
 use crate::options::{oauth_options, pool_options, texts};
 use crate::run::connect_database;

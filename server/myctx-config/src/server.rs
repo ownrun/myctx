@@ -88,7 +88,7 @@ pub struct ServerOriginsConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RawServerConfig {
+pub(crate) struct RawServerConfig {
     db_url: Option<SecretSetting>,
     #[serde(default = "default_bind_addr")]
     bind_addr: SocketAddr,
@@ -226,7 +226,7 @@ impl ServerConfig {
     }
 }
 
-pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
+pub(crate) fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
     let bundled = match raw.origins.base {
         OriginsBase::Bundled => DEFAULT_ALLOWED_ORIGINS,
         OriginsBase::None => &[],

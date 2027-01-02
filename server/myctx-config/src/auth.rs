@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_secret::SecretText;
-pub use myctx_types::ProviderRegistrationMode;
-use myctx_types::{AuthScope, EffectiveScopes, OidcIssuer, OidcProviderId};
+use myctx_types::{
+    AuthScope, EffectiveScopes, OidcIssuer, OidcProviderId, ProviderRegistrationMode,
+};
 use nutype::nutype;
 use serde::de::{IgnoredAny, IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -359,13 +360,6 @@ pub struct ExternalAsConfig {
     pub introspection_client_secret: Option<SecretText>,
 }
 
-impl ExternalAsConfig {
-    /// Space-delimited advertised scopes for RFC 9728 metadata.
-    pub fn scopes_supported_param(&self) -> String {
-        with_spaces(&self.scopes_supported)
-    }
-}
-
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawExternalAsConfig {
@@ -412,7 +406,7 @@ impl Default for SessionsConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RawAuthConfig {
+pub(crate) struct RawAuthConfig {
     #[serde(default)]
     provider: Option<RawOidcProviderConfig>,
     #[serde(default)]
@@ -451,7 +445,7 @@ impl AuthConfig {
     }
 
     /// Look up an OIDC provider by its canonical lowercase `id`.
-    pub fn provider(&self, id: &str) -> Option<&OidcProviderConfig> {
+    fn provider(&self, id: &str) -> Option<&OidcProviderConfig> {
         let needle = id.trim().to_ascii_lowercase();
         self.providers.iter().find(|p| p.id.as_str() == needle)
     }
@@ -736,7 +730,7 @@ fn validate_sessions_config(sessions: SessionsConfig) -> Result<SessionsConfig> 
     Ok(sessions)
 }
 
-pub fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
+pub(crate) fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
     let providers = match (raw.provider, raw.providers) {
         (Some(_), Some(_)) => {
             anyhow::bail!(

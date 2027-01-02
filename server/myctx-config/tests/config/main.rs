@@ -13,10 +13,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_config::{
-    ClientAuthMethod, Config, DEFAULT_ALLOWED_ORIGINS, ProviderRegistrationMode, RuntimeSecrets,
-};
-use myctx_types::{AuthScope, StoreId};
+use myctx_config::{ClientAuthMethod, Config, DEFAULT_ALLOWED_ORIGINS, RuntimeSecrets};
+use myctx_types::{AuthScope, ProviderRegistrationMode, StoreId};
 use rstest::rstest;
 
 use crate::fixtures::{base_toml, s3_store_block, store_test_secrets, texts};

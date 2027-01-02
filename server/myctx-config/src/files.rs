@@ -99,7 +99,7 @@ impl StoreEncryptionConfig {
     }
 
     /// Return the configured `min_next_gen` or fail if absent (strict mode guarantees `Some`).
-    pub fn require_min_next_gen(&self) -> Result<u32> {
+    pub(crate) fn require_min_next_gen(&self) -> Result<u32> {
         self.min_next_gen
             .context("encrypted store encryption.min_next_gen is not configured")
     }
@@ -135,7 +135,7 @@ impl S3StoreConfig {
     }
 
     /// Maximum `LCB2` 1 MiB records fitting in a single S3 multipart part (including 160 B footer).
-    pub(crate) fn provider_max_chunks_per_part(&self) -> u32 {
+    fn provider_max_chunks_per_part(&self) -> u32 {
         max_chunks_per_part(self.provider_max_part_bytes.into_inner())
     }
 
@@ -356,7 +356,7 @@ fn stores_by_name<'de, D: Deserializer<'de>>(
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct RawFilesConfig {
+pub(crate) struct RawFilesConfig {
     blob_dir: Option<BlobDir>,
     default_store: Option<StoreName>,
     #[serde(deserialize_with = "stores_by_name")]
@@ -488,9 +488,9 @@ impl FilesConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FilesValidationMode {
+pub(crate) enum FilesValidationMode {
     /// Strict startup validation (`serve`, `doctor`, `keys rewrap`): requires `store_id`,
-    /// `active_gen`, `min_next_gen`, non-empty `generations`, credentials, and identities.
+    /// `active_gen`, `min_next_gen`, non-empty `generations` and credentials. Each command decides whether to load identities.
     Strict,
     /// Bootstrap mode (`keys --store <name> init`): permits `store_id`, `active_gen`,
     /// `min_next_gen`, and `generations` to be omitted before generation 1 is initialized.
@@ -612,7 +612,10 @@ fn largest_encrypted_file(max_blob_bytes: u64) -> Result<u64> {
     })
 }
 
-pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Result<FilesConfig> {
+pub(crate) fn resolve_raw_files(
+    raw: RawFilesConfig,
+    mode: FilesValidationMode,
+) -> Result<FilesConfig> {
     let max_blob_bytes = raw.max_blob_bytes.into_inner();
     let max_direct_upload_bytes = raw.max_direct_upload_bytes.into_inner();
     if (max_direct_upload_bytes as u64) > max_blob_bytes {

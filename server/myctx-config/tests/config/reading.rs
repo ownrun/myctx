@@ -1,5 +1,6 @@
 use anyhow::Result;
-use myctx_config::{Config, RuntimeSecrets, Username};
+use myctx_config::{Config, RuntimeSecrets};
+use myctx_types::Username;
 use rstest::rstest;
 
 use crate::fixtures::{base_toml, refused_without_the_secret};
