@@ -1,6 +1,6 @@
 //! The versions of a document or file, and going back to one. An old text is read elsewhere.
 use jiff::Timestamp;
-use myctx_types::{RecordKind, RecordUuid, Sha256Hex, VersionUuid};
+use myctx_types::{ExpectedRevision, RecordKind, RecordUuid, Sha256Hex, VersionUuid};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
@@ -170,7 +170,7 @@ pub async fn restore_version(
     Database { pools, .. }: &Database,
     caller: &Caller,
     id: RecordUuid,
-    expected_revision: i32,
+    expected_revision: ExpectedRevision,
     version: i32,
 ) -> Result<RecordChange, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
@@ -185,7 +185,7 @@ pub async fn restore_version(
         kind: row.validated("kind")?,
         title: row.get("title"),
         revision,
-        changed: revision != expected_revision,
+        changed: revision != expected_revision.into_inner(),
     };
     tx.commit().await?;
     Ok(restored)
@@ -194,7 +194,7 @@ pub async fn restore_version(
 async fn restore_version_in_tx(
     tx: &mut UserTx,
     id: RecordUuid,
-    expected_revision: i32,
+    expected_revision: ExpectedRevision,
     version: i32,
 ) -> Result<i32, ServiceError> {
     check_edit(tx, id, expected_revision).await?;
@@ -211,7 +211,7 @@ async fn restore_version_in_tx(
             .entity_uuid("version_id")?;
     sqlx::query_scalar("SELECT context.restore_version($1, $2, $3)")
         .bind(id.as_uuid())
-        .bind(expected_revision)
+        .bind(expected_revision.into_inner())
         .bind(version_id.as_uuid())
         .fetch_one(&mut **tx)
         .await

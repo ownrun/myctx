@@ -26,7 +26,7 @@ BEGIN
   -- ==========================================================================
   -- 1. Setup Circle & Documents
   -- ==========================================================================
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 'document-links-test', true);
@@ -172,7 +172,7 @@ BEGIN
   IF EXISTS (SELECT FROM context.audit_log a WHERE a::text LIKE '%exhibit%' OR a::text LIKE '%PRIVATE NOTE%') THEN
     RAISE EXCEPTION 'FAIL: the log keeps the text of a note';
   END IF;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
 
   -- Bob DOES see the shared-to-shared link's audit rows (INSERT + UPDATE = 2)
   SELECT COUNT(*) INTO v_cnt
@@ -271,12 +271,12 @@ BEGIN
   -- 5. Proxy Role Zero-Grant Check
   -- ==========================================================================
   RESET ROLE;
-  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'myctx_mcp') THEN
-    IF pg_catalog.has_table_privilege('myctx_mcp', 'context.record_links', 'SELECT')
-       OR pg_catalog.has_table_privilege('myctx_mcp', 'context.record_links', 'INSERT')
-       OR pg_catalog.has_table_privilege('myctx_mcp', 'context.record_links', 'UPDATE')
-       OR pg_catalog.has_table_privilege('myctx_mcp', 'context.record_links', 'DELETE') THEN
-      RAISE EXCEPTION 'FAIL: myctx_mcp unexpectedly has privilege on context.record_links';
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'myctx_runtime') THEN
+    IF pg_catalog.has_table_privilege('myctx_runtime', 'context.record_links', 'SELECT')
+       OR pg_catalog.has_table_privilege('myctx_runtime', 'context.record_links', 'INSERT')
+       OR pg_catalog.has_table_privilege('myctx_runtime', 'context.record_links', 'UPDATE')
+       OR pg_catalog.has_table_privilege('myctx_runtime', 'context.record_links', 'DELETE') THEN
+      RAISE EXCEPTION 'FAIL: myctx_runtime unexpectedly has privilege on context.record_links';
     END IF;
   END IF;
 

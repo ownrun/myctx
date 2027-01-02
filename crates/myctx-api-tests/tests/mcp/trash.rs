@@ -236,12 +236,31 @@ pub async fn an_earlier_version_in_the_trash(env: &TestServer) -> Result<()> {
         let revision = alice.get_json(&path).await?["revision"].clone();
         let seen = json!({ "expected_revision": revision });
         let first = format!("{path}/versions/1");
-        bob.post_status(
-            &format!("{first}/delete"),
-            seen.clone(),
-            StatusCode::FORBIDDEN,
-        )
-        .await?;
+        for action in ["delete", "restore"] {
+            for wrong in [0, -1] {
+                let body = json!({ "expected_revision": wrong });
+                let refused = alice
+                    .post_json(&format!("{first}/{action}"), body, StatusCode::BAD_REQUEST)
+                    .await?;
+                assert_eq!(refused["error"]["code"], "invalid_input");
+                assert_eq!(
+                    refused["error"]["message"],
+                    format!("`expected_revision` must be >= 1, not {wrong}.")
+                );
+            }
+        }
+        let delete = format!("{first}/delete");
+        alice
+            .expect_err(
+                Method::POST,
+                &delete,
+                Some(json!({ "expected_revision": 1 })),
+                StatusCode::CONFLICT,
+                "version_conflict",
+            )
+            .await?;
+        bob.post_status(&delete, seen.clone(), StatusCode::FORBIDDEN)
+            .await?;
         // The current version goes only with the record.
         alice
             .post_status(
@@ -250,9 +269,7 @@ pub async fn an_earlier_version_in_the_trash(env: &TestServer) -> Result<()> {
                 StatusCode::NOT_FOUND,
             )
             .await?;
-        alice
-            .change(Method::POST, &format!("{first}/delete"), seen)
-            .await?;
+        alice.change(Method::POST, &delete, seen).await?;
 
         alice
             .get_status(&format!("{path}?version=1"), StatusCode::NOT_FOUND)
@@ -656,6 +673,10 @@ pub async fn an_assistant_asks_to_delete_a_version(env: &TestServer) -> Result<(
         .await?;
     let shown = alice.get_json(&question(&refused)?).await?["change"].clone();
     assert_eq!(shown["title"], "Delete version 1 of \"Boiler\"", "{shown}");
+    alice
+        .get_status(&format!("{path}?version=1"), StatusCode::OK)
+        .await?;
+    assert!(trash(&alice).await?.is_empty());
     alice.answer_change(&refused, true).await?;
     alice.get_status(&path, StatusCode::OK).await?;
     alice
@@ -666,6 +687,11 @@ pub async fn an_assistant_asks_to_delete_a_version(env: &TestServer) -> Result<(
     let done = result_of(env, &jwt, "manage_record", &refused).await?;
     assert_eq!(done["purge_at"], found[0]["purge_at"]);
     assert_eq!(done["records"][0]["title"], "Boiler");
+    assert_eq!(done["records"][0]["changed"], true);
+    assert_eq!(
+        done["records"][0]["revision"],
+        alice.get_json(&path).await?["revision"]
+    );
     let logged: Vec<Option<i32>> = sqlx::query_scalar(
         "SELECT (details ->> 'version')::integer FROM mcp.auth_audit_log WHERE action LIKE 'request.%'",
     )
@@ -735,8 +761,8 @@ pub async fn an_assistant_never_deletes_for_good(env: &TestServer) -> Result<()>
         ids: vec![id],
         version: None,
     };
-    let shown = RecordsToChange::from([(id, Some(1))]);
-    let look = change_in_console(&days(0), &person, &delete, &shown, None).await?;
+    let shown = RecordsToChange::new(&[id], [(id, 1)].into())?;
+    let look = change_in_console(&days(0), &person, &delete, Some(&shown), None).await?;
     let ConsoleAnswer::Look { change, .. } = look else {
         anyhow::bail!("it did not ask: {look:?}");
     };

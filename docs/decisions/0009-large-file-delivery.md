@@ -170,7 +170,7 @@ The unencrypted local store checks only a request that reads all of a file. Use 
 three things: keep tokens out of page URLs, scope them narrowly and let them
 last one hour or less.
 
-Keep the default [lifetime](../../server/myctx-config/src/defaults.rs). Protected
+Keep the default [lifetime](../../crates/myctx-config/src/files.rs). Protected
 file links share that setting, so raising it would weaken them too. A long
 chunked read calls `get_file` again instead.
 
@@ -212,7 +212,7 @@ them, so slow ones cannot stop all downloads unless there is only one slot. A sl
 whole transfer. The
 [idle timeout](../../crates/myctx-web-server/src/transfers/download.rs) releases only a
 reader that stops completely. If slots run out, raise
-[`max_concurrent_transfers`](../../server/myctx-config/src/files.rs) or limit
+[`max_concurrent_transfers`](../../crates/myctx-config/src/files.rs) or limit
 connections per client at the proxy.
 
 - **Very large files belong in the console.** Each S3 request has a

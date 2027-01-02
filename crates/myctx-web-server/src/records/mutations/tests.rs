@@ -8,21 +8,16 @@ use super::*;
 
 #[test]
 fn content_mutation_validation() -> anyhow::Result<()> {
-    // Between 1 and 100 records, each once, with the revisions of the page.
+    // Some calls need the revision of each record.
     let (a, b) = (RecordUuid::now_v7(), RecordUuid::now_v7());
     let some = |ids: &[RecordUuid], shown: &[(RecordUuid, i32)], all| {
         records_to_change(ids, shown.iter().copied().collect(), all).ok()
     };
-    let both = RecordsToChange::from([(a, Some(3)), (b, None)]);
-    assert_eq!(some(&[a, b, a, b], &[(a, 3)], false), Some(both));
     assert!(some(&[a, a], &[(a, 3)], true).is_some());
-    assert_eq!(some(&[a, b], &[(a, 3)], true), None);
     assert!(some(&[a, b], &[(a, 3), (b, 1)], true).is_some());
-    assert_eq!(some(&[a], &[(b, 1)], false), None);
-    assert_eq!(some(&[], &[], false), None);
-    let many: Vec<_> = (0..101).map(|_| RecordUuid::now_v7()).collect();
-    assert_eq!(some(&many, &[], false), None);
-    assert_eq!(some(&many[1..], &[], false).map(|all| all.len()), Some(100));
+    assert_eq!(some(&[a, b], &[(a, 3)], true), None);
+    let one_shown = RecordsToChange::new(&[a, b], [(a, 3)].into())?;
+    assert_eq!(some(&[a, b], &[(a, 3)], false), Some(one_shown));
 
     let request = serde_json::json!({ "ids": [a], "expected_revisions": { a.to_string(): 3 } });
     let parsed: ChangeRecordsRequest = serde_json::from_value(request.clone())?;
@@ -67,10 +62,9 @@ fn document_link_relation_validation_cases(#[case] raw: &str, #[case] expected: 
 }
 
 #[test]
-fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
-    use myctx_types::{LinkRelation, ShortDescription};
+fn document_link_requests() -> anyhow::Result<()> {
+    use myctx_types::ShortDescription;
 
-    let a = RecordUuid::now_v7();
     let b = RecordUuid::now_v7();
 
     // Relation max length boundary via production JSON deserialization: 32 accepted, 33 rejected.
@@ -95,37 +89,26 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
         "to_id": b,
         "relation": "related_to"
     }))?;
-    assert_eq!(
-        validate_create_document_link(a, &omitted)?.note.as_str(),
-        ""
-    );
+    assert_eq!(omitted.note.unwrap_or_default().as_str(), "");
     let null_note: CreateDocumentLinkRequest = serde_json::from_value(serde_json::json!({
         "to_id": b,
         "relation": "related_to",
         "note": null
     }))?;
-    assert_eq!(
-        validate_create_document_link(a, &null_note)?.note.as_str(),
-        ""
-    );
+    assert_eq!(null_note.note.unwrap_or_default().as_str(), "");
     let blank_note: CreateDocumentLinkRequest = serde_json::from_value(serde_json::json!({
         "to_id": b,
         "relation": "related_to",
         "note": "   "
     }))?;
-    assert_eq!(
-        validate_create_document_link(a, &blank_note)?.note.as_str(),
-        ""
-    );
+    assert_eq!(blank_note.note.unwrap_or_default().as_str(), "");
     let trimmed_note: CreateDocumentLinkRequest = serde_json::from_value(serde_json::json!({
         "to_id": b,
         "relation": "related_to",
         "note": "  Joint lease exhibit A  "
     }))?;
     assert_eq!(
-        validate_create_document_link(a, &trimmed_note)?
-            .note
-            .as_str(),
+        trimmed_note.note.unwrap_or_default().as_str(),
         "Joint lease exhibit A"
     );
     assert!(
@@ -175,34 +158,7 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
     assert!(serde_json::from_value::<DocumentLinkDirection>(serde_json::json!("")).is_err());
     assert!(serde_json::from_value::<DocumentLinkDirection>(serde_json::json!("both")).is_err());
 
-    // Create validation: valid + self-link rejection + unknown fields rejection.
-    let created = validate_create_document_link(
-        a,
-        &CreateDocumentLinkRequest {
-            to_id: b,
-            relation: LinkRelation::try_new(" Evidence_For ")?,
-            note: Some(ShortDescription::try_new("  Exhibit A ")?),
-            reason: None,
-        },
-    )?;
-    assert_eq!(created.from_id, a);
-    assert_eq!(created.to_id, b);
-    assert_eq!(created.relation.as_str(), "evidence_for");
-    assert_eq!(created.note.as_str(), "Exhibit A");
-    assert_eq!(created.reason, "Linked document in web console");
-
-    assert!(
-        validate_create_document_link(
-            a,
-            &CreateDocumentLinkRequest {
-                to_id: a,
-                relation: LinkRelation::try_new("related_to")?,
-                note: None,
-                reason: None,
-            },
-        )
-        .is_err()
-    );
+    // Unknown fields are refused.
     assert!(
         serde_json::from_str::<CreateDocumentLinkRequest>(&format!(
             r#"{{"to_id":"{b}","relation":"part_of","extra":1}}"#
@@ -210,47 +166,6 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
         .is_err()
     );
 
-    // Delete validation: outgoing vs incoming endpoint mapping, self-link & unknown field rejection.
-    let del_out = validate_delete_document_link(
-        a,
-        &DeleteDocumentLinkRequest {
-            to_id: b,
-            relation: LinkRelation::try_new("Part_Of")?,
-            direction: None,
-            reason: None,
-        },
-    )?;
-    assert_eq!(del_out.from_id, a);
-    assert_eq!(del_out.to_id, b);
-    assert_eq!(del_out.relation.as_str(), "part_of");
-    assert_eq!(del_out.reason, "Removed document link in web console");
-
-    let del_in = validate_delete_document_link(
-        a,
-        &DeleteDocumentLinkRequest {
-            to_id: b,
-            relation: LinkRelation::try_new("evidence_for")?,
-            direction: Some(DocumentLinkDirection::Incoming),
-            reason: Some(AuditReason::try_new("  Cleanup duplicate link ")?),
-        },
-    )?;
-    assert_eq!(del_in.from_id, b);
-    assert_eq!(del_in.to_id, a);
-    assert_eq!(del_in.relation.as_str(), "evidence_for");
-    assert_eq!(del_in.reason, "Cleanup duplicate link");
-
-    assert!(
-        validate_delete_document_link(
-            a,
-            &DeleteDocumentLinkRequest {
-                to_id: a,
-                relation: LinkRelation::try_new("part_of")?,
-                direction: None,
-                reason: None,
-            },
-        )
-        .is_err()
-    );
     assert!(
         serde_json::from_str::<DeleteDocumentLinkRequest>(&format!(
             r#"{{"to_id":"{b}","relation":"part_of","extra":true}}"#

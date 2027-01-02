@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -11,6 +11,7 @@ use myctx_console_api::records::{
     DocumentLinkDirection, RecordChangeView, SetSensitiveRequest, VersionMutationRequest,
 };
 use myctx_console_api::{DeletedResponse, endpoints};
+use myctx_database::ServiceError;
 use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::rights::{ChangedRecords, RecordsToChange};
 use myctx_database::records::documents::archive::archive_records;
@@ -18,10 +19,10 @@ use myctx_database::records::documents::history::restore_version;
 use myctx_database::records::documents::links::{delete_document_link, upsert_document_link};
 use myctx_database::records::sensitive::set_sensitive;
 use myctx_identity::WebSessionUser;
-use myctx_types::{AuditReason, LinkRelation, RecordUuid, ShortDescription};
+use myctx_types::{AuditReason, ExpectedRevision, RecordUuid};
 
 use crate::ConsoleState;
-use crate::access::sharing::{change, check_count};
+use crate::access::sharing::change;
 use crate::access::views::cannot_see_view;
 use crate::error::reload_first;
 use crate::http::ConsoleRouter;
@@ -50,35 +51,18 @@ pub(crate) fn reason_or_default(reason: Option<&AuditReason>, default: &'static 
     reason.map_or_else(|| default.to_string(), |r| r.as_str().to_string())
 }
 
-#[derive(Debug, thiserror::Error)]
-enum MutationError {
-    #[error("Cannot link a document to itself.")]
-    SelfLink,
-    #[error("Cannot unlink a document from itself.")]
-    SelfUnlink,
-}
-
 /// The records of a call that changes several, with the revisions that the page showed.
 pub(crate) fn records_to_change(
     ids: &[RecordUuid],
-    mut shown: BTreeMap<RecordUuid, i32>,
+    shown: BTreeMap<RecordUuid, i32>,
     all_shown: bool,
 ) -> Result<RecordsToChange, ApiErr> {
-    check_count(ids)?;
-    // Each once, or the second one would find no revision.
-    let ids: BTreeSet<_> = ids.iter().copied().collect();
-    let records: RecordsToChange = ids.into_iter().map(|id| (id, shown.remove(&id))).collect();
-    if all_shown && records.values().any(Option::is_none) {
+    if all_shown && !ids.iter().all(|id| shown.contains_key(id)) {
         return Err(bad_request(
             "`expected_revisions` must name the revision of each record.",
         ));
     }
-    if !shown.is_empty() {
-        return Err(bad_request(
-            "`expected_revisions` names a record that is not in `ids`.",
-        ));
-    }
-    Ok(records)
+    Ok(RecordsToChange::new(ids, shown)?)
 }
 
 fn changed_records<F>(done: ChangedRecords<F>) -> axum::response::Response {
@@ -133,60 +117,6 @@ async fn archive_or_restore(
 // =====================================================================// 13. POST /api/content/records/{id}/links
 // 14. DELETE /api/content/records/{id}/links
 // =====================================================================
-#[derive(Debug, PartialEq, Eq)]
-struct ValidatedCreateDocumentLink {
-    from_id: RecordUuid,
-    to_id: RecordUuid,
-    relation: LinkRelation,
-    note: ShortDescription,
-    reason: String,
-}
-
-fn validate_create_document_link(
-    from_id: RecordUuid,
-    req: &CreateDocumentLinkRequest,
-) -> Result<ValidatedCreateDocumentLink, MutationError> {
-    if req.to_id == from_id {
-        return Err(MutationError::SelfLink);
-    }
-    let reason = reason_or_default(req.reason.as_ref(), "Linked document in web console");
-    Ok(ValidatedCreateDocumentLink {
-        from_id,
-        to_id: req.to_id,
-        relation: req.relation.clone(),
-        note: req.note.clone().unwrap_or_default(),
-        reason,
-    })
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct ValidatedDeleteDocumentLink {
-    from_id: RecordUuid,
-    to_id: RecordUuid,
-    relation: LinkRelation,
-    reason: String,
-}
-
-fn validate_delete_document_link(
-    document_id: RecordUuid,
-    req: &DeleteDocumentLinkRequest,
-) -> Result<ValidatedDeleteDocumentLink, MutationError> {
-    if req.to_id == document_id {
-        return Err(MutationError::SelfUnlink);
-    }
-    let reason = reason_or_default(req.reason.as_ref(), "Removed document link in web console");
-    let (from_id, to_id) = match req.direction.unwrap_or_default() {
-        DocumentLinkDirection::Outgoing => (document_id, req.to_id),
-        DocumentLinkDirection::Incoming => (req.to_id, document_id),
-    };
-    Ok(ValidatedDeleteDocumentLink {
-        from_id,
-        to_id,
-        relation: req.relation.clone(),
-        reason,
-    })
-}
-
 async fn post_api_content_document_link(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
@@ -195,16 +125,16 @@ async fn post_api_content_document_link(
 ) -> ApiResult {
     let from_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
-    let validated = validate_create_document_link(from_id, &req).map_err(bad_request)?;
-    let caller = session.caller().with_reason(validated.reason);
+    let reason = reason_or_default(req.reason.as_ref(), "Linked document in web console");
+    let caller = session.caller().with_reason(reason);
 
     let saved = upsert_document_link(
         &state.database,
         &caller,
-        validated.from_id,
-        validated.to_id,
-        validated.relation,
-        validated.note,
+        from_id,
+        req.to_id,
+        req.relation,
+        req.note.unwrap_or_default(),
     )
     .await?;
     Ok(api_json(
@@ -229,17 +159,14 @@ async fn delete_api_content_document_link(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
-    let validated = validate_delete_document_link(document_id, &req).map_err(bad_request)?;
-    let caller = session.caller().with_reason(validated.reason);
+    let reason = reason_or_default(req.reason.as_ref(), "Removed document link in web console");
+    let caller = session.caller().with_reason(reason);
+    let (from_id, to_id) = match req.direction.unwrap_or_default() {
+        DocumentLinkDirection::Outgoing => (document_id, req.to_id),
+        DocumentLinkDirection::Incoming => (req.to_id, document_id),
+    };
 
-    delete_document_link(
-        &state.database,
-        &caller,
-        validated.from_id,
-        validated.to_id,
-        validated.relation,
-    )
-    .await?;
+    delete_document_link(&state.database, &caller, from_id, to_id, req.relation).await?;
     Ok(api_json(StatusCode::OK, &DeletedResponse { deleted: true }))
 }
 
@@ -253,11 +180,13 @@ async fn restore_record_version(
     let id = parse_document_id(&raw_id)?;
     let version = parse_version(&raw_version)?;
     let req = parse_json(payload)?;
+    let expected_revision =
+        ExpectedRevision::try_new(req.expected_revision).map_err(ServiceError::from)?;
     let default_reason = format!("Restored version {version}");
     let caller = session
         .caller()
         .with_reason(req.reason.map_or(default_reason, AuditReason::into_inner));
-    let restored = restore_version(&state.database, &caller, id, req.expected_revision, version)
+    let restored = restore_version(&state.database, &caller, id, expected_revision, version)
         .await
         .map_err(reload_first)?;
     Ok(mutation(id, restored.revision, restored.changed))
@@ -279,10 +208,8 @@ async fn put_records_sensitive(
         .caller()
         .with_reason(reason_or_default(req.reason.as_ref(), default_reason));
     if !req.sensitive {
-        let action = AssistantAction::MarkOrdinary {
-            ids: records.keys().copied().collect(),
-        };
-        let done = change(&state, &caller, &action, &records, req.seen).await?;
+        let action = AssistantAction::MarkOrdinary { ids: records.ids() };
+        let done = change(&state, &caller, &action, Some(&records), req.seen).await?;
         let records = done.records.into_iter().filter_map(|record| {
             let found = record.found?;
             Some(RecordChangeView {

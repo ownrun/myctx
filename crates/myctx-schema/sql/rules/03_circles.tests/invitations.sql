@@ -17,7 +17,7 @@ DECLARE
   invite text := format('INSERT INTO context.circle_members (circle, user_id, role) VALUES (''ci_home'', %L, ''read'')', lee);
   restore text := 'UPDATE context.circles SET archived_at = NULL WHERE name = ''ci_home''';
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   INSERT INTO context.circles (name) VALUES ('ci_home');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('ci_home', dad, 'write');

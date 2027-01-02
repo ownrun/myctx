@@ -9,15 +9,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::schema::records::files::{DownloadInfo, FileContentsInfo, FileLinkInfo, NoPicture};
 
-pub const DEFAULT_GET_TEXT_CHARS: u32 = 12_000;
+pub(crate) const DEFAULT_GET_TEXT_CHARS: u32 = 12_000;
 
-pub const MIN_GET_TEXT_CHARS: u32 = 200;
+pub(crate) const MIN_GET_TEXT_CHARS: u32 = 200;
 
-pub const MAX_GET_TEXT_CHARS: u32 = 40_000;
+pub(crate) const MAX_GET_TEXT_CHARS: u32 = 40_000;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetRecordInput {
+pub(crate) struct GetRecordInput {
     /// Pass `id`, or `space` + `external_key`.
     pub id: Option<String>,
     pub space: Option<String>,
@@ -37,13 +37,13 @@ pub struct GetRecordInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
-pub enum FileAs {
+pub(crate) enum FileAs {
     Image,
     Download,
 }
 
 #[derive(Debug, Serialize)]
-pub struct RecordLinkEntry {
+pub(crate) struct RecordLinkEntry {
     pub id: RecordUuid,
     pub kind: RecordKind,
     pub title: String,
@@ -58,14 +58,14 @@ pub struct RecordLinkEntry {
 }
 
 #[derive(Debug, Serialize)]
-pub struct RecordLinks {
+pub(crate) struct RecordLinks {
     pub outgoing: Vec<RecordLinkEntry>,
     pub incoming: Vec<RecordLinkEntry>,
 }
 
 /// One page of a text. Positions count characters.
 #[derive(Debug, Serialize)]
-pub struct TextPage {
+pub(crate) struct TextPage {
     #[serde(serialize_with = "myctx_secret::expose_in_json")]
     pub text: RecordText,
     /// Which text of a file it is.
@@ -80,7 +80,7 @@ pub struct TextPage {
 
 /// The version that is shown. Withheld with its text from an assistant that must ask first.
 #[derive(Debug, Serialize)]
-pub struct ShownVersion {
+pub(crate) struct ShownVersion {
     pub version: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_version: Option<i32>,
@@ -93,7 +93,7 @@ pub struct ShownVersion {
 }
 
 #[derive(Debug, Serialize)]
-pub struct VersionEntry {
+pub(crate) struct VersionEntry {
     pub version: i32,
     pub title: String,
     pub changed_at: Timestamp,
@@ -110,7 +110,7 @@ pub struct VersionEntry {
 }
 
 #[derive(Debug, Serialize)]
-pub struct Versions {
+pub(crate) struct Versions {
     pub versions: Vec<VersionEntry>,
     pub versions_has_more: bool,
     /// There are versions from before the person got access.
@@ -118,7 +118,7 @@ pub struct Versions {
 }
 
 #[derive(Debug, Serialize)]
-pub struct GetRecordOutput {
+pub(crate) struct GetRecordOutput {
     pub id: RecordUuid,
     /// The page for the person.
     pub console_url: String,
@@ -181,7 +181,7 @@ pub struct GetRecordOutput {
 
 /// Convert `get_record.text_offset` to a PostgreSQL `INTEGER`. One less than the largest leaves room for the
 /// first character, which PostgreSQL counts as 1.
-pub fn validate_text_offset(text_offset: u32) -> Result<i32, ServiceError> {
+pub(crate) fn validate_text_offset(text_offset: u32) -> Result<i32, ServiceError> {
     i32::try_from(text_offset)
         .ok()
         .filter(|offset| *offset < i32::MAX)

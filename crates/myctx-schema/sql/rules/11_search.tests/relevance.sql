@@ -7,7 +7,7 @@ BEGIN;
 SELECT context.search_set_languages(ARRAY['english', 'german']::regconfig[]);
 INSERT INTO context.users (username) VALUES ('relevance');
 SELECT set_config('myctx.user_id', context.resolve_user_id('relevance')::text, true);
-SET LOCAL ROLE myctx_user;
+SET LOCAL ROLE myctx_request;
 SELECT set_config('myctx.scopes', 'console:full', true);
 
 SELECT context.add_record('document', 'relevance', title, body, p_tags => tags, p_aliases => search_aliases)

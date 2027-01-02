@@ -4,12 +4,11 @@ use anyhow::Result;
 use myctx_blobs::options::StoreOptions;
 use myctx_blobs::{EncryptedStore, LocalPlaintextBlobStore, refuse_overlapping_stores};
 use myctx_config::stores;
-use myctx_config::{Config, LocalPlaintextConfig, ProviderRegistrationMode, StoreConfig};
+use myctx_config::{Config, LocalPlaintextConfig, StoreConfig};
 use myctx_oidc::probe;
-use myctx_types::StoreName;
+use myctx_types::{ProviderRegistrationMode, StoreName};
 
-use crate::options::oauth_options;
-use crate::options::pool_options;
+use crate::options::{oauth_options, pool_options, rmcp_allowed_origins, texts};
 use crate::run::connect_database;
 
 /// Outcome of one diagnostic check in `myctx doctor`.
@@ -149,8 +148,12 @@ fn check_config_and_secrets(config: &Config) -> DoctorCheck {
 async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
         let main_key = config.secrets.main_key.as_ref();
-        let database = connect_database(&pool_options(config)?, main_key).await?;
+        let database = connect_database(pool_options(config)?, main_key, std::time::Duration::ZERO).await?;
+        let status=database.pools.maintenance().status().await;
         database.pools.close().await;
+        let status=status?;
+        anyhow::ensure!(status["blocked"]!=true,"A deletion needs confirmation. Run myctx db maintenance status before resuming maintenance");
+        let pause=status["pause"].as_str().unwrap_or("unknown");
         let users = database.enabled_users;
         let usernames: Vec<&str> = users.iter().map(|u| u.username.as_str()).collect();
         let users_summary = if usernames.is_empty() {
@@ -163,7 +166,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
             )
         };
         Ok::<String, anyhow::Error>(format!(
-            "connected as myctx_mcp; roles and rights ok, row-level security is on; {users_summary}"
+            "connected as myctx_runtime; roles and rights ok, row-level security is on; maintenance pause {pause}; {users_summary}"
         ))
     }
     .await;
@@ -329,7 +332,7 @@ fn check_external_as_sanity(config: &Config) -> DoctorCheck {
     let result = (|| -> Result<String> {
         let base = config.server.public_base_url_trimmed();
         let host = config.server.public_host()?;
-        let rmcp_origins = config.server.rmcp_allowed_origins()?;
+        let rmcp_origins = rmcp_allowed_origins(&config.server.allowed_origins)?;
         let https_note = if base.starts_with("https://") {
             "HTTPS"
         } else {
@@ -354,7 +357,7 @@ fn check_external_as_sanity(config: &Config) -> DoctorCheck {
             "provider={}, issuer={}, registration={reg_str}, required_scopes=[{}]{default_scopes_note}, introspect={}, public_tool_list={}, host={host} ({https_note}), origins={}",
             ext.provider_id,
             ext.issuer,
-            ext.required_scopes.join(", "),
+            texts(&ext.required_scopes).join(", "),
             ext.introspect,
             config.server.public_tool_list,
             rmcp_origins.len(),
@@ -407,7 +410,7 @@ mod tests {
         let toml = format!(
             r#"
 [server]
-db_url = "postgres://myctx_mcp:supersecret@127.0.0.1:5432/context"
+db_url = "postgres://myctx_runtime:supersecret@127.0.0.1:5432/context"
 bind_addr = "127.0.0.1:8090"
 public_base_url = "{public_base_url}"
 
@@ -604,14 +607,21 @@ blob_dir = "{}"
         };
         let report = config_not_loaded(err).format_report();
         assert!(
-            report.contains("line 17, column 25: a host must be a name or an IP address"),
+            report.contains("line 17, column 26: connectors.allowed_private_hosts, entry 1: a host must be a name"),
             "{report}"
         );
         Ok(())
     }
 
     #[rstest]
-    #[case::unknown_setting("client_password = \"made-up-secret\"", "client_password")]
+    #[case::unknown_setting(
+        "client_password = \"made-up-secret\"",
+        "line 6, column 1: auth.provider: unknown field"
+    )]
+    #[case::secret_as_name(
+        "made-up-secret = true",
+        "line 6, column 1: auth.provider: unknown field"
+    )]
     #[case::public_client("client_secret = \"made-up-secret\"", "client_secret")]
     #[case::old_setting(
         "client_auth = \"client_secret_basic\"\nclient_secret_env = \"made-up-secret\"",

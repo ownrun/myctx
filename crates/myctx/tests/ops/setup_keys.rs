@@ -29,7 +29,7 @@ async fn the_setup_makes_one_main_key_and_never_replaces_it() -> Result<()> {
             .map(|_| {
                 Command::new(env!("CARGO_BIN_EXE_myctx"))
                     .env_clear()
-                    .env("DATABASE_URL", &db.owner_url)
+                    .env("MYCTX_DATABASE_URL", &db.owner_url)
                     .env(main_key.0, main_key.1)
                     .args(migrate)
                     .stdout(Stdio::piped())

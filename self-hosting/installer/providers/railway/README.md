@@ -10,12 +10,7 @@ The services can start in any order on first installation. The private [bootstra
 
 The setup job should exit successfully. Check its logs if the app times out. For upgrades, [back up first and pause writes](../../../../docs/operations.md#upgrade). Update all myctx image references together and run the bootstrap job before starting the new server.
 
-**Deleted records.** The private `gc` service logs in as the owner and empties the trash once a day. A Railway volume belongs to one service, and the app must not have the owner's password. So `gc` cannot delete the files of these records. Nobody can open them in myctx any more, but they stay on the volume.
-
-- **With an [encrypted S3 store](../../../../docs/operations/storage.md#operate-encrypted-s3-blob-stores)** there is no such limit. Remove `--only trash` from the start command of `gc`, and give it the app's `MYCTX_CONFIG_TOML`, which has the S3 key. It does not need the private key of the store.
-- **With the volume**, delete them by hand while the app is stopped. Give the app the `DATABASE_URL` of `gc`, change its start command to `/usr/local/bin/myctx gc --only contents` and remove its health check. After it has finished, undo all three. Nobody has tried this on Railway yet.
-
-Do neither during a [backup](../../../../docs/operations/backup-and-restore.md#back-up-the-instance).
+**Deleted records.** The worker runs in the app and can reach its volume. It empties overdue trash and collects unused files daily with the runtime login. Remove the old `gc` service before upgrading. Keep owner credentials out of the app.
 
 ## 2. Verify locally
 

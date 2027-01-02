@@ -36,7 +36,7 @@ DECLARE
 BEGIN
   INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (mom, aid, 'Helper');
   PERFORM pg_temp.act('t_mom');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles (name) VALUES ('t_home');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('t_home', context.resolve_user_id('t_dad'), 'write');
   doc := context.add_record('document', 't_home', 'Passport', 'Old number');
@@ -56,7 +56,7 @@ BEGIN
   FOR caller IN SELECT * FROM (VALUES ('t_dad', 'console:full', ''), ('t_lee', 'console:full', ''),
       ('t_mom', all_scopes, aid), ('t_mom', 'console:full', aid)) c (person, scopes, agent) LOOP
     PERFORM pg_temp.act(caller.person, caller.scopes, caller.agent);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     ASSERT pg_temp.refused(format('SELECT context.move_to_trash(%L, %s, 30)', doc, 3)), 'deleted by ' || caller::text;
     ASSERT pg_temp.refused(format('SELECT context.move_to_trash(%L, %s, 30, %L)', doc, 3, first)), 'deleted a version: ' || caller::text;
     ASSERT pg_temp.refused(format('UPDATE context.records SET deleted_at = now(), purge_at = now() WHERE id = %L', doc)), 'UPDATE';
@@ -64,7 +64,7 @@ BEGIN
   END LOOP;
 
   PERFORM pg_temp.act('t_mom');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   SELECT revision INTO rev FROM context.records WHERE id = doc;
   BEGIN
     PERFORM context.move_to_trash(doc, rev - 1, 30);
@@ -120,7 +120,7 @@ BEGIN
   UPDATE context.record_versions SET purge_at = NULL WHERE id = first;
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (doc, lee, 'owner');
   PERFORM pg_temp.act('t_lee');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   ASSERT pg_temp.refused(format('SELECT context.move_to_trash(%L, %s, 30, %L)', doc, rev, first)), 'a version from before';
 
   -- So it does not wait for them. The version that they saw does.
@@ -130,17 +130,17 @@ BEGIN
   PERFORM context.delete_now(doc, gone_on, first);
   RESET ROLE;
   UPDATE context.record_versions SET purge_at = NULL, replaced_at = clock_timestamp() WHERE id = first;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   gone_on := context.move_to_trash(doc, rev, 30, first);
   ASSERT (SELECT other_owners FROM context.my_trash()), 'Lee saw it';
   ASSERT pg_temp.refused(format('SELECT context.delete_now(%L, %L, %L)', doc, gone_on, first)), 'a version that Lee can restore';
   RESET ROLE;
   UPDATE context.users SET enabled = false WHERE id = lee;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   ASSERT (SELECT NOT other_owners FROM context.my_trash()), 'a disabled account restores nothing';
   RESET ROLE;
   UPDATE context.users SET enabled = true WHERE id = lee;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM context.restore_from_trash(doc, first);
 
   -- The whole record, archived before. It is gone for everybody, and the file that is attached stays.
@@ -170,12 +170,12 @@ BEGIN
 
   -- Another record took the import key, so the restored one loses its own. It is archived again.
   PERFORM pg_temp.act('t_mom');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   replacement := context.add_record('document', 't_home', 'Again');
   RESET ROLE;
   UPDATE context.records SET external_key = key WHERE id = replacement;
   PERFORM pg_temp.act('t_lee');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   rev := context.restore_from_trash(doc);
   PERFORM pg_temp.act('t_mom');
   ASSERT (SELECT (revision, archived_at IS NOT NULL, deleted_at, purge_at, external_key) IS NOT DISTINCT FROM (rev, true, NULL::timestamptz, NULL::timestamptz, NULL::context.external_key)
@@ -193,16 +193,16 @@ BEGIN
   elsewhere := context.add_record('document', 't_mom', 'Elsewhere');
   RESET ROLE;
   UPDATE context.records SET external_key = key, archived_at = now() WHERE id = elsewhere;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM context.restore_from_trash(replacement);
   ASSERT (SELECT external_key IS NULL FROM context.records WHERE id = replacement), 'an archived record lost the key';
   RESET ROLE;
   UPDATE context.records SET external_key = key WHERE id = replacement;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM context.move_to_trash(replacement, (SELECT revision FROM context.records WHERE id = replacement), 30);
   RESET ROLE;
   UPDATE context.records SET archived_at = NULL WHERE id = elsewhere;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM context.restore_from_trash(replacement);
   ASSERT (SELECT external_key IS NULL FROM context.records WHERE id = replacement), 'two records with one import key';
 
@@ -215,7 +215,7 @@ BEGIN
   RESET ROLE;
   DELETE FROM context.record_members WHERE record_id = doc AND user_id = lee;
   PERFORM pg_temp.act('t_mom');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
 
   -- After the last day nobody can restore it. The trash only counts it.
   -- An earlier deletion is not this one.

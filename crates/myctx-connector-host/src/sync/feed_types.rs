@@ -5,7 +5,7 @@ use jiff::civil::Date;
 use myctx_connector_api::DocumentDetails;
 use myctx_types::{
     ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind,
-    EmailImportStatus, ExternalKey, RecordUuid, SpaceName, SyncPart,
+    EmailImportStatus, ExternalKey, RecordUuid, SearchTerm, SpaceName, SyncPart,
 };
 use serde::Serialize;
 
@@ -30,8 +30,8 @@ pub struct EmailFeedRequest {
     pub connected_account_id: Option<ConnectedAccountUuid>,
     pub kind: Option<ConnectorKind>,
     pub folder: Option<SyncPart>,
-    pub query: Option<String>,
-    pub from: Option<String>,
+    pub query: Option<SearchTerm>,
+    pub from: Option<SearchTerm>,
     pub since: Option<Date>,
     pub before: Option<Date>,
     pub status: Option<EmailImportStatus>,
@@ -185,8 +185,8 @@ mod tests {
             connected_account_id: None,
             kind: None,
             folder: Some(SyncPart::try_new("INBOX")?),
-            query: Some("secret-passport-number".to_string()),
-            from: Some("doctor@clinic.example".to_string()),
+            query: Some(SearchTerm::try_new("secret-passport-number")?),
+            from: Some(SearchTerm::try_new("doctor@clinic.example")?),
             since: Some(date(2026, 1, 1)),
             before: Some(date(2026, 12, 31)),
             status: None,

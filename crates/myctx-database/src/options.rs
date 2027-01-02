@@ -2,10 +2,13 @@
 
 use std::time::Duration;
 
+use anyhow::Context as _;
 use myctx_secret::SecretText;
 use nutype::nutype;
 use percent_encoding::percent_decode_str;
 use sqlx::postgres::PgConnectOptions;
+use sqlx::{Connection as _, PgConnection};
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 /// The address of a PostgreSQL database, usually with a password.
@@ -18,6 +21,103 @@ use zeroize::Zeroizing;
     derive(Debug, Clone, AsRef)
 )]
 pub struct DatabaseUrl(SecretText);
+
+/// The two application logins. A request always starts inside a runtime transaction.
+#[derive(Debug, Clone, Copy)]
+pub enum DatabaseLogin {
+    Owner,
+    Runtime,
+}
+
+impl DatabaseLogin {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Owner => "myctx_owner",
+            Self::Runtime => "myctx_runtime",
+        }
+    }
+
+    pub async fn check(self, conn: &mut PgConnection) -> sqlx::Result<()> {
+        let expected = self.name();
+        // No casts, functions or operators before the login is known.
+        let (login, role): (String, String) = sqlx::query_as("SELECT session_user, current_user")
+            .fetch_one(conn)
+            .await?;
+        if login != expected || role != expected {
+            return Err(sqlx::Error::Protocol(format!(
+                "must log in and start as {expected}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// A completed comparison refused the override. Waiting for startup cannot fix it.
+#[derive(Debug, thiserror::Error)]
+pub enum DestinationMismatch {
+    #[error("the two addresses reach different databases")]
+    Database,
+    #[error("the selected database login must be {0}")]
+    Login(&'static str),
+}
+
+impl DatabaseUrl {
+    /// Two addresses can use different logins. Even a restored copy with the same
+    /// database name and records cannot see the live transaction lock.
+    pub async fn check_destination(
+        &self,
+        original: &Self,
+        login: DatabaseLogin,
+    ) -> anyhow::Result<()> {
+        let compare = async {
+            let mut configured = PgConnection::connect(original.as_ref().expose())
+                .await
+                .map_err(|_secret| anyhow::anyhow!("cannot connect to the configured database"))?;
+            let mut selected = PgConnection::connect(self.as_ref().expose())
+                .await
+                .map_err(|_secret| anyhow::anyhow!("cannot connect to the selected database"))?;
+            let same = Self::shares_lock(&mut configured, &mut selected)
+                .await
+                .map_err(|_secret| {
+                    anyhow::anyhow!("cannot compare the two PostgreSQL connections")
+                })?;
+            anyhow::ensure!(same, DestinationMismatch::Database);
+            match login.check(&mut selected).await {
+                Err(sqlx::Error::Protocol(_)) => {
+                    return Err(DestinationMismatch::Login(login.name()).into());
+                }
+                result => result?,
+            }
+            Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(10), compare)
+            .await
+            .context("timed out comparing the two PostgreSQL connections")?
+    }
+
+    async fn shares_lock(
+        configured: &mut PgConnection,
+        selected: &mut PgConnection,
+    ) -> Result<bool, sqlx::Error> {
+        // The low half of UUIDv7 is random apart from the two variant bits.
+        let (_, key) = Uuid::now_v7().as_u64_pair();
+        let (a, b) = ((key >> 32) as i32, key as i32);
+        let mut tx = configured.begin().await?;
+        sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1, $2)")
+            .bind(a)
+            .bind(b)
+            .execute(&mut *tx)
+            .await?;
+        let visible = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_catalog.pg_locks
+               WHERE locktype = 'advisory' AND mode = 'ExclusiveLock' AND granted
+                 AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+                 AND classid = $1::int4::oid AND objid = $2::int4::oid AND objsubid = 2)",
+        ).bind(a).bind(b).fetch_one(selected).await?;
+        tx.rollback().await?;
+        Ok(visible)
+    }
+}
 
 /// Does not show the address, because it has the password in it.
 #[derive(Debug, thiserror::Error)]
@@ -142,20 +242,20 @@ mod tests {
         "postgresql://user:pass@db.example:5432/context?sslmode=require"
     )]
     #[case::unix_socket_peer_dsn(
-        "postgresql://context@/context?host=/run/postgresql",
-        "postgresql://context@%2F/context?host=/run/postgresql"
+        "postgresql://myctx_owner@/context?host=/run/postgresql",
+        "postgresql://myctx_owner@%2F/context?host=/run/postgresql"
     )]
     #[case::unix_socket_peer_dsn_strips_sslrootcert(
-        "postgres://myctx_mcp@/context?host=/run/postgresql&sslrootcert=system",
-        "postgres://myctx_mcp@%2F/context?host=/run/postgresql"
+        "postgres://myctx_runtime@/context?host=/run/postgresql&sslrootcert=system",
+        "postgres://myctx_runtime@%2F/context?host=/run/postgresql"
     )]
     #[case::unix_socket_peer_dsn_encoded_host(
         "postgresql://alice@/context?host=%2Frun%2Fpostgresql",
         "postgresql://alice@%2F/context?host=%2Frun%2Fpostgresql"
     )]
     #[case::unix_socket_with_a_password(
-        "postgresql://context:pass@/context?host=/run/postgresql",
-        "postgresql://context:pass@%2F/context?host=/run/postgresql"
+        "postgresql://myctx_owner:pass@/context?host=/run/postgresql",
+        "postgresql://myctx_owner:pass@%2F/context?host=/run/postgresql"
     )]
     #[case::unix_socket_without_a_login(
         "postgresql:///context?host=/run/postgresql",

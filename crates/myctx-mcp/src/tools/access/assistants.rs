@@ -3,12 +3,13 @@
 use std::collections::BTreeSet;
 
 use myctx_database::access::assistant_action::{AssistantAction, NewLimits};
+use myctx_database::connected_accounts::assistants::CannotAsk;
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
-use myctx_types::{AccountAccess, AgentId, AuthScope, CircleName, MAX_BULK_ARCHIVE_IDS};
+use myctx_types::{AgentId, AuthScope, CircleName, MAX_BULK_ARCHIVE_IDS, RecordUuid};
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::assistants::ManageAssistantInput;
-use crate::schema::{parse_ids, parse_uuid};
+use crate::schema::parse_uuid;
 use crate::tools::connected_accounts::access::{account_refused, visible_accounts};
 use crate::tools::requests::{ask_person, request_result};
 use crate::tools::{ToolDeps, invalid_input, reject_if, require_read};
@@ -59,6 +60,10 @@ pub(crate) async fn manage_assistant(
         .circles
         .map(|names| names.iter().map(CircleName::try_new).collect())
         .transpose()?;
+    let records: Option<BTreeSet<RecordUuid>> = input
+        .record_ids
+        .map(|ids| ids.iter().map(|id| parse_uuid(id, "record_ids")).collect())
+        .transpose()?;
     let action = AssistantAction::SetAssistantAccess {
         assistant: own,
         limits: NewLimits {
@@ -66,10 +71,7 @@ pub(crate) async fn manage_assistant(
             selected: input.selected_only,
             // Sorted, so that another order is the same request.
             circles: circles.map(Vec::from_iter),
-            records: match input.record_ids {
-                Some(ids) if ids.is_empty() => Some(Vec::new()),
-                ids => ids.map(|ids| parse_ids(&ids, "record_ids")).transpose()?,
-            },
+            records: records.map(Vec::from_iter),
         },
     };
     ask_person(deps, auth, &input.reason, &action).await
@@ -89,14 +91,9 @@ async fn use_account(
         .into_iter()
         .find(|account| account.id == id)
         .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Connected account not found."))?;
-    match account.access {
-        AccountAccess::Allow => return Err(invalid_input("You can use this account already.")),
-        AccountAccess::Deny => return Err(account_refused(&account)),
-        AccountAccess::Ask => {}
-    }
-    let action = AssistantAction::UseAccount {
-        assistant,
-        connected_account_id: id,
-    };
+    let action = account.request_access(assistant).map_err(|why| match why {
+        CannotAsk::AlreadyAllowed => invalid_input("You can use this account already."),
+        CannotAsk::Denied(closed) => account_refused(&closed),
+    })?;
     ask_person(deps, auth, reason, &action).await
 }

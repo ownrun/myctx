@@ -8,7 +8,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WHERE c.owner_user_id = context.acting_user_id() AND context.is_assistant() AND context.may_see_accounts()
   ORDER BY lower(c.name)
 $$;
-GRANT EXECUTE ON FUNCTION context.my_accounts() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_accounts() TO myctx_request;
 
 -- End the requests about a connected account that its new setting does not allow any more: a question to use it, and a
 -- secret that the person allowed but the assistant did not get yet. A denial stays, and so does the result of an
@@ -64,7 +64,7 @@ BEGIN
   RETURN true;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.set_account_access(uuid, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.set_account_access(uuid, text) TO myctx_request;
 
 -- The person sets it for one assistant, or with NULL lets the setting of the account count again. An app that cannot be
 -- identified gets none.
@@ -90,10 +90,10 @@ BEGIN
   RETURN true;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.set_agent_account(text, uuid, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.set_agent_account(text, uuid, text) TO myctx_request;
 
 -- context.agent_accounts
-GRANT SELECT ON context.agent_accounts TO myctx_user;
+GRANT SELECT ON context.agent_accounts TO myctx_request;
 CREATE POLICY console_read ON context.agent_accounts FOR SELECT
 USING ((SELECT context.is_console()) AND user_id = context.acting_user_id());
 
@@ -114,7 +114,7 @@ BEGIN
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.lock_sync_connected_account(uuid, timestamp with time zone, text, jsonb)
-TO myctx_user;
+TO myctx_request;
 
 -- The sensitive records of the caller that came from one of these mails, scans or conversations and, with p_files, the
 -- sensitive files that came with them or are on such a record.
@@ -149,7 +149,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       -- The document that a deleted file was on is not a new import.
       AND (other.kind = k.kind OR other.kind = 'document' AND other.created_at > k.deleted_at)))
 $$;
-GRANT EXECUTE ON FUNCTION context.deleted_imports(text[]) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.deleted_imports(text[]) TO myctx_request;
 
 -- Whether a mail was imported or dismissed before, alone or as part of a conversation. The background sync asks this,
 -- also about the trash, so that it does not bring back what a person deleted. An import that a person asks for may do
@@ -165,7 +165,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       SELECT FROM ingest.email_triage t WHERE t.external_key = ANY(p_keys) AND t.owner_user_id = context._acting_enabled_user_id())
     OR EXISTS (SELECT FROM context._sensitive_with_keys(p_keys, true)))
 $$;
-GRANT EXECUTE ON FUNCTION context.mail_is_known(text[]) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.mail_is_known(text[]) TO myctx_request;
 
 -- Which of these imports are saved as sensitive records, also ones that the assistant cannot find. It needs an
 -- approval for them before it gets the original from the mailbox or from Paperless, with p_files also for the
@@ -182,7 +182,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       SELECT FROM context.record_links l WHERE l.from_id = p_checked AND l.to_id = s.id AND l.relation = 'attachment')
   ORDER BY s.id
 $$;
-GRANT EXECUTE ON FUNCTION context.sensitive_imports(text[], boolean, uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.sensitive_imports(text[], boolean, uuid) TO myctx_request;
 
 -- The server has to find a connected account before it knows the person. It gets no names, settings or passwords.
 CREATE FUNCTION ingest.connected_accounts_to_sync() RETURNS TABLE (connected_account_id uuid, owner_user_id uuid)
@@ -192,7 +192,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WHERE s.enabled
   ORDER BY s.next_sync_at NULLS FIRST, s.created_at;
 $$;
-GRANT EXECUTE ON FUNCTION ingest.connected_accounts_to_sync() TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION ingest.connected_accounts_to_sync() TO myctx_runtime;
 
 -- The right to sync this connected account, or without p_account the next one whose turn it is. No row if somebody
 -- else has it or nothing is due. It is for longer than a sync may take, so it only runs out if nobody gave it back.
@@ -220,7 +220,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   FROM claimed c WHERE s.id = c.connected_account_id
   RETURNING c.ticket, s.id, s.owner_user_id, s.updated_at;
 $$;
-GRANT EXECUTE ON FUNCTION ingest.claim_sync(integer, uuid) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION ingest.claim_sync(integer, uuid) TO myctx_runtime;
 
 -- With p_again_in, the next turn of the connected account is only after so many seconds.
 CREATE FUNCTION ingest.release_sync(p_ticket uuid, p_again_in integer DEFAULT null) RETURNS void
@@ -230,7 +230,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     AND id = (SELECT connected_account_id FROM ingest.sync_claims WHERE ticket = p_ticket);
   DELETE FROM ingest.sync_claims WHERE ticket = p_ticket;
 $$;
-GRANT EXECUTE ON FUNCTION ingest.release_sync(uuid, integer) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION ingest.release_sync(uuid, integer) TO myctx_runtime;
 
 -- What an assistant filled in for a new connected account. The person finishes it in the console.
 CREATE FUNCTION mcp.issue_setup_draft(
@@ -256,14 +256,14 @@ BEGIN
     RETURN until_at;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.issue_setup_draft(bytea, uuid, jsonb) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.issue_setup_draft(bytea, uuid, jsonb) TO myctx_runtime;
 
 CREATE FUNCTION mcp.take_setup_draft(token_hash bytea, uid uuid) RETURNS jsonb
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     DELETE FROM mcp.setup_drafts WHERE digest=token_hash AND owner_id=uid
         AND expires_at>clock_timestamp() RETURNING payload
 $$;
-GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea, uuid) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea, uuid) TO myctx_runtime;
 
 -- Setup drafts that nobody opened, and requests to a phone whose time is over.
 CREATE FUNCTION ingest.prune_expired() RETURNS void
@@ -273,10 +273,10 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     -- Few, because a person clicks for each.
     DELETE FROM ingest.password_sign_ins WHERE ends_at<=statement_timestamp();
 $$;
-GRANT EXECUTE ON FUNCTION ingest.prune_expired() TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION ingest.prune_expired() TO myctx_runtime;
 
 -- ingest.connected_accounts
-GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.connected_accounts TO myctx_user;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.connected_accounts TO myctx_request;
 -- An assistant only reads them. The person adds, changes and deletes them in the console.
 -- Of one that it may not use it does not even see the row, only what context.my_accounts returns. The other tables
 -- follow this one.
@@ -295,7 +295,7 @@ CREATE POLICY own_delete ON ingest.connected_accounts FOR DELETE
 USING (owner_user_id = context.acting_user_id() AND context.is_console());
 
 -- ingest.sync_places
-GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sync_places TO myctx_user;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sync_places TO myctx_request;
 -- The subquery follows the rules of ingest.connected_accounts.
 CREATE POLICY own_connected_account ON ingest.sync_places
 USING (
@@ -307,7 +307,7 @@ USING (
 );
 
 -- ingest.password_lists
-GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.password_lists TO myctx_user;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.password_lists TO myctx_request;
 CREATE POLICY own_connected_account ON ingest.password_lists
 USING (
   context.is_console() AND EXISTS (
@@ -327,7 +327,7 @@ USING (
 );
 
 -- ingest.password_sign_ins
-GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.password_sign_ins TO myctx_user;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.password_sign_ins TO myctx_request;
 CREATE POLICY own_connected_account ON ingest.password_sign_ins
 USING (
   context.is_console() AND EXISTS (
@@ -362,7 +362,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT s.ends_at > now() AND coalesce(ingest.next_phone_poll(s) <= now(), true)
 $$;
 GRANT EXECUTE ON FUNCTION ingest.next_phone_poll(ingest.password_sign_ins),
-ingest.may_poll_phone(ingest.password_sign_ins) TO myctx_user;
+ingest.may_poll_phone(ingest.password_sign_ins) TO myctx_request;
 
 -- The request of the calling assistant for one secret, if the person allowed it and nobody got the secret yet.
 CREATE FUNCTION context._my_password_request(p_request uuid) RETURNS SETOF context.action_requests
@@ -424,10 +424,10 @@ BEGIN
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.poll_password_request(uuid),
-context.end_password_sign_in(uuid, bytea, text) TO myctx_user;
+context.end_password_sign_in(uuid, bytea, text) TO myctx_request;
 
 -- ingest.mail_changes
-GRANT SELECT ON ingest.mail_changes TO myctx_user;
+GRANT SELECT ON ingest.mail_changes TO myctx_request;
 -- The subquery follows the rules of ingest.connected_accounts.
 CREATE POLICY own_connected_account ON ingest.mail_changes FOR SELECT
 USING (EXISTS (
@@ -503,10 +503,10 @@ $$;
 GRANT EXECUTE ON FUNCTION context.explain_mail_changes(uuid),
 context.check_mail_change(uuid),
 context.begin_mail_changes(uuid, text, uuid[], text[], uuid[], bytea[], integer),
-context.end_mail_changes(uuid[], text[], bytea[]) TO myctx_user;
+context.end_mail_changes(uuid[], text[], bytea[]) TO myctx_request;
 
 -- ingest.email_triage
-GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO myctx_user;
+GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO myctx_request;
 CREATE POLICY own_read ON ingest.email_triage FOR SELECT
 USING (
   owner_user_id = context.acting_user_id()
@@ -528,7 +528,7 @@ USING (
 );
 
 -- ingest.audit_log
-GRANT INSERT ON ingest.audit_log TO myctx_user;
+GRANT INSERT ON ingest.audit_log TO myctx_request;
 CREATE POLICY own_insert ON ingest.audit_log FOR INSERT
 WITH CHECK (
   owner_user_id = context.acting_user_id() AND context.has_scope('context:write')

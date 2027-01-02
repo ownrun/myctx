@@ -23,7 +23,7 @@ BEGIN
   FOREACH kind IN ARRAY '{document,file}'::text[] LOOP
   BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   FOREACH person IN ARRAY people LOOP
     PERFORM set_config('myctx.user_id', ids->>person, true);
     PERFORM context.add_record(kind, person, 'Own',

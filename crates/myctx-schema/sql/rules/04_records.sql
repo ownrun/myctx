@@ -9,7 +9,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
       AND k.space = p_space AND k.current
   ));
 $$;
-GRANT EXECUTE ON FUNCTION context.record_key(uuid, text, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.record_key(uuid, text, text) TO myctx_request;
 
 -- The document a key names for the caller, if they can find it. A save may change it only if it is `usable`. Their own
 -- key wins, and it stays taken while its document is archived, and after that has left the space. In a circle, fall
@@ -39,7 +39,7 @@ LANGUAGE sql STABLE SECURITY DEFINER ROWS 1 SET search_path = pg_catalog, pg_tem
   ORDER BY f.own DESC, f.in_use DESC, f.updated_at DESC, f.id
   LIMIT 1;
 $$;
-GRANT EXECUTE ON FUNCTION context.find_record_by_key(text, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.find_record_by_key(text, text) TO myctx_request;
 
 -- Set or, with NULL, clear the caller's own key for a document. Returns whether anything changed.
 CREATE FUNCTION context.set_record_key(p_record_id uuid, p_key text) RETURNS boolean
@@ -93,7 +93,7 @@ BEGIN
   RETURN true;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.set_record_key(uuid, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.set_record_key(uuid, text) TO myctx_request;
 
 -- The text is NULL if the caller can only find the document.
 CREATE VIEW context.active_documents WITH (security_invoker = true) AS
@@ -117,7 +117,7 @@ SELECT
 FROM context.records r
 LEFT JOIN context.record_texts t ON t.record_id = r.id
 WHERE r.kind = 'document' AND r.archived_at IS null;
-GRANT SELECT ON context.active_documents TO myctx_user;
+GRANT SELECT ON context.active_documents TO myctx_request;
 
 CREATE VIEW context.catalog WITH (security_invoker = true) AS
 SELECT
@@ -137,7 +137,7 @@ LEFT JOIN LATERAL unnest(
 WHERE r.archived_at IS null
 GROUP BY r.space, t.tag
 ORDER BY r.space, (count(*)) DESC, t.tag;
-GRANT SELECT ON context.catalog TO myctx_user;
+GRANT SELECT ON context.catalog TO myctx_request;
 
 CREATE VIEW context.expiring_soon WITH (security_invoker = true) AS
 SELECT
@@ -155,12 +155,12 @@ WHERE
   archived_at IS null AND ends_on IS NOT null
   AND NOT (('travel' = any(tags)) AND ends_on < now())
 ORDER BY ends_on;
-GRANT SELECT ON context.expiring_soon TO myctx_user;
+GRANT SELECT ON context.expiring_soon TO myctx_request;
 
 -- context.records
 -- Everything else changes only through the functions below, because it also makes a version, an entry in the
 -- change log or both.
-GRANT SELECT, UPDATE (space, external_key, archived_at) ON context.records TO myctx_user;
+GRANT SELECT, UPDATE (space, external_key, archived_at) ON context.records TO myctx_request;
 -- The transaction flag only chooses between equivalent plans. Lists and search check all records at once,
 -- everything else checks each row.
 CREATE POLICY find ON context.records FOR SELECT
@@ -178,7 +178,7 @@ WITH CHECK (
 );
 
 -- context.record_texts
-GRANT SELECT ON context.record_texts TO myctx_user;
+GRANT SELECT ON context.record_texts TO myctx_request;
 CREATE POLICY read ON context.record_texts FOR SELECT
 USING (CASE
   WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on')
@@ -190,12 +190,12 @@ USING (CASE
 END);
 
 -- context.record_imports
-GRANT SELECT ON context.record_imports TO myctx_user;
+GRANT SELECT ON context.record_imports TO myctx_request;
 CREATE POLICY read ON context.record_imports FOR SELECT
 USING (context.may_read(record_id));
 
 -- context.record_keys
-GRANT SELECT ON context.record_keys TO myctx_user;
+GRANT SELECT ON context.record_keys TO myctx_request;
 CREATE POLICY own ON context.record_keys FOR SELECT
 USING (user_id = context.acting_user_id() AND context.my_record_access(record_id) > 0);
 
@@ -320,7 +320,7 @@ BEGIN
   UPDATE context.records SET external_key = p_key WHERE id = p_id;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.set_import_key(uuid, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.set_import_key(uuid, text) TO myctx_request;
 
 -- Remember what a new document was imported from, even if somebody takes its key away later.
 CREATE FUNCTION context.trg_records_remember_key() RETURNS trigger
@@ -369,7 +369,7 @@ BEGIN
 END;
 $$;
 GRANT EXECUTE ON FUNCTION
-context.remember_import(uuid, text[], text[], bytea[], timestamptz[], text[], text[]) TO myctx_user;
+context.remember_import(uuid, text[], text[], bytea[], timestamptz[], text[], text[]) TO myctx_request;
 
 -- The files on a document, and those that came with one of its mails or its scan and are on no document any more. The
 -- same mail can be a document of its own too, with its own files.
@@ -390,7 +390,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT i.external_key, r.id FROM context.record_imports i JOIN context.records r ON r.id = i.record_id
   WHERE i.external_key = ANY(p_keys) AND r.kind = 'document' AND context.my_record_access(r.id) >= 1
 $$;
-GRANT EXECUTE ON FUNCTION context.imported(text[]) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.imported(text[]) TO myctx_request;
 
 -- All mails of a saved conversation, for an import that adds replies to it. An approval to edit is enough.
 CREATE FUNCTION context.mails_to_update(p_id uuid) RETURNS SETOF text
@@ -398,7 +398,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT i.external_key FROM context.record_imports i
   WHERE i.record_id = p_id AND i.external_key LIKE 'email:%' AND context.may_edit(p_id)
 $$;
-GRANT EXECUTE ON FUNCTION context.mails_to_update(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.mails_to_update(uuid) TO myctx_request;
 
 -- The person who adds a record owns it. In the space of a circle it is shared with the circle.
 CREATE FUNCTION context.trg_records_after_insert_acl() RETURNS trigger
@@ -547,7 +547,7 @@ BEGIN
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.may_add(text, text, boolean), context.check_may_add(text, text, boolean)
-TO myctx_user;
+TO myctx_request;
 
 -- Add a document or a file. A file has contents that add_blob recorded, a link to another system or both.
 -- p_version is the ID of the first version, which an upload reserves before. p_attach_to is the document that
@@ -802,4 +802,4 @@ GRANT EXECUTE ON FUNCTION context.add_record(
   uuid, uuid, uuid, bytea
 ), context.save_record(uuid, integer, timestamptz, timestamptz, text, text, text[], text, text[], bytea),
 context.lock_to_edit(uuid, integer), context.texts_to_convert(uuid[], integer[], boolean),
-context.set_sensitive(uuid, integer, boolean, uuid[], integer[], uuid[], text[], bytea[]) TO myctx_user;
+context.set_sensitive(uuid, integer, boolean, uuid[], integer[], uuid[], text[], bytea[]) TO myctx_request;

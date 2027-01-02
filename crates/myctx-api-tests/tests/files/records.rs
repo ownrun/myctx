@@ -2,7 +2,6 @@
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
-use myctx_database::records::files::contents::NewContents;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::{Caller, ErrorCode};
 use myctx_test_database::enroll_embeddings;
@@ -11,9 +10,11 @@ use myctx_test_server::fixtures::{
     json_str, protect, shown,
 };
 use myctx_transfers::text::Extractor;
-use myctx_transfers::{TransferError, UploadState, UploadToken, publish_staged};
+use myctx_transfers::{
+    AllowedTypes, IncomingFile, TransferError, UploadName, UploadState, UploadToken,
+};
 use myctx_types::{
-    ApprovalTime, EffectiveScopes, RecordPrefix, RecordUuid, SpaceName, VersionUuid,
+    ApprovalTime, EffectiveScopes, RecordPrefix, RecordText, RecordUuid, SpaceName, VersionUuid,
 };
 use reqwest::Response;
 use serde_json::{Value, json};
@@ -296,7 +297,9 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
         json!({"sensitive": true, "search_aliases": ["Flat"]}),
         json!({"replace_file_id": id, "expected_revision": 1, "title": "Another"}),
         json!({"replace_file_id": id, "expected_revision": 1, "tags": ["x"]}),
+        json!({"replace_file_id": id, "expected_revision": 1, "text": "Another"}),
         json!({"replace_file_id": id, "expected_revision": 1, "sensitive": false}),
+        json!({"replace_file_id": id, "expected_revision": 0}),
         json!({"tags": ["bad\ntag"]}),
     ] {
         let mut args = args;
@@ -317,6 +320,7 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
         // It needs the revision that the person saw, and stays as sensitive as it is.
         (&format!("replace_file_id={id}"), "{}"),
         ("expected_revision=1", "{}"),
+        (&format!("replace_file_id={id}&expected_revision=0"), "{}"),
         (&format!("{place}&sensitive=true"), "{}"),
     ] {
         let fields = [("details", details)];
@@ -340,6 +344,96 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
         (&shown["title"], &shown["text"], &shown["tags"]),
         (&json!("Lease"), &json!(text), &json!(["home", "rent"]))
     );
+    Ok(())
+}
+
+/// A new version keeps the description of the file. Another one is refused before anything is saved, not dropped.
+pub async fn a_new_version_takes_no_description(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let text = [("description", "Signed in May")];
+    let first = created(upload_with(&alice, "", &text, "lease.txt", "unsigned").await?).await?;
+    let id = json_str(&first, "file_id")?;
+    // A blank text is none.
+    let place =
+        json!({"replace_file_id": id, "expected_revision": 1, "text": " ", "reason": "test"});
+    let link = env.tool_ok(&jwt, "create_upload_link", place).await?;
+    const PDF: &[u8] = b"%PDF-1.7 signed";
+    let before = count_disk_blobs(&env.blob_dir);
+    let refused = async |response: Response| {
+        let (status, said) = (response.status(), response.text().await?);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+        assert!(said.contains("keeps the description of the file"), "{said}");
+        anyhow::Ok(())
+    };
+    // The field comes after the file, so the contents are stored already.
+    let form = |description: &str| {
+        let file = Some(("file", "signed.pdf", "application/pdf", PDF));
+        let mut body = build_multipart_body("file", &[], file);
+        body.truncate(body.len() - "--file--\r\n".len());
+        body.extend(build_multipart_body(
+            "file",
+            &[("description", description)],
+            None,
+        ));
+        body
+    };
+    let send = async |request: reqwest::RequestBuilder, description: &str| {
+        let kind = "multipart/form-data; boundary=file";
+        let request = request
+            .header(header::ORIGIN, &env.base_url)
+            .header(header::CONTENT_TYPE, kind);
+        request.body(form(description)).send().await
+    };
+    let console = || {
+        let url = format!("/api/content/files?replace_file_id={id}&expected_revision=1");
+        let request = env.http.post(env.url(&url));
+        request
+            .header(header::COOKIE, &alice.cookie)
+            .header("x-csrf-token", &alice.csrf)
+    };
+    let page = json_str(&link, "upload_url")?;
+    refused(send(console(), "Another").await?).await?;
+    refused(send(env.http.post(page), "Another").await?).await?;
+    // This store names the contents by their hash, so only the clean-up knows that nobody else has them.
+    remove_unused_contents(env).await?;
+    assert_eq!(count_disk_blobs(&env.blob_dir), before);
+    // A raw upload is refused before its first byte.
+    let raw = env.http.put(json_str(&link, "raw_upload_url")?);
+    let raw = raw
+        .header("x-filename", "signed.pdf")
+        .header("x-description", "Another");
+    refused(raw.body(PDF).send().await?).await?;
+    assert_eq!(count_disk_blobs(&env.blob_dir), before);
+
+    // The link still works. The page sends an empty description.
+    let saved = send(env.http.post(page), " ").await?;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let shown = alice
+        .get_json(&format!("/api/content/records/{id}?text_of=description"))
+        .await?;
+    assert_eq!(
+        (&shown["version"], &shown["text"]),
+        (&json!(2), &json!("Signed in May"))
+    );
+
+    // For an assistant a blank one is none either. It hears of another one before it asks the person for the file.
+    let direct = |file: &str, revision: i32, text: &str| {
+        json!({
+            "replace_file_id": file, "expected_revision": revision, "filename": "signed.txt",
+            "content_text": "by an assistant", "text": text, "reason": "test"
+        })
+    };
+    env.tool_ok(&jwt, "upload_file", direct(id, 2, " ")).await?;
+    let locked = sensitive_file(env, "scan.txt", "a blurred scan").await?;
+    let locked = locked.to_string();
+    let described = direct(&locked, 1, "Another");
+    env.tool_err(&jwt, "upload_file", described, "INVALID_INPUT")
+        .await?;
+    let described = json!({
+        "replace_file_id": locked, "expected_revision": 1, "text": "Another", "reason": "test"
+    });
+    env.tool_err(&jwt, "create_upload_link", described, "INVALID_INPUT")
+        .await?;
     Ok(())
 }
 
@@ -556,13 +650,13 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
     assert!(!missing.to_string().contains("scan"));
 
     // The worker never reads the text of a sensitive file. It acts for the person, not the assistant.
-    let store = env.transfers.store();
+    let store = env.file_store();
     for (sensitive, pages) in [(true, None), (false, Some("by a person"))] {
         if !sensitive {
             alice.set_sensitive(&file.to_string(), false).await?;
         }
         while (Extractor { embeddings: true })
-            .index_next(&env.pools, store)
+            .index_next(&env.pools, &store)
             .await?
         {}
         let text: Option<String> = sqlx::query_scalar(
@@ -904,6 +998,14 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
     let link = env
         .tool_ok(&env.alice_jwt()?, "create_upload_link", replacing)
         .await?;
+    let token = json_str(&link, "upload_url")?
+        .rsplit('/')
+        .next()
+        .context("token")?;
+    let token = UploadToken::new(token.into());
+    let link = env.transfers.reserve_upload(&token).await?;
+    // The link passes preflight, then a console upload wins while the link still holds a slot.
+    let incoming = link.begin_upload().await?;
     let place = format!(
         "replace_file_id={}&expected_revision=1",
         json_str(&file, "file_id")?
@@ -920,17 +1022,16 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
             details: Default::default(),
         })
     };
-    let store = async |text: &'static str| {
-        env.transfers
-            .store()
-            .stage(Box::pin(text.as_bytes()), text.len() as u64)
+    let receive = async |incoming: IncomingFile<'_>, text: &'static str| {
+        let bytes = futures_util::stream::iter([Ok(text.into())]);
+        incoming
+            .receive(
+                UploadName::Path("late.txt"),
+                Some("text/plain"),
+                AllowedTypes::Any,
+                bytes,
+            )
             .await
-    };
-    let contents = |place| NewContents {
-        place,
-        filename: "late.txt".into(),
-        description: Default::default(),
-        mime_type: "text/plain".into(),
     };
     let saved = async || -> Result<(i64, i64, i64)> {
         Ok(sqlx::query_as(
@@ -941,6 +1042,28 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         .await?)
     };
     let (in_database, in_store) = (saved().await?, count_disk_blobs(&env.blob_dir));
+
+    // Publishing uses up the link and adds the file in one transaction. Adding it is what fails here.
+    let refused = link
+        .run(async {
+            let file = receive(incoming, "by a link").await?;
+            link.publish(file, None, "Upload").await
+        })
+        .await;
+    assert!(matches!(
+        refused,
+        Err(TransferError::Database(err)) if err.code() == ErrorCode::VersionConflict
+    ));
+    assert_eq!(saved().await?, in_database);
+    let state = env
+        .transfers
+        .links()
+        .get_upload(&token)
+        .await?
+        .context("the link is gone")?
+        .state;
+    assert_eq!(state, UploadState::Idle { failed_attempts: 0 });
+    assert_eq!(count_disk_blobs(&env.blob_dir), in_store + 1);
 
     let refusals = [
         (
@@ -968,45 +1091,34 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
             "old version",
         ),
     ];
-    let expected_in_store = in_store + refusals.len();
+    let after_refusals = in_store + 1 + refusals.len();
     for (caller, place, code, text) in refusals {
-        let stored = store(text).await?;
-        let refused = publish_staged(&env.transfers, caller, contents(place), stored).await;
+        let incoming = env.transfers.begin_upload(caller, &place).await?;
+        let file = receive(incoming, text).await?;
+        let refused = env
+            .transfers
+            .publish(caller, place, RecordText::default(), file)
+            .await;
         assert_eq!(refused.err().map(|err| err.code()), Some(code), "{text}");
         assert_eq!(saved().await?, in_database, "{text}");
     }
-    assert_eq!(count_disk_blobs(&env.blob_dir), expected_in_store);
+    // Whoever publishes a new version with a description hears it too, so nothing drops it without a word.
+    let place = UploadPlace::Replace { version: current };
+    let incoming = env.transfers.begin_upload(&alice, &place).await?;
+    let file = receive(incoming, "described").await?;
+    let description = RecordText::try_entered("Another")?;
+    let refused = env
+        .transfers
+        .publish(&alice, place, description, file)
+        .await;
+    let refused = refused.err().context("a description was dropped")?;
+    assert!(
+        refused.to_string().contains("keeps the description"),
+        "{refused}"
+    );
+    assert_eq!(saved().await?, in_database);
+    assert_eq!(count_disk_blobs(&env.blob_dir), after_refusals + 1);
     remove_unused_contents(env).await?;
     assert_eq!(count_disk_blobs(&env.blob_dir), in_store);
-
-    // Publishing uses up the link and adds the file in one transaction. Adding it is what fails here.
-    let token = json_str(&link, "upload_url")?
-        .rsplit('/')
-        .next()
-        .context("token")?;
-    let token = UploadToken::new(token.into());
-    let link = env.transfers.reserve_upload(&token).await?;
-    let stored = store("by a link").await?;
-    let publish = link.publish(
-        "late.txt".into(),
-        None,
-        "text/plain".into(),
-        stored,
-        "Upload",
-    );
-    let refused = link.run(publish).await;
-    assert!(matches!(
-        refused,
-        Err(TransferError::Database(err)) if err.code() == ErrorCode::VersionConflict
-    ));
-    assert_eq!(saved().await?, in_database);
-    let state = env
-        .transfers
-        .links()
-        .get_upload(&token)
-        .await?
-        .context("the link is gone")?
-        .state;
-    assert_eq!(state, UploadState::Idle { failed_attempts: 0 });
     Ok(())
 }

@@ -5,9 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Runs as `myctx_mcp` for passwordless Unix-socket `peer` auth.
-User=myctx_mcp
-Group=myctx_mcp
+# Runs as `myctx_runtime` for passwordless Unix-socket `peer` auth.
+User=myctx_runtime
+Group=myctx_runtime
 StateDirectory=myctx
 StateDirectoryMode=0700
 ConfigurationDirectory=myctx

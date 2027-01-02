@@ -32,16 +32,6 @@ export default defineRailway(() => {
     },
   });
 
-  // The volume with the files belongs to the app, which must not log in as the owner. So this job
-  // empties only the trash. The README says how to delete the files.
-  const gc = service("gc", {
-    source: myctx,
-    start: "/usr/local/bin/myctx gc --only trash --daily",
-    env: {
-      DATABASE_URL: "postgresql://context:${{bootstrap.CONTEXT_OWNER_PASSWORD}}@${{postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/context",
-    },
-  });
-
   const app = service("myctx", {
     source: myctx,
     start: "/usr/local/bin/myctx serve --with-worker --wait-for-db-secs 240",
@@ -58,5 +48,5 @@ export default defineRailway(() => {
     volumeMounts: { "/var/lib/myctx": state },
   });
 
-  return project("myctx", { resources: [db, bootstrap, gc, app, pgdata, state] });
+  return project("myctx", { resources: [db, bootstrap, app, pgdata, state] });
 });

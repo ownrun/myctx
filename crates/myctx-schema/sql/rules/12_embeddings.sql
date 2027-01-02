@@ -11,7 +11,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context, pg_t
     ELSE 0::smallint
   END;
 $$;
-GRANT EXECUTE ON FUNCTION context.embedding_access(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.embedding_access(text) TO myctx_request;
 
 CREATE FUNCTION context.file_embedding_access(target_space text) RETURNS smallint
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -22,7 +22,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT FROM context.embedding_circles c WHERE c.circle=target_space AND c.include_files
   )) THEN context.embedding_access(target_space) ELSE 0::smallint END
 $$;
-GRANT EXECUTE ON FUNCTION context.file_embedding_access(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.file_embedding_access(text) TO myctx_request;
 
 -- Whether the caller may search the chunks of one record: it can read the record, and the space is indexed.
 CREATE FUNCTION context.may_search_chunks(p_record_id uuid) RETURNS boolean
@@ -32,7 +32,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       AND CASE r.kind WHEN 'file' THEN r.archived_at IS NULL AND context.file_embedding_access(r.space)>=1
           ELSE context.embedding_access(r.space)>=1 END)
 $$;
-GRANT EXECUTE ON FUNCTION context.may_search_chunks(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.may_search_chunks(uuid) TO myctx_request;
 
 -- The same for all records at once, limited by the filters of a search: space, prefix, kind, tags and archived. The
 -- caller sets these filters, so they can only take records away.
@@ -65,7 +65,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   )
   SELECT id FROM allowed JOIN enrolled USING (kind,space)
 $$;
-GRANT EXECUTE ON FUNCTION context.embedding_search_records() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.embedding_search_records() TO myctx_request;
 
 -- pgvector is optional and can be installed later. Only the database owner runs this, on every migrate.
 CREATE FUNCTION context.enable_native_embeddings() RETURNS void
@@ -100,7 +100,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     UNION ALL
     SELECT 'default',NULL,NULL WHERE NOT EXISTS (SELECT FROM context.embedding_models)
 $$;
-GRANT EXECUTE ON FUNCTION context.active_embedding_model() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.active_embedding_model() TO myctx_request;
 
 CREATE FUNCTION mcp.embedding_worker_enabled(profile text, model_key text, local_only boolean) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -108,14 +108,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         WHERE name=profile AND model=model_key AND trusted_local=local_only AND state<>'retired')
         OR (profile='default' AND NOT EXISTS (SELECT FROM context.embedding_models))
 $$;
-GRANT EXECUTE ON FUNCTION mcp.embedding_worker_enabled(text, text, boolean) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.embedding_worker_enabled(text, text, boolean) TO myctx_runtime;
 
 CREATE FUNCTION mcp.embedding_worker_failed(model_key text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     UPDATE context.embedding_models SET failed_passes=failed_passes+1,last_failure_at=now()
     WHERE model=model_key AND state<>'retired'
 $$;
-GRANT EXECUTE ON FUNCTION mcp.embedding_worker_failed(text) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.embedding_worker_failed(text) TO myctx_runtime;
 
 -- The spaces that are indexed, and whether their files are too.
 CREATE FUNCTION context.embedding_spaces() RETURNS TABLE (space text, files boolean)
@@ -218,7 +218,7 @@ BEGIN
     RETURN NEXT;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.claim_embedding_work(text, text, boolean, boolean, integer[]) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.claim_embedding_work(text, text, boolean, boolean, integer[]) TO myctx_runtime;
 
 CREATE FUNCTION mcp.finish_embedding_work(ticket uuid, retry_seconds integer) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -234,7 +234,7 @@ BEGIN
         lease=NULL,writer=NULL WHERE lease=ticket;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.finish_embedding_work(uuid, integer) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.finish_embedding_work(uuid, integer) TO myctx_runtime;
 
 -- The record of a lease, as long as it may go to a model. The worker asks before each request, because meanwhile the
 -- person or the circle can leave semantic search, or the record can change. A sensitive one never goes to a model.
@@ -247,7 +247,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       AND CASE r.kind WHEN 'file' THEN r.archived_at IS NULL AND context.file_embedding_access(r.space)>=2
           ELSE context.embedding_access(r.space)>=2 END
 $$;
-GRANT EXECUTE ON FUNCTION context.embedding_work_record(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.embedding_work_record(uuid) TO myctx_request;
 
 -- Extraction can replace a page without changing the file checksum. Wait
 -- out a concurrent replacement before the worker's final lease check.
@@ -268,7 +268,7 @@ BEGIN
     RETURN FOUND;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.lock_embedding_page(uuid, uuid, integer, integer) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.lock_embedding_page(uuid, uuid, integer, integer) TO myctx_request;
 
 -- Call after locking the source and before inserting the first vector.
 -- Queue rows remain private. A worker can lock only its own current job.
@@ -303,20 +303,20 @@ BEGIN
     RETURN FOUND AND deadline>clock_timestamp();
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.lock_embedding_claim(uuid, uuid, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.lock_embedding_claim(uuid, uuid, text) TO myctx_request;
 
 CREATE FUNCTION context.embedding_cutoff(model_key text) RETURNS double precision
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT coalesce((SELECT m.max_distance FROM context.embedding_models m WHERE m.model=model_key),0.5)
 $$;
-GRANT EXECUTE ON FUNCTION context.embedding_cutoff(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.embedding_cutoff(text) TO myctx_request;
 
 -- context.embedding_models has row security and no policy, so only its owner can use it.
 -- context.embedding_users has row security and no policy, so only its owner can use it.
 -- context.embedding_circles has row security and no policy, so only its owner can use it.
 
 -- context.record_chunks
-GRANT SELECT, INSERT ON context.record_chunks TO myctx_user;
+GRANT SELECT, INSERT ON context.record_chunks TO myctx_request;
 CREATE POLICY read ON context.record_chunks FOR SELECT
 USING (CASE
   WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on')

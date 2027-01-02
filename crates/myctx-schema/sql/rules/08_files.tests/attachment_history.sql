@@ -15,7 +15,7 @@ DECLARE
   item record;
   form text;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   SET LOCAL myctx.scopes='console:full';
   INSERT INTO context.circles(name,auto_co_own) VALUES('revision_group',false);

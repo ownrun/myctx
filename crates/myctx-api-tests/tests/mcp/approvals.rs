@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
+use myctx_config::ExternalScope;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, header_str, json_arr, json_str, shown,
 };
@@ -797,7 +798,7 @@ pub async fn pages_for_the_person(env: &TestServer) -> Result<()> {
     } = sensitive_records(env).await?;
     // By default a sign-in needs `context:read`. This server also takes one for files, and has no connected accounts.
     let mut config = (*env.config).clone();
-    config.auth.external_as.required_scopes = vec!["vault:read".into()];
+    config.auth.external_as.required_scopes = vec![ExternalScope::try_new("vault:read")?];
     let config = Arc::new(config);
     let files = alice_with(env, "files", "vault:read")?;
     let orient = async || {
@@ -1401,10 +1402,15 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
             .collect();
         anyhow::Ok((shown, blocks))
     };
-    let (withheld, blocks) = picture().await?;
-    assert_eq!(withheld["needs_approval"], true, "{withheld}");
-    assert!(withheld.get("image_skipped_reason").is_none(), "{withheld}");
-    assert_eq!(blocks, ["text"]);
+    let withheld_picture = async || -> Result<()> {
+        let (withheld, blocks) = picture().await?;
+        assert_eq!(withheld["needs_approval"], true, "{withheld}");
+        assert!(withheld.get("contents").is_none(), "{withheld}");
+        assert!(withheld.get("image_skipped_reason").is_none(), "{withheld}");
+        assert_eq!(blocks, ["text"]);
+        Ok(())
+    };
+    withheld_picture().await?;
     let read_times = async |id: RecordUuid| -> Result<usize> {
         let reads = format!("/api/content/records/{id}/reads");
         let reads = alice.get_json(&reads).await?;
@@ -1428,6 +1434,12 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
     missing["version"] = json!(9);
     env.tool_err(&jwt, "get_record", missing, "NOT_FOUND")
         .await?;
+    // Check before the transfer, which would count as the same read.
+    let description = json!({ "id": records.alone, "text_of": "description" });
+    let opened = env.tool_ok(&jwt, "get_record", description).await?;
+    assert_eq!(opened["text_of"], "description");
+    assert_eq!(opened["text"], "");
+    assert_eq!(read_times(records.alone).await?, 1);
     let opened = env.tool_ok(&jwt, "get_record", file).await?;
     assert_eq!(opened["contents"]["mime_type"], "text/plain");
     assert!(opened["raw_download_header"].is_string(), "{opened}");
@@ -1438,6 +1450,24 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
     let reads = alice.get_json(&reads).await?;
     assert_eq!(reads.as_array().map(Vec::len), Some(2), "{reads}");
     assert!(reads[0]["reader"]["agent"].is_string(), "{reads}");
+    // After the person ended the approvals, nothing opens and nothing is logged.
+    let agent = agent(&alice).await?;
+    let ended = format!("/api/agents/{}/approvals", json_str(&agent, "id")?);
+    alice.delete_json(&ended, None, StatusCode::OK).await?;
+    let file = json!({ "id": records.alone, "file_as": "download" });
+    for args in [document, file] {
+        let withheld = env.tool_ok(&jwt, "get_record", args).await?;
+        assert_eq!(withheld["needs_approval"], true, "{withheld}");
+        ["text", "contents", "version", "raw_download_url"]
+            .into_iter()
+            .for_each(|key| {
+                assert!(withheld.get(key).is_none(), "{key} in {withheld}");
+            });
+    }
+    assert_eq!(read_times(records.document).await?, 2);
+    assert_eq!(read_times(records.alone).await?, 1);
+    withheld_picture().await?;
+    assert_eq!(read_times(photo).await?, 1);
     // Asked for as a file, a document does not open, so nobody read it.
     let third = env
         .add_document(env.alice_id, &env.alice_space, "Tax login", true)
@@ -1449,17 +1479,17 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
         env.tool_err(&jwt, "get_record", args, "INVALID_INPUT")
             .await?;
     }
-    let reads = format!("/api/content/records/{third}/reads");
-    assert_eq!(alice.get_json(&reads).await?, json!([]));
-    let other = env.rauthy.sign_client_token(
-        &env.url("/mcp"),
-        "rauthy-sub-alice",
-        FULL_MCP_SCOPES,
-        "second-client",
-    )?;
-    let withheld = env.tool_ok(&other, "get_record", document).await?;
+    assert_eq!(read_times(third).await?, 0);
+    // The approval is still in force for the first assistant only.
+    let other = alice_with(env, "second-client", FULL_MCP_SCOPES)?;
+    let args = json!({ "id": third });
+    let withheld = env.tool_ok(&other, "get_record", args.clone()).await?;
     assert_eq!(withheld["needs_approval"], true);
     assert!(withheld.get("text").is_none(), "{withheld}");
+    assert_eq!(read_times(third).await?, 0);
+    let opened = env.tool_ok(&jwt, "get_record", args).await?;
+    assert_eq!(opened["text"], "Tax login");
+    assert_eq!(read_times(third).await?, 1);
     Ok(())
 }
 

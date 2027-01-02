@@ -49,7 +49,7 @@ def main():
     admin, owner, runtime = (secrets.token_hex(32) for _ in range(3))
     config = Path("../config.toml").read_text(encoding="utf-8")
     for key, value in {
-        "db_url": f"postgresql://myctx_mcp:{runtime}@postgres:5432/context",
+        "db_url": f"postgresql://myctx_runtime:{runtime}@postgres:5432/context",
         "bind_addr": "0.0.0.0:8090",
         "public_base_url": f"https://{args.host}",
         "issuer": args.issuer,
@@ -66,7 +66,7 @@ def main():
     # Compose bind-mounts each file individually. Only the operator can enter
     # this directory on the host. The non-root container must read its mount.
     Path("secrets").mkdir(mode=0o700)
-    write_new(Path("secrets/owner_url"), f"postgresql://context:{owner}@postgres:5432/context\n", 0o444)
+    write_new(Path("secrets/owner_url"), f"postgresql://myctx_owner:{owner}@postgres:5432/context\n", 0o444)
     write_new(Path(".env"), (
         f"POSTGRES_PASSWORD={admin}\n"
         f"CONTEXT_OWNER_PASSWORD={owner}\n"

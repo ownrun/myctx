@@ -23,7 +23,7 @@ flowchart LR
 
 One Rust binary serves:
 
-- **HTTP API & Web console** ([`crates/myctx-web-server/`](../crates/myctx-web-server/)): console API, authentication routes, file links and embedded Leptos WebAssembly UI ([`webapp/`](../webapp/)).
+- **HTTP API & Web console** ([`crates/myctx-web-server/`](../crates/myctx-web-server/)): console API, authentication routes, file links and embedded Leptos WebAssembly UI ([`crates/myctx-console/`](../crates/myctx-console/)).
 - **MCP endpoint** ([`crates/myctx-mcp/`](../crates/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
 - **File services** ([`crates/myctx-transfers/`](../crates/myctx-transfers/)): file storage, transfer limits and uploads and downloads through short-lived links.
 
@@ -68,7 +68,7 @@ sequenceDiagram
 
 1. **Authenticate.** The console uses OpenID Connect; [`crates/myctx-identity/`](../crates/myctx-identity/) validates MCP bearer tokens and maps them to a linked local user. With [`public_tool_list`](../self-hosting/config.toml), clients can list tools without a token. Tool calls still require one.
 2. **Bind.** Each function of `myctx-database` for a person takes a [`Caller`](../crates/myctx-database/src/caller.rs) and decides whether it only reads. [`with_read_tx` or `with_write_tx`](../crates/myctx-database/src/db.rs) gives it a [`UserTx`](../crates/myctx-database/src/tx.rs) and sets the transaction-local user ID, scopes, assistant ID or background label, and `actor_app` (the name recorded in history).
-3. **Enforce.** The pool connects as `myctx_mcp`, which has no `USAGE` on the `context` schema. The transaction switches to `myctx_user`; role and session state reset before reuse. No identity or no scopes means no access. An assistant without its ID is refused.
+3. **Enforce.** The pool connects as `myctx_runtime`, which has no `USAGE` on the `context` schema. The transaction switches to `myctx_request`; role and session state reset before reuse. No identity or no scopes means no access. An assistant without its ID is refused.
 
 Roles: [`crates/myctx-schema/sql/setup.sql`](../crates/myctx-schema/sql/setup.sql). Policies and grants: [`crates/myctx-schema/sql/rules/`](../crates/myctx-schema/sql/rules/), starting with [who is asking](../crates/myctx-schema/sql/rules/01_access.sql).
 
@@ -82,7 +82,7 @@ Roles: [`crates/myctx-schema/sql/setup.sql`](../crates/myctx-schema/sql/setup.sq
 
 On top of the scopes, the person sets per assistant what it may do [without asking](permissions.md#levels). Finding a record and reading it are two layers of tables with their own policies. So an assistant can find what it may not read, and ask for it. A read or change with [an approval](permissions.md#approvals) goes through a function that checks the approval and logs the read.
 
-See the [scope rules](../crates/myctx-types/src/auth/scopes.rs) and [advertised scopes](../server/myctx-config/src/auth.rs).
+See the [scope rules](../crates/myctx-types/src/auth/scopes.rs) and [advertised scopes](../crates/myctx-config/src/auth.rs).
 
 <a name="how-access-works"></a>
 <a name="vault-access-and-attachments"></a>

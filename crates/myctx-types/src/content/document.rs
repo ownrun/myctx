@@ -486,6 +486,26 @@ impl ShortDescription {
 
 name_validator!(AuditReason, AuditReasonError, "audit reason");
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`expected_revision` must be >= 1, not {0}.")]
+pub struct ExpectedRevisionError(i32);
+
+/// The revision of a record that the caller saw. A change is refused if the record has another one now.
+#[nutype(
+    validate(with = ExpectedRevision::validate, error = ExpectedRevisionError),
+    derive(Debug, Clone, Copy, PartialEq, Eq)
+)]
+pub struct ExpectedRevision(i32);
+
+impl ExpectedRevision {
+    fn validate(revision: &i32) -> Result<(), ExpectedRevisionError> {
+        if *revision < 1 {
+            return Err(ExpectedRevisionError(*revision));
+        }
+        Ok(())
+    }
+}
+
 /// Reason for a change, kept in the audit log (`1..=500` chars, trimmed, no control chars).
 #[nutype(
     sanitize(with = without_noise, trim),

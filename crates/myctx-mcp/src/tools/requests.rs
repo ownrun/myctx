@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_database::access::assistant_action::AssistantAction;
-use myctx_database::access::requests::{RequestAnswer, RequestStatus, request_answer};
-use myctx_database::changes::ask_action;
+use myctx_database::access::requests::{AskedAction, RequestAnswer, RequestStatus, request_answer};
+use myctx_database::changes::{AccessChanged, AssistantAnswer, ask_action, change_or_ask};
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use myctx_types::{AgentId, AuditReason, QuestionUuid, RecordKind};
 use rmcp::model::CallToolResult;
@@ -13,23 +13,20 @@ use crate::tools::{
     ToolDeps, approval_url, assistants_url, console_url, json_success, require_read,
 };
 
-/// If only the person may do it, ask them to let the server make the change.
-pub(super) async fn or_ask(
+/// Return what changed, or tell the assistant how the person can allow it.
+pub(super) async fn change(
     deps: &ToolDeps,
     auth: &AuthUser,
-    reason: &str,
-    action: Option<AssistantAction>,
-    result: Result<CallToolResult, ServiceError>,
-) -> Result<CallToolResult, ServiceError> {
-    match (action, result) {
-        (Some(action), Err(err)) if err.code() == ErrorCode::PersonRequired => {
-            ask_person(deps, auth, reason, &action).await
-        }
-        (_, result) => result,
+    action: &AssistantAction,
+    why: &AuditReason,
+) -> Result<AccessChanged, ServiceError> {
+    match change_or_ask(&deps.database, &auth.caller, action, why).await? {
+        AssistantAnswer::Done(done) => Ok(done),
+        AssistantAnswer::Asked(asked) => Err(after_asking(deps, auth, action, &asked)),
     }
 }
 
-/// Ask, and say what the assistant does next. That is always an error, so that nobody takes the link for the result.
+/// Ask, whatever the assistant may do itself.
 pub(super) async fn ask_person(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -39,7 +36,17 @@ pub(super) async fn ask_person(
     let why = AuditReason::try_new(reason)?;
     let caller = auth.caller.with_reason(why.as_str().to_string());
     let asked = ask_action(&deps.database, &caller, action, &why).await?;
-    Err(match (asked.status, asked.id, asked.ends_at) {
+    Err(after_asking(deps, auth, action, &asked))
+}
+
+/// What the assistant does next. That is always an error, so that nobody takes the link for the result.
+fn after_asking(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    action: &AssistantAction,
+    asked: &AskedAction,
+) -> ServiceError {
+    match (asked.status, asked.id, asked.ends_at) {
         (RequestStatus::Pending, Some(id), Some(ends_at)) => waits(deps, id, ends_at),
         (RequestStatus::Denied, _, Some(ends_at)) => denied(deps, auth, ends_at),
         (RequestStatus::RateLimited, ..) => ServiceError::tool_with_details(
@@ -60,7 +67,7 @@ pub(super) async fn ask_person(
             )
         }
         (status, ..) => ServiceError::Internal(anyhow::anyhow!("a new request cannot be {status}")),
-    })
+    }
 }
 
 /// Not `APPROVAL_REQUIRED`, which asks for `create_approval_link`.

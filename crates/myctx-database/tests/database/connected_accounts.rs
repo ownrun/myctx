@@ -271,7 +271,7 @@ async fn new_replies_are_saved_only_if_all_readers_can_read_the_destination() ->
         };
 
         // She shares it in another window, and the update starts before that is saved.
-        let mut share = begin_role_tx(&db.admin, "myctx_user", owner).await?;
+        let mut share = begin_role_tx(&db.admin, "myctx_request", owner).await?;
         sqlx::query("SELECT context.lock_approvals(ARRAY[$1])")
             .bind(document.id.as_uuid())
             .execute(&mut *share)

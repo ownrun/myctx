@@ -80,22 +80,86 @@ recipients = ["{recipient}"]
     Ok(())
 }
 
-/// Somebody may take `DATABASE_URL_FILE` for the address itself.
+/// The folder itself needs no secret, but the file with its name can have some.
+#[test]
+fn a_check_of_a_folder_reads_the_config_like_other_commands() -> Result<()> {
+    let dir = TestTempDir::new("cli-local-qualify")?;
+    let config = dir.join("config.toml");
+    let recipient = age::pq::Identity::generate().to_public();
+    fs::write(
+        &config,
+        format!(
+            r#"
+[files.stores.local]
+type = "local"
+blob_dir = "{}"
+
+[files.stores.remote]
+type = "s3"
+access_key_id = "DEMO-id"
+secret_access_key = "DEMO-secret"
+endpoint = "https://s3.example.com"
+bucket = "probe-bucket"
+region = "us-east-1"
+
+[files.stores.remote.encryption]
+mode = "encrypted"
+recipient_policy = "pq-required"
+recipients = ["{recipient}"]
+"#,
+            dir.join("blobs").display()
+        ),
+    )?;
+    let run = |mode, command: &str, store: &str, variables: &[(&str, &str)]| {
+        fs::set_permissions(&config, fs::Permissions::from_mode(mode))?;
+        let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+            .env_clear()
+            .env("MYCTX_CONFIG", &config)
+            .envs(variables.iter().copied())
+            .current_dir(dir.path())
+            .args([command, "--store", store])
+            .output()?;
+        anyhow::Ok((output.status.success(), format!("{output:?}")))
+    };
+    let old = [("MYCTX_S3_ACCESS_KEY_ID", "DEMO-key")];
+    [
+        run(0o644, "local-qualify", "local", &[])?,
+        run(0o600, "local-qualify", "local", &old)?,
+        run(0o600, "local-qualify", "remote", &[])?,
+        run(0o600, "s3-qualify", "local", &[])?,
+    ]
+    .iter()
+    .zip([
+        "everybody on this machine can use the file (mode 0644)",
+        "MYCTX_S3_ACCESS_KEY_ID is no longer read",
+        "use `myctx s3-qualify --store remote` instead",
+        "use `myctx local-qualify --store local` instead",
+    ])
+    .for_each(|((passed, shown), reason)| {
+        assert!(!passed && shown.contains(reason), "{shown}");
+        assert!(!shown.contains("DEMO"), "{shown}");
+    });
+    let (passed, shown) = run(0o600, "local-qualify", "local", &[])?;
+    assert!(passed, "{shown}");
+    Ok(())
+}
+
+/// Somebody may take `MYCTX_DATABASE_URL_FILE` for the address itself.
 #[test]
 fn an_address_in_place_of_its_file_is_not_shown() -> Result<()> {
     let dir = TestTempDir::new("cli-database-url-file")?;
     let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
         .env_clear()
         .env(
-            "DATABASE_URL_FILE",
-            "postgresql://context:DEMO-password@db.example.com/context",
+            "MYCTX_DATABASE_URL_FILE",
+            "postgresql://myctx_owner:DEMO-password@db.example.com/context",
         )
         .current_dir(dir.path())
         .args(["db", "status"])
         .output()?;
     let shown = format!("{output:?}");
     assert!(!output.status.success(), "{shown}");
-    assert!(shown.contains("DATABASE_URL_FILE"), "{shown}");
+    assert!(shown.contains("MYCTX_DATABASE_URL_FILE"), "{shown}");
     assert!(!shown.contains("DEMO-password"), "{shown}");
     Ok(())
 }
@@ -162,6 +226,36 @@ fn the_server_refuses_an_open_token_and_an_old_variable(
     assert!(!output.status.success(), "{shown}");
     assert!(shown.contains(reason), "{shown}");
     assert!(!shown.contains("DEMO"), "{shown}");
+    Ok(())
+}
+
+/// The server is then more closed than its owner thinks, but it works.
+#[rstest]
+#[case::of_nobody("", false)]
+#[case::that_count("registration = \"group\"\nallowed_groups = [\"family\"]", false)]
+#[case::without_effect("allowed_groups = [\"family\"]", true)]
+fn groups_without_an_effect_give_a_warning(
+    #[case] provider: &str,
+    #[case] warns: bool,
+) -> Result<()> {
+    let dir = TestTempDir::new("cli-groups")?;
+    let config = WITH_A_TOKEN.replace(
+        "[auth.external_as]",
+        &format!("{provider}\n[auth.external_as]"),
+    );
+    let config = format!("{config}\n[files]\ndefault_store = \"missing\"\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env("MYCTX_CONFIG_TOML", config)
+        .current_dir(dir.path())
+        .arg("doctor")
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    // The files are read after the sign-in, so the warning had its chance.
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains("files.default_store"), "{stdout}");
+    let warning = "auth.provider.allowed_groups is ignored";
+    assert_eq!(stderr.contains(warning), warns, "{stderr}");
     Ok(())
 }
 
@@ -268,7 +362,7 @@ fn turned_off_connected_accounts_do_not_sync() -> Result<()> {
     // Nothing listens on port 1.
     let config = r#"
 [server]
-db_url = "postgres://myctx_mcp:pw@127.0.0.1:1/context"
+db_url = "postgres://myctx_runtime:pw@127.0.0.1:1/context"
 public_base_url = "https://ctx.example.com"
 [auth.provider]
 id = "rauthy"
@@ -296,5 +390,57 @@ enabled = false
         stderr.contains("connected accounts are turned off"),
         "{stderr}"
     );
+    Ok(())
+}
+
+#[test]
+fn database_override_errors_name_the_setting_and_hide_the_value() -> Result<()> {
+    let dir = TestTempDir::new("cli-override")?;
+    let direct = "MYCTX_DATABASE_URL";
+    let file = "MYCTX_DATABASE_URL_FILE";
+    let secret = "DEMO-secret";
+    fs::write(dir.join("empty"), "\r\n")?;
+    fs::write(dir.join("invalid"), secret)?;
+    let run = |settings: &[(&str, &str)], args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_myctx"))
+            .env_clear()
+            .current_dir(dir.path())
+            .envs(settings.iter().copied())
+            .args(args)
+            .output()
+    };
+    [
+        (
+            &[("DATABASE_URL", secret), ("DATABASE_URL_FILE", secret)][..],
+            "set MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE",
+        ),
+        (&[(direct, ""), (file, secret)], "set only one"),
+        (&[(direct, " ")], "MYCTX_DATABASE_URL is empty"),
+        (&[(direct, secret)], "invalid MYCTX_DATABASE_URL"),
+        (&[(file, "empty")], "MYCTX_DATABASE_URL_FILE is empty"),
+        (&[(file, "invalid")], "invalid MYCTX_DATABASE_URL_FILE"),
+        (&[(file, secret)], "cannot read MYCTX_DATABASE_URL_FILE"),
+    ]
+    .into_iter()
+    .try_for_each(|(settings, message)| -> Result<()> {
+        let result = run(settings, &["db", "status"])?;
+        let shown = format!("{result:?}");
+        assert!(
+            !result.status.success() && shown.contains(message) && !shown.contains(secret),
+            "{shown}"
+        );
+        Ok(())
+    })?;
+    let removed = run(&[], &["db", "check", "--database-url=DEMO-secret"])?;
+    let shown = format!("{removed:?}");
+    assert!(
+        !removed.status.success()
+            && shown.contains(direct)
+            && shown.contains(file)
+            && !shown.contains(secret),
+        "{shown}"
+    );
+    let offline = run(&[(direct, secret), (file, secret)], &["db", "setup-sql"])?;
+    assert!(offline.status.success(), "{offline:?}");
     Ok(())
 }

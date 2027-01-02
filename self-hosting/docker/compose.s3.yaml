@@ -1,7 +1,6 @@
 # Optional encrypted "myb2" store in self-hosting/config.toml, which also has its S3 key.
 # See docs/server-installation.md#encrypted-s3-storage before starting the app.
 services:
-  # `gc` deletes objects and cannot read their contents, so it does not get the private key.
   myctx: &myctx
     environment:
       MYCTX_STORE_MYB2_IDENTITIES_FILE: /etc/myctx/blobs-pq.key

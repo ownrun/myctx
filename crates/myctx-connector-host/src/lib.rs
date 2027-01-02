@@ -1,6 +1,6 @@
 //! Which systems is a person connected to, and what goes in and out?
 //!
-//! Never knows: Any single system.
+//! Never knows: Any single system, except a mailbox for what nothing else can do.
 //!
 //! A connection belongs to one person and has settings and a login. The login is encrypted with the data key, and
 //! opens only for the same connection, person and server. A connector gets it for one call and saves nothing itself. This

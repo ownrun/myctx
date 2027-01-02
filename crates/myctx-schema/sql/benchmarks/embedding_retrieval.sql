@@ -3,13 +3,13 @@
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL myctx.caller = 'background';
-SELECT format('GRANT TEMPORARY ON DATABASE %I TO myctx_user', current_database()) \gexec
+SELECT format('GRANT TEMPORARY ON DATABASE %I TO myctx_request', current_database()) \gexec
 SET LOCAL jit=off;
 SET LOCAL max_parallel_maintenance_workers=0;
 SET LOCAL maintenance_work_mem='192MB';
 INSERT INTO context.users(username) VALUES ('retrieval_owner');
 SELECT set_config('myctx.user_id',context.resolve_user_id('retrieval_owner')::text,true);
-SET LOCAL ROLE myctx_user;
+SET LOCAL ROLE myctx_request;
 SET LOCAL myctx.scopes='console:full';
 SELECT count(context.add_record('document','retrieval_owner','Note '||n,'abcdefgh')) FROM generate_series(1,2048) n;
 SET LOCAL myctx.scopes='context:read';
@@ -31,7 +31,7 @@ FROM (SELECT id AS version_id,record_id,n,row_number() OVER (ORDER BY title,n) k
 CREATE TEMP TABLE queries AS SELECT q,
    ARRAY(SELECT (random()+q*0)::real FROM generate_series(1,1024))::vector(1024) v
    FROM generate_series(1,8) q;
-GRANT SELECT ON queries TO myctx_user;
+GRANT SELECT ON queries TO myctx_request;
 \timing on
 CREATE INDEX retrieval_hnsw ON context.record_chunks
     USING hnsw ((embedding::vector(1024)) vector_cosine_ops)
@@ -41,7 +41,7 @@ SELECT pg_size_pretty(pg_relation_size('context.retrieval_hnsw')) AS index_size;
 ANALYZE context.records;
 ANALYZE context.record_chunks;
 ANALYZE queries;
-SET LOCAL ROLE myctx_user;
+SET LOCAL ROLE myctx_request;
 SET LOCAL myctx.scopes='context:read';
 SET LOCAL myctx.keyword_search='on';
 SET LOCAL myctx.embedding_search='{"tags":[],"archived":"exclude"}';

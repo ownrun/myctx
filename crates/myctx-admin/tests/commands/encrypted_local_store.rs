@@ -671,15 +671,10 @@ async fn phase_identity_free_gc_local_enc(
 
     // Construct an identity-free blobs-CLI config (ZERO age identities).
     let gc_toml = build_full_toml(env, "local_enc", &ctx.stores_toml);
-    let gc_cfg = Config::from_toml_for_blobs_cli_with_env(
-        &gc_toml,
-        false,
-        Some(&ctx.local_enc_name),
-        |_| None,
-    )?;
+    let gc_cfg = Config::from_toml_for_blobs_cli_with_env(&gc_toml, false, |_| None)?;
     let gc_report = Box::pin(run_gc_blobs_with_options(
         &gc_cfg,
-        &env.context_url,
+        &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
         GcBlobsOptions {
             all_stores: false,
             store: Some(ctx.local_enc_name.clone()),
@@ -744,7 +739,6 @@ async fn phase_gc_goes_on_after_a_store_that_fails(
     let config = Config::from_toml_for_blobs_cli_with_env(
         &build_full_toml(env, "local_enc", &stores_toml),
         false,
-        None,
         |_| None,
     )?;
     let unused = ctx
@@ -754,7 +748,7 @@ async fn phase_gc_goes_on_after_a_store_that_fails(
 
     let report = Box::pin(run_gc_blobs_with_options(
         &config,
-        &env.context_url,
+        &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
         GcBlobsOptions {
             all_stores: true,
             store: None,
@@ -834,15 +828,10 @@ async fn phase_gc_marker_name_mismatch_guard(
         ),
     );
     let mismatch_toml = build_full_toml(env, "local_enc_renamed", &mismatch_stores_toml);
-    let mismatch_cfg = Config::from_toml_for_blobs_cli_with_env(
-        &mismatch_toml,
-        false,
-        Some(&renamed_name),
-        |_| None,
-    )?;
+    let mismatch_cfg = Config::from_toml_for_blobs_cli_with_env(&mismatch_toml, false, |_| None)?;
     let Err(mismatch_err) = Box::pin(run_gc_blobs_with_options(
         &mismatch_cfg,
-        &env.context_url,
+        &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
         GcBlobsOptions {
             all_stores: false,
             store: Some(renamed_name),

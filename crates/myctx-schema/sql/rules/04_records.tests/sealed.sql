@@ -29,7 +29,7 @@ DECLARE
   problems text := '';
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', mom::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   doc := context.add_record('document', 'se_mom', 'Bank', 'one');
   first := pg_temp.current_version(doc);
   PERFORM pg_temp.save(doc, p_body => 'two');
@@ -53,7 +53,7 @@ BEGIN
      OR EXISTS (SELECT FROM context.record_words WHERE record_id IN (doc, file) AND terms @@ 'one | front | back') THEN
     problems := problems || E'\nreadable words of a sensitive text are left';
   END IF;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
 
   -- The same text is no change, another one is.
   SELECT revision INTO now_at FROM context.records WHERE id = doc;
@@ -113,7 +113,7 @@ BEGIN
   SELECT id INTO doc FROM context.records WHERE space = 'se_mom' AND kind = 'document';
   PERFORM set_config('myctx.user_id', context.resolve_user_id('se_dad')::text, true);
   UPDATE context.record_members SET role = 'write' WHERE record_id = doc AND user_id <> mom;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   FOR attempt IN SELECT * FROM (VALUES
       ('se_mom', 'context:read,context:write', aid, 0, true), ('se_mom', 'context:read', aid, 0, false),
       ('se_mom', 'console:full', NULL, 0, true), ('se_mom', 'console:full', NULL, 1, false), ('se_dad', 'console:full', NULL, 0, false),

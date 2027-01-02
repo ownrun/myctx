@@ -9,7 +9,8 @@ pub fn pool_options(config: &Config) -> Result<PoolOptions> {
     let url = config.server.db_url.as_ref();
     let url = url.context("server.db_url is missing in config.toml")?;
     Ok(PoolOptions {
-        url: DatabaseUrl::try_new(url.clone()).context("invalid server.db_url")?,
+        url: DatabaseUrl::try_new(url.clone())
+            .map_err(|_secret| anyhow::anyhow!("invalid server.db_url"))?,
         max_connections: config.server.db_max_connections.into_inner(),
         file_max_connections: config.server.db_file_pool_connections.into_inner(),
         statement_timeout: config.server.db_statement_timeout.into_inner(),
@@ -35,7 +36,7 @@ mod tests {
 
     use super::*;
 
-    const URL: &str = "postgres://myctx_mcp:db-password@127.0.0.1:5432/context";
+    const URL: &str = "postgres://myctx_runtime:db-password@127.0.0.1:5432/context";
 
     /// Settings with these lines in `[server]` and these sections.
     fn test_config(server: &str, sections: &str) -> Result<Config> {
@@ -60,7 +61,7 @@ client_id = "first-client"
     fn options() -> Result<PoolOptions> {
         pool_options(&test_config(
             r#"
-db_url = "postgres://myctx_mcp:db-password@127.0.0.1:5432/context"
+db_url = "postgres://myctx_runtime:db-password@127.0.0.1:5432/context"
 db_max_connections = 9
 db_file_pool_connections = 3
 db_statement_timeout = "11s"

@@ -19,6 +19,7 @@
 mod blob_store;
 mod copy;
 mod encrypted_store;
+pub mod gc;
 mod local_folder;
 mod local_plaintext_store;
 pub mod maintenance;

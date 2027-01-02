@@ -9,16 +9,15 @@ use futures_util::{StreamExt as _, stream};
 use http::{Method, Request, StatusCode, header};
 use myctx_api_tests::with_server;
 use myctx_blobs::LocalPlaintextBlobStore;
-use myctx_config::DbRole;
 use myctx_database::db::DbPools;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::{Caller, Database, TokenHash};
 use myctx_sealing::Keys;
 use myctx_server::options::pool_options;
 use myctx_server::{ServerComponents, build_app};
-use myctx_test_server::fixtures::{TestServer, json_str, with_fixture};
+use myctx_test_server::fixtures::{TestServer, count_disk_blobs, json_str};
 use myctx_transfers::{FileStore, FileTransfers, NewUploadLink, UploadState, UploadToken};
-use myctx_types::{AgentId, AuthScope, EffectiveScopes};
+use myctx_types::{AgentId, AuthScope, DbRole, EffectiveScopes};
 use rstest::rstest;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -80,7 +79,7 @@ async fn file_routes<F>(#[case] scenario: F) -> anyhow::Result<()>
 where
     F: AsyncFnOnce(&TestServer, &Arc<FileTransfers>) -> anyhow::Result<()>,
 {
-    with_fixture("", Default::default(), None, async |env| {
+    with_server(async |env| {
         let (transfers, ..) = replica(env).await?;
         scenario(env, &transfers).await
     })
@@ -134,6 +133,12 @@ async fn only_a_wrong_upload_uses_up_a_try_of_the_link(
         })))
     };
 
+    let maximum = transfers.options().max_blob_bytes as usize;
+    let too_large = Body::from_stream(stream::iter([
+        Ok::<_, std::io::Error>(vec![b'a'; maximum]),
+        Ok(vec![b'a']),
+    ]));
+
     for (what, request, failed_attempts) in [
         ("raw, at once", raw().body(breaks_after("%PDF"))?, 0),
         (
@@ -153,13 +158,24 @@ async fn only_a_wrong_upload_uses_up_a_try_of_the_link(
             form().body(Body::from(START))?,
             2,
         ),
+        ("raw, too large", raw().body(too_large)?, 3),
     ] {
         let response = app.clone().oneshot(request).await?;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{what}");
+        let status = match what {
+            "raw, too large" => StatusCode::PAYLOAD_TOO_LARGE,
+            _ => StatusCode::BAD_REQUEST,
+        };
+        assert_eq!(response.status(), status, "{what}");
+        if status == StatusCode::PAYLOAD_TOO_LARGE {
+            let body = axum::body::to_bytes(response.into_body(), 4096).await?;
+            let expected = myctx_types::format_bytes(maximum as u64);
+            assert!(std::str::from_utf8(&body)?.contains(&expected), "{what}");
+        }
         let link = transfers.links().get_upload(&token).await?;
         let state = link.context("upload link")?.state;
         assert_eq!(state, UploadState::Idle { failed_attempts }, "{what}");
     }
+    assert_eq!(count_disk_blobs(&env.blob_dir), 0);
     Ok(())
 }
 
@@ -170,27 +186,25 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     let app = replica_app(env, transfers, (&env.pools, &env.keys))?;
     let links = transfers.links();
 
-    let request = NewUploadLink {
-        place: UploadPlace::New {
-            space: None,
-            prefix: myctx_types::RecordPrefix::default(),
-            sensitive: false,
-            attach_to: Some(myctx_types::RecordUuid::now_v7()),
-            details: Default::default(),
-        },
-        caller: alice_with(
-            env,
-            myctx_types::EffectiveScopes::from_scopes([
-                myctx_types::AuthScope::VaultRead,
-                myctx_types::AuthScope::VaultWrite,
-            ])?,
-        ),
-        db_role: DbRole::parse("alice")?,
-        description: myctx_types::RecordText::try_new("Scan".into())?,
-        reason: Some(myctx_types::AuditReason::try_new("Upload")?),
-    };
-    let (tok, _) = links.mint_upload(request).await?;
+    // A real one: the rights are checked before a slot, and both before the first byte.
+    let link = env
+        .tool_ok(
+            &env.alice_jwt()?,
+            "create_upload_link",
+            serde_json::json!({"reason": "Upload"}),
+        )
+        .await?;
+    let tok = upload_token(&link)?;
     let text = tok.as_ref().expose();
+    let jwt = env.alice_jwt()?;
+    let note = serde_json::json!({"space": env.alice_space, "title": "Trip", "text": "x", "reason": "test"});
+    let note = env.tool_ok(&jwt, "save_record", note).await?;
+    let on_note = serde_json::json!({"document_id": note["id"], "reason": "Upload"});
+    let on_archived = upload_token(&env.tool_ok(&jwt, "create_upload_link", on_note).await?)?;
+    sqlx::query("UPDATE context.records SET archived_at = now() WHERE id = $1::uuid")
+        .bind(json_str(&note, "id")?)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
 
     // 1. Any Origin header -> 403 Forbidden, zero CORS headers, token stays Idle
     let resp_origin = app
@@ -299,6 +313,17 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         UploadState::Idle { failed_attempts: 0 }
     );
 
+    // A link whose document is in the trash says so at once. It does not wait for a slot.
+    let gone = app
+        .clone()
+        .oneshot(
+            Request::put(format!("/u/{}/raw", on_archived.as_ref().expose()))
+                .header("x-filename", "scan.pdf")
+                .body(Body::from("hello"))?,
+        )
+        .await?;
+    assert_eq!(gone.status(), StatusCode::CONFLICT);
+
     // 6. Unknown token -> 404 Not Found, also while no slot is free. Only PostgreSQL can say that nobody made this one.
     let unknown = "a".repeat(text.len());
     let resp_unknown = app
@@ -312,10 +337,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     assert_eq!(resp_unknown.status(), StatusCode::NOT_FOUND);
     drop(held);
 
-    assert_eq!(
-        myctx_test_server::fixtures::count_disk_blobs(&env.blob_dir),
-        0
-    );
+    assert_eq!(count_disk_blobs(&env.blob_dir), 0);
     Ok(())
 }
 
@@ -435,6 +457,7 @@ async fn shared_state(
     (peer_pools, peer_keys): (&DbPools, &Keys),
 ) -> anyhow::Result<()> {
     use myctx_test_server::fixtures::json_uuid;
+    use myctx_transfers::{AllowedTypes, UploadName};
     use serde_json::json;
 
     let owner = env.alice_id;
@@ -619,19 +642,16 @@ async fn shared_state(
             .await?;
     assert_eq!(left, digests[..1]);
     assert!(issuer.reserve_upload(&late_token).await.is_err());
-    let bytes = b"%PDF-1.4\n%slow upload\n%%EOF\n".to_vec();
-    let staged = peer
-        .store()
-        .stage(Box::pin(std::io::Cursor::new(bytes)), 1024)
-        .await?;
     let published = accepted
-        .run(accepted.publish(
-            "late.pdf".into(),
-            None,
-            "application/pdf".into(),
-            staged,
-            "Slow upload",
-        ))
+        .run(async {
+            let pdf = "%PDF-1.4\n%slow upload\n%%EOF\n";
+            let bytes = futures_util::stream::iter([Ok(pdf.into())]);
+            let incoming = accepted.begin_upload().await?;
+            let file = incoming
+                .receive(UploadName::Path("late.pdf"), None, AllowedTypes::Any, bytes)
+                .await?;
+            accepted.publish(file, None, "Slow upload").await
+        })
         .await?;
     assert_eq!(
         published.document_id.context("document")?.into_uuid(),

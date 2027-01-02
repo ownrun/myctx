@@ -32,8 +32,6 @@ pub use myctx_console_api::connected_accounts::{
     ConnectedAccountDefaultsView, ConnectedAccountView,
 };
 use myctx_console_api::endpoints;
-use myctx_database::access::assistant_action::AssistantAction;
-use myctx_database::changes::open_request;
 use myctx_database::connected_accounts::accounts::{
     delete_connected_account_with_audit, toggle_connected_account_enabled_with_audit,
 };
@@ -627,7 +625,6 @@ fn phone_asked(request: PasswordRequest) -> Response {
     )
 }
 
-/// Only for a request that the person allowed and whose secret nobody got yet.
 async fn post_api_ask_phone(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
@@ -635,14 +632,8 @@ async fn post_api_ask_phone(
 ) -> ApiResult {
     let sync = require_sync(&state)?;
     let id = parse_uuid(&raw_id, "request")?;
-    let allowed = open_request(&state.database, &session.caller(), id)
-        .await?
-        .filter(|request| request.allowed);
-    let Some(AssistantAction::ShowPassword(asked)) = allowed.map(|request| request.action) else {
-        return Err(ServiceError::NotFound("Request not found.".into()).into());
-    };
     let auth = web_session_auth_user(&session);
-    let request = sync.request_password(&auth, id, asked).await?;
+    let request = sync.request_password(&auth, id).await?;
     Ok(phone_asked(request))
 }
 

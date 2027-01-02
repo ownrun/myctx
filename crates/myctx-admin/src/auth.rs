@@ -134,7 +134,7 @@ fn format_invite_url(public_base_url: Option<&str>, token: &SecretText) -> Resul
 }
 
 /// Advance `tokens_valid_after` (whole-second precision) and revoke active `mcp.web_sessions`
-/// for either one user or all users (requires a login as `context`).
+/// for either one user or all users (requires a login as `myctx_owner`).
 pub async fn revoke_user_sessions(
     pool: &PgPool,
     target_user: Option<&str>,

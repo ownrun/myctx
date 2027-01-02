@@ -47,9 +47,9 @@ async fn replacing_and_removing(db: &PgPool, alice: Uuid) -> Result<()> {
         (TRASH, REPLACE),
     ] {
         let file = add_file(db, alice, "plan.pdf", &["old page"]).await?;
-        let mut saving = begin_role_tx(db, "myctx_user", alice).await?;
+        let mut saving = begin_role_tx(db, "myctx_request", alice).await?;
         act(&mut saving, first, file, 1).await?;
-        let mut late = begin_role_tx(db, "myctx_user", alice).await?;
+        let mut late = begin_role_tx(db, "myctx_request", alice).await?;
         let (committed, refused) = tokio::time::timeout(Duration::from_secs(10), async {
             tokio::join!(
                 async {
@@ -79,9 +79,9 @@ async fn replacing_and_removing(db: &PgPool, alice: Uuid) -> Result<()> {
     let version =
         "SELECT id FROM context.record_versions WHERE record_id = $1 AND replaced_at IS NULL";
     let old: Uuid = sqlx::query_scalar(version).bind(file).fetch_one(db).await?;
-    let mut saving = begin_role_tx(db, "myctx_user", alice).await?;
+    let mut saving = begin_role_tx(db, "myctx_request", alice).await?;
     act(&mut saving, REPLACE, file, 1).await?;
-    let mut reading = begin_role_tx(db, "myctx_user", alice).await?;
+    let mut reading = begin_role_tx(db, "myctx_request", alice).await?;
     let (committed, inserted) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(
             async {
@@ -128,7 +128,7 @@ async fn replacing_and_removing(db: &PgPool, alice: Uuid) -> Result<()> {
     .bind(alice)
     .fetch_one(db)
     .await?;
-    let mut worker = begin_role_tx(db, "myctx_user", alice).await?;
+    let mut worker = begin_role_tx(db, "myctx_request", alice).await?;
     worker
         .execute("SET LOCAL myctx.actor = 'embedding-worker'")
         .await?;
@@ -136,7 +136,7 @@ async fn replacing_and_removing(db: &PgPool, alice: Uuid) -> Result<()> {
         .bind(file)
         .execute(&mut *worker)
         .await?;
-    let mut saving = begin_role_tx(db, "myctx_user", alice).await?;
+    let mut saving = begin_role_tx(db, "myctx_request", alice).await?;
     let publish = async {
         let locked: bool = sqlx::query_scalar("SELECT context.lock_embedding_claim($1, $2, $3)")
             .bind(ticket)

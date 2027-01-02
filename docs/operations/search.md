@@ -93,8 +93,8 @@ docker compose run --rm -v ./config.toml:/etc/myctx/config.toml:ro admin embeddi
 
 # Host
 sudo sh -c 'MYCTX_CONFIG_TOML=$(cat /etc/myctx/config.toml) \
-  DATABASE_URL="postgresql:///context?host=/run/postgresql" \
-  runuser -u context -- /usr/local/bin/myctx embeddings models add default'
+  MYCTX_DATABASE_URL="postgresql:///context?host=/run/postgresql" \
+  runuser -u myctx_owner -- /usr/local/bin/myctx embeddings models add default'
 ```
 
 **Backfill and switch.** Run as the database owner with pgvector enabled.

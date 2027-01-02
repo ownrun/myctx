@@ -1,5 +1,4 @@
 use myctx_database::access::assistant_action::{AssistantAction, ShareWith};
-use myctx_database::changes::change_access;
 use myctx_database::{AuthUser, ServiceError};
 use myctx_types::{AclRole, AuditReason, AuthScope, CircleAccess, CircleName, SpaceName, Username};
 use rmcp::model::CallToolResult;
@@ -8,7 +7,7 @@ use crate::schema::access::sharing::{
     ChangeOutput, ManageRecordAccessAction, ManageRecordAccessInput,
 };
 use crate::schema::{normalize_member_role, parse_ids};
-use crate::tools::requests::{or_ask, request_result};
+use crate::tools::requests::{change, request_result};
 use crate::tools::{ToolDeps, invalid_input, json_success, reject_if, require_scopes};
 
 /// What the call asks for. The person allows the same if PostgreSQL leaves it to them.
@@ -16,7 +15,7 @@ fn access_action(
     me: &Username,
     input: &ManageRecordAccessInput,
 ) -> Result<AssistantAction, ServiceError> {
-    let ids = parse_ids(&input.ids, "ids")?;
+    let ids = parse_ids(&input.ids)?.ids();
     let member = input
         .member
         .as_deref()
@@ -102,11 +101,8 @@ pub(crate) async fn manage_record_access(
     }
     // PostgreSQL also asks for the right of the kind of each record.
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
-    let reason = AuditReason::try_new(&input.reason)?.into_inner();
+    let why = AuditReason::try_new(&input.reason)?;
     let action = access_action(&auth.db_role, &input)?;
-    let caller = auth.caller.with_reason(reason);
-    let result = change_access(&deps.database, &caller, &action)
-        .await
-        .and_then(|done| json_success(&ChangeOutput::from(done)));
-    or_ask(deps, auth, &input.reason, Some(action), result).await
+    let done = change(deps, auth, &action, &why).await?;
+    json_success(&ChangeOutput::from(done))
 }

@@ -11,7 +11,8 @@ use crate::transfers::multipart::{UploadSession, session_select_sql};
 
 /// End uploads that were reserved 15 minutes ago and never opened. Returns how many.
 pub async fn abort_stale_reservations(pools: &DbPools) -> Result<u64, ServiceError> {
-    Ok(sqlx::query(
+    let mut tx = pools.begin_system_tx().await?;
+    let changed = sqlx::query(
         "UPDATE mcp.blob_uploads
          SET status = 'aborted',
              encrypted_dek = NULL,
@@ -19,15 +20,18 @@ pub async fn abort_stale_reservations(pools: &DbPools) -> Result<u64, ServiceErr
          WHERE status = 'initializing'
            AND updated_at < now() - interval '15 minutes'",
     )
-    .execute(pools.system())
+    .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?
-    .rows_affected())
+    .rows_affected();
+    tx.commit().await?;
+    Ok(changed)
 }
 
 /// Ask for the cancelling of open uploads that have expired. Returns how many.
 pub async fn expire_open_sessions(pools: &DbPools) -> Result<u64, ServiceError> {
-    Ok(sqlx::query(
+    let mut tx = pools.begin_system_tx().await?;
+    let changed = sqlx::query(
         "UPDATE mcp.blob_uploads
          SET status = 'abort_requested',
              in_flight_part = NULL,
@@ -37,23 +41,28 @@ pub async fn expire_open_sessions(pools: &DbPools) -> Result<u64, ServiceError> 
          WHERE status = 'open'
            AND expires_at < now()",
     )
-    .execute(pools.system())
+    .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?
-    .rows_affected())
+    .rows_affected();
+    tx.commit().await?;
+    Ok(changed)
 }
 
 /// Delete uploads that ended 7 days ago. Returns how many.
 pub async fn prune_ended_sessions(pools: &DbPools) -> Result<u64, ServiceError> {
-    Ok(sqlx::query(
+    let mut tx = pools.begin_system_tx().await?;
+    let changed = sqlx::query(
         "DELETE FROM mcp.blob_uploads
          WHERE status IN ('published', 'aborted')
            AND updated_at < now() - interval '7 days'",
     )
-    .execute(pools.system())
+    .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?
-    .rows_affected())
+    .rows_affected();
+    tx.commit().await?;
+    Ok(changed)
 }
 
 /// Uploads that have been `completing` for 15 minutes, the oldest first. One that cannot be read is logged and goes to the
@@ -138,22 +147,26 @@ async fn read_sessions(
         .collect();
     // Not the time of now, which would say that somebody works on it. A newer server that can read it may have claimed it
     // meanwhile, and keeps it.
-    if !unreadable.is_empty()
-        && let Err(err) = sqlx::query(
+    if !unreadable.is_empty() {
+        let mut tx = pools.begin_system_tx().await?;
+        if let Err(err) = sqlx::query(
             "UPDATE mcp.blob_uploads SET updated_at = now() - interval '15 minutes'
              WHERE id = ANY($1) AND updated_at < now() - interval '15 minutes'",
         )
         .bind(&unreadable)
-        .execute(pools.system())
+        .execute(&mut *tx)
         .await
         .map_err(from_sqlx)
-    {
-        // Somebody else may hold one of them. The next pass finds them again, and the others go on now.
-        tracing::warn!(
-            uploads = unreadable.len(),
-            error = %format!("{:#}", anyhow::Error::from(err)),
-            "the sweeper cannot put unreadable uploads at the end of the line"
-        );
+        {
+            // Somebody else may hold one of them. The next pass finds them again, and the others go on now.
+            tracing::warn!(
+                uploads = unreadable.len(),
+                error = %format!("{:#}", anyhow::Error::from(err)),
+                "the sweeper cannot put unreadable uploads at the end of the line"
+            );
+        } else {
+            tx.commit().await?;
+        }
     }
     Ok(sessions)
 }
@@ -164,6 +177,7 @@ pub async fn claim_stale_completing(
     pools: &DbPools,
     upload_id: UploadUuid,
 ) -> Result<bool, ServiceError> {
+    let mut tx = pools.begin_system_tx().await?;
     let claimed = sqlx::query(
         "UPDATE mcp.blob_uploads
          SET updated_at = now()
@@ -172,9 +186,10 @@ pub async fn claim_stale_completing(
            AND updated_at < now() - interval '15 minutes'",
     )
     .bind(upload_id.as_uuid())
-    .execute(pools.system())
+    .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(claimed.rows_affected() > 0)
 }
 
@@ -183,6 +198,7 @@ pub async fn expire_completing_session(
     pools: &DbPools,
     upload_id: UploadUuid,
 ) -> Result<bool, ServiceError> {
+    let mut tx = pools.begin_system_tx().await?;
     let expired = sqlx::query(
         "UPDATE mcp.blob_uploads
          SET status = 'abort_requested',
@@ -190,20 +206,23 @@ pub async fn expire_completing_session(
          WHERE id = $1 AND status = 'completing' AND expires_at < now()",
     )
     .bind(upload_id.as_uuid())
-    .execute(pools.system())
+    .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(expired.rows_affected() > 0)
 }
 
 /// Put an upload at the end of [`find_abort_requested`], in case it cannot be cancelled now.
 pub async fn postpone_abort(pools: &DbPools, upload_id: UploadUuid) -> Result<(), ServiceError> {
+    let mut tx = pools.begin_system_tx().await?;
     sqlx::query(
         "UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1 AND status = 'abort_requested'",
     )
     .bind(upload_id.as_uuid())
-    .execute(pools.system())
+    .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(())
 }

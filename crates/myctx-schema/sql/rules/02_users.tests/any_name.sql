@@ -2,7 +2,9 @@
 BEGIN;
 
 INSERT INTO context.users (username)
-VALUES ('postgres'), ('context'), ('public'), ('myctx_mcp'), ('pgadmin'), ('spaceship'), ('space_family'), ('n_alice');
+VALUES
+  ('postgres'), ('context'), ('public'), ('myctx_mcp'), ('myctx_runtime'), ('myctx_owner'), ('myctx_request'),
+  ('pgadmin'), ('spaceship'), ('space_family'), ('n_alice');
 
 -- Made by the administrator, who is logged in as a role with such a name.
 INSERT INTO context.circles (name) VALUES ('pg_circle');
@@ -32,7 +34,7 @@ BEGIN
   FOR person IN SELECT id, username FROM context.users LOOP
     PERFORM set_config('myctx.user_id', person.id::text, true);
     PERFORM set_config('myctx.scopes', 'console:full', true);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     IF EXISTS (SELECT FROM context.records WHERE title = 'Plan') THEN
       RAISE EXCEPTION '% reads a document of the administrator', person.username;
     END IF;

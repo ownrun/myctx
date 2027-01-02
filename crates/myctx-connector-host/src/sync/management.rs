@@ -17,11 +17,6 @@ pub struct TestFailure {
 }
 
 impl ConnectedAccountSyncEngine {
-    pub fn can_sync(&self, kind: ConnectorKind) -> bool {
-        self.system(kind)
-            .is_ok_and(|system| system.finds_new().is_some())
-    }
-
     /// Whether a sync with these settings adds files. The files of a connected account that never syncs come only with an import.
     pub fn sync_adds_files(&self, kind: ConnectorKind, settings: &Settings) -> bool {
         settings.saves_files && self.can_sync(kind)
@@ -84,10 +79,11 @@ impl ConnectedAccountSyncEngine {
         connected_account: &ConnectedAccountRecord,
     ) -> Result<Option<String>, ConnectedAccountError> {
         let system = self.system(connected_account.kind)?;
-        if system.usernames().is_none() {
+        if !system.has_username() {
             return Ok(None);
         }
-        accounts::username_of(system, &open_login(connected_account, &self.keys)?)
+        let login = open_login(connected_account, &self.keys)?;
+        Ok(system.username(&login)?)
     }
 
     /// A disabled connected account may still be tested before it is re-enabled.

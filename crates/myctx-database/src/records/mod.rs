@@ -8,7 +8,6 @@
 //! A change that can need a click of the person goes through [`changes`](crate::changes). The bytes of files get in
 //! and out through `myctx-transfers`.
 
-pub mod approved;
 pub mod documents;
 pub mod files;
 pub mod imports;

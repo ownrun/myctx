@@ -13,14 +13,12 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use myctx_console_api::endpoints;
 use myctx_console_api::transfers::NewFileDetails;
-use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
+use myctx_database::ServiceError;
 use myctx_database::records::files::place::{self, FileToReplace, PlaceRequest, UploadPlace};
-use myctx_database::records::quotas::{UploadBudget, upload_budget};
-use myctx_database::{Caller, ServiceError};
 use myctx_identity::WebSessionUser;
 use myctx_transfers::{
-    FileStore, FileTransfers, MultipartCaller, MultipartInitInput, Staged, TransferError,
-    UploadError, parse_expected_sha256, publish_staged,
+    AllowedTypes, FileTransfers, IncomingFile, MultipartCaller, MultipartInitInput, ReceivedFile,
+    TransferError, UploadError, parse_expected_sha256,
 };
 use myctx_types::{RecordPrefix, RecordText, RecordUuid, SpaceName, UploadUuid};
 use serde::Deserialize;
@@ -203,7 +201,8 @@ async fn post_api_content_file_multipart_init(
     let place = PlaceRequest {
         space: parse_given(req.space, SpaceName::try_new)?,
         prefix: parse_prefix(req.prefix)?,
-        sensitive: req.sensitive,
+        // The console always says it, also for a new version.
+        sensitive: req.sensitive.then_some(true),
         attach_to: req.attach_to,
         details: file_details(req.details),
         replace,
@@ -349,7 +348,7 @@ fn parse_single_shot_place(query: SingleShotUploadQuery) -> Result<PlaceRequest,
     Ok(PlaceRequest {
         space: parse_given(query.space, SpaceName::try_new)?,
         prefix: parse_prefix(query.prefix)?,
-        sensitive: query.sensitive,
+        sensitive: query.sensitive.then_some(true),
         attach_to: id(query.attach_to, "attach_to")?,
         // They come in the form, because titles do not belong in an address.
         details: place::NewFileDetails::default(),
@@ -361,81 +360,45 @@ fn parse_single_shot_place(query: SingleShotUploadQuery) -> Result<PlaceRequest,
 }
 
 struct ParsedSingleShotUpload {
-    filename: String,
-    mime_type: String,
     description: RecordText,
     place: UploadPlace,
     reason: String,
-    staged: Staged,
+    file: ReceivedFile,
 }
 
 async fn parse_and_stage_single_shot_multipart(
-    store: &FileStore,
-    strict_mime_allowlist: bool,
+    transfers: &FileTransfers,
+    incoming: IncomingFile<'_>,
     place: UploadPlace,
     multipart: Multipart,
-    budget: UploadBudget,
-    max_bytes: u64,
 ) -> Result<ParsedSingleShotUpload, TransferError> {
+    let allowed = if transfers.options().multipart_strict_mime_allowlist {
+        AllowedTypes::OnlyKnown
+    } else {
+        AllowedTypes::Any
+    };
     let opts = MultipartUploadOpts {
-        store,
-        budget,
-        max_bytes,
-        mime_policy: UploadMimePolicy::Declared {
-            strict_allowlist: strict_mime_allowlist,
-        },
+        transfers,
+        incoming,
+        mime_policy: UploadMimePolicy::Declared(allowed),
         max_fields: Some(MAX_SINGLE_SHOT_FIELDS),
         reject_unnamed_fields: true,
         allow_reason: true,
-        place: Some(&place),
+        place: &place,
+        allow_details: true,
         duplicate_file_message: "Only one file may be uploaded per request.",
     };
     let parsed = parse_and_stage_multipart_upload(opts, multipart).await?;
 
     Ok(ParsedSingleShotUpload {
-        filename: parsed.filename,
-        mime_type: parsed.mime_type,
         description: parsed.description.unwrap_or_default(),
         place: parsed.place.unwrap_or(place),
         reason: parsed
             .reason
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| DEFAULT_SINGLE_SHOT_UPLOAD_REASON.to_string()),
-        staged: parsed.staged,
+        file: parsed.file,
     })
-}
-
-async fn commit_single_shot_upload(
-    transfers: &FileTransfers,
-    caller: &Caller,
-    parsed: ParsedSingleShotUpload,
-) -> Result<UploadedFileResult, ServiceError> {
-    // Intentionally do NOT delete `parsed.staged` on `publish_staged` errors:
-    // a lost PostgreSQL commit acknowledgement returns through the same error path
-    // as a rollback, so eager deletion could destroy live ciphertext referenced by a
-    // committed `context.record_versions` row. Reference-aware GC reclaims genuinely uncommitted
-    // blobs (matching the upload links).
-    let ParsedSingleShotUpload {
-        filename,
-        mime_type,
-        description,
-        place,
-        reason: _,
-        staged,
-    } = parsed;
-
-    publish_staged(
-        transfers,
-        caller,
-        NewContents {
-            place,
-            filename,
-            description,
-            mime_type,
-        },
-        staged,
-    )
-    .await
 }
 
 /// `POST /api/content/files`:
@@ -455,39 +418,32 @@ async fn post_api_content_file_upload(
         Ok(place) => place,
         Err(err) => return Ok(console_multipart_err(err)),
     };
-    let maximum = state.transfers.options().max_blob_bytes;
-    let budget = match upload_budget(&state.database, &caller, (&place).into()).await {
-        Ok(budget) => budget,
-        Err(err) => return Ok(console_multipart_err(err)),
-    };
     let multipart = match multipart {
         Ok(mp) => mp,
         Err(rej) => {
+            let maximum = state.transfers.options().max_blob_bytes;
             return Ok(console_multipart_err(map_multipart_rejection(rej, maximum)));
         }
     };
-
-    let _permit = match state.transfers.acquire().await {
-        Ok(permit) => permit,
+    let incoming = match state.transfers.begin_upload(&caller, &place).await {
+        Ok(incoming) => incoming,
         Err(err) => return Ok(console_multipart_err(err)),
     };
-
-    let parsed = match parse_and_stage_single_shot_multipart(
-        state.transfers.store(),
-        state.transfers.options().multipart_strict_mime_allowlist,
+    let parsed =
+        parse_and_stage_single_shot_multipart(&state.transfers, incoming, place, multipart).await;
+    let ParsedSingleShotUpload {
+        description,
         place,
-        multipart,
-        budget,
-        maximum,
-    )
-    .await
-    {
-        Ok(p) => p,
+        reason,
+        file,
+    } = match parsed {
+        Ok(parsed) => parsed,
         Err(err) => return Ok(console_multipart_err(err)),
     };
 
-    let caller = caller.with_reason(parsed.reason.clone());
-    let result = match commit_single_shot_upload(&state.transfers, &caller, parsed).await {
+    let caller = caller.with_reason(reason);
+    let published = state.transfers.publish(&caller, place, description, file);
+    let result = match published.await {
         Ok(res) => res,
         Err(err) => return Ok(console_multipart_err(err)),
     };

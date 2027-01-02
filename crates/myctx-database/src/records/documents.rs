@@ -10,20 +10,21 @@ use std::ops::Range;
 use jiff::Timestamp;
 use myctx_sealing::Keys;
 use myctx_types::{
-    AclRole, RecordKind, RecordPrefix, RecordText, RecordUuid, SpaceName, VersionUuid,
+    AclRole, ExpectedRevision, RecordKind, RecordPrefix, RecordText, RecordUuid, SpaceName,
+    VersionUuid,
 };
 use serde::Serialize;
 use sqlx::Row;
 
 use self::links::{DocumentLinkDetailRow, load_document_links_by_dir};
 use self::save::{RecordPatch, patch_record_in_tx};
-use crate::access::approvals::{ApprovedRecord, log_opened};
+use crate::access::approvals::{ApprovedRecord, log_opened, read_approved};
 use crate::access::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, access_role, load_document_acl_rows,
 };
 use crate::records::files::{FileRow, load_document_files, load_file_in_tx};
 use crate::records::imports::{SavedMail, saved_mail};
-use crate::records::texts::text_part;
+use crate::records::texts::{StoredText, text_part};
 use crate::tx::UserTx;
 use crate::{Caller, Database, ErrorCode, ServiceError};
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
@@ -35,7 +36,7 @@ pub enum DocumentLookup {
     ByExternalKey { space: String, external_key: String },
 }
 
-/// Parameters for `get_document_detail`.
+/// Which record, and how much of it.
 #[derive(Debug, Clone)]
 pub struct GetDocumentParams {
     pub lookup: DocumentLookup,
@@ -100,7 +101,7 @@ pub struct VersionOrigin {
     pub changed_fields: Option<Vec<String>>,
 }
 
-/// Complete document detail record returned by `get_document_detail`.
+/// A document or file with all that belongs to it. Its text comes next to it, in [`FoundRecord`] or [`OpenedRecord`].
 #[derive(Debug, Clone)]
 pub struct DocumentDetailRecord {
     pub id: RecordUuid,
@@ -108,8 +109,8 @@ pub struct DocumentDetailRecord {
     pub space: SpaceName,
     pub prefix: RecordPrefix,
     pub title: String,
-    /// Missing if an assistant can only find the record.
-    pub text: Option<TextPage>,
+    /// Holds the text until it moves into `FoundRecord::Open` or `OpenedRecord`.
+    text: Option<TextPage>,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
     pub starts_on: Option<Timestamp>,
@@ -134,8 +135,19 @@ pub struct DocumentDetailRecord {
 }
 
 impl DocumentDetailRecord {
+    fn into_found_record(mut self) -> FoundRecord {
+        if let Some(text) = self.text.take() {
+            return FoundRecord::Open { record: self, text };
+        }
+        // The assistant may have gained read access between the queries for the text and the file.
+        if let Some(file) = &mut self.file {
+            file.contents = None;
+        }
+        FoundRecord::NeedsApproval(self)
+    }
+
     /// Show a version that the person approved, in place of a withheld text.
-    pub fn show_approved(&mut self, approved: ApprovedRecord, page: Range<usize>, by_number: bool) {
+    fn show_approved(&mut self, approved: ApprovedRecord, page: Range<usize>, by_number: bool) {
         let is_current = approved.replaced_at.is_none();
         if let Some(file) = &mut self.file {
             file.contents = Some(approved.clone().into());
@@ -240,18 +252,57 @@ async fn load_document_version(
     .transpose()
 }
 
-/// Load a full document record (current or historical version) with ACLs, optional links and attached files.
-pub async fn get_document_detail(
+/// A record that an assistant found.
+#[derive(Debug)]
+pub enum FoundRecord {
+    Open {
+        record: DocumentDetailRecord,
+        text: TextPage,
+    },
+    /// The text is missing, and so are the contents of a file, until the person approves it.
+    NeedsApproval(DocumentDetailRecord),
+    /// Only for a call that needs a file.
+    IsDocument,
+}
+
+/// Open a record for an assistant. If it may not read the text, this uses an approval that is in force, and logs the
+/// read. With `needs_file`, a document does not open.
+pub async fn open_for_assistant(
     Database { pools, keys, .. }: &Database,
     caller: &Caller,
     params: GetDocumentParams,
-) -> Result<DocumentDetailRecord, ServiceError> {
-    let keys = keys.clone();
-    pools
+    needs_file: bool,
+) -> Result<FoundRecord, ServiceError> {
+    let version = params.requested_version;
+    let start = params.body_offset.max(0) as usize;
+    let page = start..start + params.max_body_chars.max(0) as usize;
+    let keys_to_read = keys.clone();
+    let mut record = pools
         .with_read_tx(caller, move |tx| {
-            Box::pin(async move { get_document_detail_in_tx(tx, params, &keys).await })
+            Box::pin(async move { get_document_detail_in_tx(tx, params, &keys_to_read).await })
         })
-        .await
+        .await?;
+    // First, because a wrong call must not count as a read.
+    if needs_file && record.kind == RecordKind::Document {
+        return Ok(FoundRecord::IsDocument);
+    }
+    if record.text.is_none() {
+        let caller = caller.with_reason("Read an approved record");
+        let mut tx = pools.begin_write_tx(&caller).await?;
+        let approved = read_approved(&mut tx, record.id, version)
+            .await?
+            .map(|approved| {
+                approved.open(|id, sealed| {
+                    StoredText::sealed(sealed)?.open(|sealed| keys.open_text(id, sealed))
+                })
+            })
+            .transpose()?;
+        tx.commit().await?;
+        if let Some(approved) = approved {
+            record.show_approved(approved, page, version.is_some());
+        }
+    }
+    Ok(record.into_found_record())
 }
 
 async fn get_document_detail_in_tx(
@@ -440,7 +491,7 @@ pub async fn patch_document(
     Database { pools, keys, .. }: &Database,
     caller: &Caller,
     id: RecordUuid,
-    expected_revision: i32,
+    expected_revision: ExpectedRevision,
     patch: RecordPatch,
     params: GetDocumentParams,
 ) -> Result<OpenedRecord, ServiceError> {
@@ -470,4 +521,46 @@ async fn open_document_in_tx(
         RecordKind::File => None,
     };
     Ok(OpenedRecord { record, text, mail })
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::{Context, Result};
+    use myctx_test_database::add_file;
+
+    use super::*;
+    use crate::workload::with_store;
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18"]
+    async fn withheld_text_also_withholds_file_contents() -> Result<()> {
+        with_store(async |env| {
+            let id = add_file(
+                &env.ephemeral_admin_pool,
+                env.alice_id.as_uuid(),
+                "scan.pdf",
+                &[],
+            )
+            .await?;
+            let params = GetDocumentParams {
+                lookup: DocumentLookup::ById(id.try_into()?),
+                body_offset: 0,
+                max_body_chars: 100,
+                requested_version: None,
+                member_order: MemberOrder::UsernameAsc,
+                include_links: false,
+            };
+            let mut tx = env.begin_vault_tx().await?;
+            let mut record = get_document_detail_in_tx(&mut tx, params, &Keys::default()).await?;
+            assert!(record.file.as_ref().context("file")?.contents.is_some());
+            // The first query could only find the file. The second could already read it.
+            record.text = None;
+            let FoundRecord::NeedsApproval(record) = record.into_found_record() else {
+                anyhow::bail!("a file without its text needs approval");
+            };
+            assert!(record.file.context("file")?.contents.is_none());
+            Ok(())
+        })
+        .await
+    }
 }

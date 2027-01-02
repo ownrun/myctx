@@ -4,13 +4,9 @@ use serde_json::{Map, Value};
 use crate::connection::Connection;
 use crate::error::ConnectorError;
 use crate::items::Items;
-use crate::login::{Login, Usernames};
-use crate::mail_drafts::SavesDrafts;
-use crate::moves::Moves;
-use crate::news::FindsNew;
+use crate::login::Login;
 use crate::passwords::Passwords;
 use crate::settings::Settings;
-use crate::thread::Threads;
 
 /// One system that a person can connect to, such as a mailbox.
 ///
@@ -38,9 +34,19 @@ pub trait Connector: Send + Sync {
     /// Short words for a person that never repeat a login, an address or an answer of the other system.
     fn explain(&self, err: &ConnectorError) -> &'static str;
 
-    /// If a login has a username.
-    fn usernames(&self) -> Option<&dyn Usernames> {
-        None
+    /// Whether a login has a username. This is known without a login.
+    fn has_username(&self) -> bool {
+        false
+    }
+
+    /// The username in this login, if it has one.
+    fn username(&self, _login: &Login) -> Result<Option<String>, ConnectorError> {
+        Ok(None)
+    }
+
+    /// The same secret for another username. A login without a username stays as it is.
+    fn rename(&self, login: &Login, _username: &str) -> Result<Login, ConnectorError> {
+        Ok(login.clone())
     }
 
     /// If a person can search and import what is in it.
@@ -50,26 +56,6 @@ pub trait Connector: Send + Sync {
 
     /// If it is a password manager.
     fn passwords(&self) -> Option<&dyn Passwords> {
-        None
-    }
-
-    /// If its items can belong to a conversation that somebody can read as a whole.
-    fn threads(&self) -> Option<&dyn Threads> {
-        None
-    }
-
-    /// If myctx can move its mails to an archive.
-    fn moves(&self) -> Option<&dyn Moves> {
-        None
-    }
-
-    /// If myctx can save a new mail there without sending it.
-    fn saves_drafts(&self) -> Option<&dyn SavesDrafts> {
-        None
-    }
-
-    /// If a sync can look for new items on its own.
-    fn finds_new(&self) -> Option<&dyn FindsNew> {
         None
     }
 }

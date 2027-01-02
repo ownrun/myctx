@@ -106,7 +106,9 @@ async fn circle_with_secret_asks_before_opening(
     let restore_tool = json!({ "action": "restore", "circle": circle, "reason": "test" });
     env.tool_err(alice_jwt, "manage_circle", restore_tool.clone(), REFUSED)
         .await?;
-    alice.change(Method::POST, &restore, json!({})).await?;
+    let restored = alice.change(Method::POST, &restore, json!({})).await?;
+    assert_eq!(restored["circle"]["document_count"], 1, "{restored}");
+    assert_eq!(restored["circle"]["file_count"], 0, "{restored}");
     // An owner archives the circle while another one restores it. The question still comes.
     let mut archiving = env.ephemeral_admin_pool.begin().await?;
     sqlx::query("UPDATE context.circles SET archived_at = now() WHERE name = $1")
@@ -359,7 +361,13 @@ async fn run_flow_15a_circles_api(
         .get_json(&format!("/api/content/records/{kid_document_id}"))
         .await?;
     assert_eq!(kid_document["circles"], json!([]), "{kid_document}");
-    assert!(remove_kid_json["circle"].is_object());
+    let circle = &remove_kid_json["circle"];
+    assert_eq!(circle["document_count"], 0, "{circle}");
+    assert!(
+        json_arr(circle, "members")?
+            .iter()
+            .all(|m| m["member"] != env.kid_role)
+    );
 
     // Self-leave by co-owner Bob
     let bob_leave_json = bob
@@ -1065,6 +1073,21 @@ async fn run_flow_15e_document_links_api(
         "not_found",
     )
     .await?;
+
+    // A document has no link to itself, and there is none to remove.
+    let itself = json!({ "to_id": src_id, "relation": "related_to" });
+    for method in [Method::POST, Method::DELETE] {
+        let refused = alice
+            .expect_err(
+                method,
+                &src_links_path,
+                Some(itself.clone()),
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+            )
+            .await?;
+        assert!(refused.to_string().contains("to itself"), "{refused}");
+    }
 
     // 8. Delete outgoing link -> 200 { deleted: true }, repeat -> 404
     assert_eq!(

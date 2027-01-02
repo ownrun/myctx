@@ -11,7 +11,6 @@ use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use myctx_database::Database;
 use myctx_transfers::FileTransfers;
 use tower::Service;
 use tower::limit::ConcurrencyLimitLayer;
@@ -55,7 +54,7 @@ where
     let console = Arc::new(ConsoleState {
         options: options.clone(),
         search,
-        database: database.clone(),
+        database,
         connections,
         oauth,
         connected_accounts,
@@ -64,7 +63,7 @@ where
     let routes = Router::new()
         .merge(sign_in_routes(sign_in.clone()))
         .merge(mcp::router(sign_in, mcp)?)
-        .merge(link_routes(transfers, database, &options))
+        .merge(link_routes(transfers, &options))
         .merge(health::router(ready))
         .merge(icons::router())
         .merge(console::router(console));
@@ -92,10 +91,10 @@ fn sign_in_routes(state: SignInState) -> Router {
 ///
 /// All uploads through links share their slots, at most half as many as there are transfers. So slow ones cannot keep
 /// everybody else from opening a page or getting a file, unless there is only one transfer.
-fn link_routes(transfers: Arc<FileTransfers>, database: Database, options: &HttpOptions) -> Router {
+fn link_routes(transfers: Arc<FileTransfers>, options: &HttpOptions) -> Router {
     let timeout = options.file_request_timeout;
     let upload_slots = (transfers.options().max_concurrent_transfers / 2).clamp(1, 16);
-    let (standard, uploads) = links::split_routers(transfers, database, &options.public_base_url);
+    let (standard, uploads) = links::split_routers(transfers, &options.public_base_url);
     with_limits(standard, 16, timeout).merge(limited(
         uploads,
         upload_slots,
@@ -146,6 +145,7 @@ async fn well_known_cors_middleware(req: Request, next: Next) -> Response {
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
+    use myctx_database::Database;
     use myctx_sealing::Keys;
     use myctx_transfers::FileStore;
     use tokio::net::TcpListener;
@@ -162,14 +162,16 @@ mod tests {
     /// Links of a server that has two transfers at once, so uploads have one. The database never answers.
     async fn links() -> Result<(Router, TcpListener)> {
         let database = TcpListener::bind("127.0.0.1:0").await?;
-        let url = format!("postgres://myctx_mcp:pw@{}/context", database.local_addr()?);
+        let url = format!(
+            "postgres://myctx_runtime:pw@{}/context",
+            database.local_addr()?
+        );
         let pools = lazy_pools(&url)?;
-        let records = Database::new(pools.clone(), Keys::default(), 3);
         let mut files = test_file_options();
         files.max_concurrent_transfers = 2;
         let transfers = FileTransfers::new(
             Arc::new(files),
-            records.clone(),
+            Database::new(pools.clone(), Keys::default(), 3),
             pools,
             Keys::default(),
             FileStore::new(local_files()?.blobs),
@@ -178,7 +180,7 @@ mod tests {
         let options = Arc::make_mut(&mut state.options);
         options.public_base_url = BASE.to_owned();
         options.file_request_timeout = SHORT;
-        let links = link_routes(Arc::new(transfers), records, options);
+        let links = link_routes(Arc::new(transfers), options);
         Ok((links, database))
     }
 

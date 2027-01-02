@@ -9,7 +9,7 @@ use myctx_types::{BlobError, BlobRef, GenerationId, Sha256Hex, StoreName};
 use serde::Serialize;
 use sqlx::{PgExecutor, PgPool, Row as _};
 
-use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
+use crate::database::{check_store_database, connect_same_version, resolve_owner_database_url};
 use crate::owner::{assert_owner, begin_owner_tx};
 
 /// Options for `myctx-mcp verify-blobs`.
@@ -50,7 +50,7 @@ pub async fn validate_all_referenced_encrypted_stores(
 ) -> Result<()> {
     assert_owner(pool)
         .await
-        .context("verify-blobs --all-stores MUST connect as PostgreSQL owner role `context`")?;
+        .context("verify-blobs --all-stores MUST connect as PostgreSQL owner role `myctx_owner`")?;
 
     refuse_unknown_stores(pool, files).await
 }
@@ -104,10 +104,23 @@ pub fn validate_referenced_store_uris(files: &FilesConfig, uris: &[String]) -> R
 /// Verify blobs referenced in `context.blobs` for any encrypted store
 /// (`LocalEncrypted` or `S3Encrypted`).
 ///
-/// Enforces `current_user == 'context'` so Row-Level Security can never hide files.
+/// Enforces `current_user == 'myctx_owner'` so Row-Level Security can never hide files.
 ///
 /// For contents that the store does not have, the audit log gets an entry for each version of a file that uses them.
 pub async fn run_verify_blobs_encrypted(
+    store: &EncryptedStore,
+    pool: &PgPool,
+    opts: VerifyBlobsOptions,
+) -> Result<VerifyBlobsReport> {
+    assert_owner(pool).await?;
+    myctx_database::maintenance::Maintenance::new(pool.clone())
+        .run(myctx_database::maintenance::Operation::Verify, async {
+            Box::pin(claimed(store, pool, opts)).await
+        })
+        .await
+}
+
+async fn claimed(
     store: &EncryptedStore,
     pool: &PgPool,
     opts: VerifyBlobsOptions,
@@ -116,10 +129,10 @@ pub async fn run_verify_blobs_encrypted(
         anyhow::bail!("--sample must be >= 1");
     }
 
-    // Strict RLS guard: verify-blobs must run as table owner `context` so RLS never hides rows.
+    // Strict RLS guard: verify-blobs must run as table owner `myctx_owner` so RLS never hides rows.
     assert_owner(pool)
         .await
-        .context("verify-blobs MUST connect as PostgreSQL owner role `context`")?;
+        .context("verify-blobs MUST connect as PostgreSQL owner role `myctx_owner`")?;
 
     let store_name = store.store_name().as_str();
     let uri_prefix = format!("store:{store_name}/v1/");
@@ -153,6 +166,7 @@ pub async fn run_verify_blobs_encrypted(
     let mut missing = Vec::new();
 
     for row in rows {
+        myctx_database::maintenance::check().await?;
         checked = checked.saturating_add(1);
         let sha256: String = row.get("sha256");
         let uri: String = row.get("uri");
@@ -255,6 +269,7 @@ pub async fn run_verify_blobs_encrypted(
 /// entry.
 async fn log_missing(pool: &PgPool, uris: &[String]) -> Result<()> {
     let mut tx = begin_owner_tx(pool, "verify-blobs").await?;
+    myctx_database::maintenance::lock(&mut tx).await?;
     sqlx::query(
         "SELECT context.log_change(v.record_id, 'MISSING', '{}', v.id)
          FROM context.record_versions v JOIN context.blobs b ON b.sha256 = v.checksum
@@ -283,8 +298,6 @@ pub struct VerifyBlobsArgs {
     /// Fail if any verified blob still uses the specified generation ID
     #[arg(long)]
     forbid_gen: Option<GenerationId>,
-    #[command(flatten)]
-    db: DatabaseUrlArg,
 }
 
 #[derive(Args)]
@@ -304,12 +317,13 @@ pub async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
         headers_only: args.headers_only,
         forbid_gen: args.forbid_gen,
     };
-    let db_url = resolve_owner_database_url(args.db.database_url.as_ref())?;
+    let db_url = resolve_owner_database_url()?;
 
     if let Some(ref raw_store) = args.target.store {
         let store_name = StoreName::parse_strict(raw_store)
             .map_err(|e| anyhow::anyhow!("invalid --store {raw_store:?}: {e}"))?;
-        let mut bundle = Config::load_encrypted_store_for_cli(&store_name, true)?;
+        let (mut bundle, original) = Config::load_encrypted_store_with_database(&store_name, true)?;
+        check_store_database(&db_url, original.as_ref()).await?;
         let identities = bundle.identities.take().with_context(|| {
             format!(
                 "missing age private identities for store {:?} (set MYCTX_STORE_{}_IDENTITIES_FILE or MYCTX_BLOBS_IDENTITIES_FILE)",
@@ -340,35 +354,32 @@ pub async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
 
     // `--all-stores`: verify every configured encrypted store (`LocalEncrypted` and `S3Encrypted`)
     // in deterministic sorted order.
-    let mut config = Config::load_for_blobs_cli(true, None)?;
+    let mut config = Config::load_for_blobs_cli(true)?;
+    check_store_database(&db_url, config.server.db_url.as_ref()).await?;
     let opened = stores::open_encrypted_stores(&config).await?;
     config.secrets.drop_private_keys();
 
     let pool = connect_same_version(&db_url).await?;
-    if let Err(err) = validate_all_referenced_encrypted_stores(&config.files, &pool).await {
-        pool.close().await;
-        return Err(err);
-    }
-    let mut reports = Vec::with_capacity(opened.len());
-    let mut total_checked = 0u64;
-    let mut total_verified = 0u64;
-    let mut total_failed = 0u64;
-    for (_name, store) in &opened {
-        match run_verify_blobs_encrypted(store, &pool, opts.clone()).await {
-            Ok(report) => {
+    let maintenance = myctx_database::maintenance::Maintenance::new(pool.clone());
+    let result = maintenance
+        .run(myctx_database::maintenance::Operation::Verify, async {
+            validate_all_referenced_encrypted_stores(&config.files, &pool).await?;
+            let mut reports = Vec::with_capacity(opened.len());
+            let mut total_checked = 0u64;
+            let mut total_verified = 0u64;
+            let mut total_failed = 0u64;
+            for (_name, store) in &opened {
+                let report = claimed(store, &pool, opts.clone()).await?;
                 total_checked = total_checked.saturating_add(report.checked);
                 total_verified = total_verified.saturating_add(report.verified);
                 total_failed = total_failed.saturating_add(report.failed);
                 reports.push(report);
             }
-            Err(err) => {
-                pool.close().await;
-                return Err(err);
-            }
-        }
-    }
+            Ok((reports, total_checked, total_verified, total_failed))
+        })
+        .await;
     pool.close().await;
-
+    let (reports, total_checked, total_verified, total_failed) = result?;
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({

@@ -762,7 +762,7 @@ mod tests {
          INSERT INTO context.record_members(record_id,user_id,role)
          SELECT r.id,context.resolve_user_id('bob'),'read' FROM context.records r WHERE r.title LIKE 'Review 1%';
          RESET ROLE; ANALYZE context.record_links; ANALYZE context.record_members;
-         SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user",
+         SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_request",
     )
     .await?;
         let mut before = (checks(&mut tx).await?, version_scans(&mut tx).await?);
@@ -887,7 +887,7 @@ mod tests {
         let mut tx = env.begin_vault_tx().await?;
         tx.execute("SELECT context.add_record('document', 'alice', 'Note ' || n) FROM generate_series(1, 300) n")
         .await?;
-        tx.execute("RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL ROLE myctx_user")
+        tx.execute("RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL ROLE myctx_request")
             .await?;
         let calls = "SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_xact_user_functions
                  WHERE funcname IN ('my_record_access', 'may_read', 'person_name', 'record_key')";
@@ -920,7 +920,7 @@ mod tests {
         tx.execute(
         "INSERT INTO context.circles(name) VALUES ('big_circle');
          INSERT INTO context.record_circles(record_id,circle,access) SELECT id,'big_circle','read' FROM context.records;
-         RESET ROLE; ANALYZE context.record_circles; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user",
+         RESET ROLE; ANALYZE context.record_circles; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_request",
     )
     .await?;
         let all = i64::from(DOCUMENTS);

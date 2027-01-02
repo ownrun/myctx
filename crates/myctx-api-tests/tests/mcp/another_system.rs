@@ -1,22 +1,19 @@
-//! A system that is neither a mailbox nor Paperless works too, so nothing outside a connector knows a single system.
+//! A system that is neither a mailbox nor Paperless works too, so only what mailboxes alone can do knows a single system.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use myctx_connector_api::{
-    Asked, Connection, Connector, ConnectorError, Content, Draft, DraftFile, DraftMessage,
-    FindsNew, Found, ItemRef, Items, ListedItem, Login, NewItem, News, Page, Preview, Query,
-    Reason, Settings, Tested, Wish, Wording,
+    Asked, Connection, Connector, ConnectorError, Content, Draft, DraftFile, DraftMessage, ItemRef,
+    Items, ListedItem, Login, Page, Preview, Query, Reason, Settings, Tested, Wish, Wording,
 };
-use myctx_connector_host::accounts::{
-    ConnectedAccountChange, ConnectedAccountRecord, LoginChange, get_user_connected_account,
-};
+use myctx_connector_host::accounts::{ConnectedAccountChange, ConnectedAccountRecord, LoginChange};
 use myctx_connector_host::sync::{ImportOptions, ImportRequest, NoPage};
 use myctx_connector_host::{
-    ConnectedAccountError, ConnectedAccountSyncEngine, Connections, Connectors, EmailFeedRequest,
-    EmailImportStatus, SyncAuditContext,
+    ConnectedAccountSyncEngine, Connections, Connectors, EmailFeedRequest, EmailImportStatus,
+    SyncAuditContext,
 };
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta,
@@ -32,12 +29,11 @@ use myctx_types::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+/// How many notes are in each notebook.
+const WRITTEN: u32 = 3;
+
 /// Notebooks with numbered notes. A note has a picture and no sender, folder or original on a server.
 struct Notebooks {
-    /// How many notes are in each notebook.
-    written: AtomicU32,
-    /// The number of a note that nobody can open at the moment.
-    stuck: AtomicU32,
     /// The notebooks at `SCHOOL` are not there at the moment.
     school_is_closed: AtomicBool,
     /// How often somebody tried to log in at `WRONG_LOGIN`.
@@ -131,12 +127,12 @@ fn draft(
 
 impl Notebooks {
     /// Every call shows the PIN, so the login must open again.
-    fn open(&self, connection: &Connection<'_>) -> Result<(NotebookSettings, u32), ConnectorError> {
+    fn open(&self, connection: &Connection<'_>) -> Result<NotebookSettings, ConnectorError> {
         let Pin { pin } = connection.login.read()?;
         if pin != "1234" {
             return Err(ConnectorError::Invalid("Wrong PIN.".to_owned()));
         }
-        Ok((connection.settings()?, self.written.load(Ordering::SeqCst)))
+        connection.settings()
     }
 }
 
@@ -173,9 +169,9 @@ impl Connector for Notebooks {
         connection: &'a Connection<'a>,
     ) -> BoxFuture<'a, Result<Tested, ConnectorError>> {
         Box::pin(async move {
-            let (_, written) = self.open(connection)?;
+            self.open(connection)?;
             Ok(Tested {
-                document_count: Some(written.into()),
+                document_count: Some(WRITTEN.into()),
                 ..Tested::default()
             })
         })
@@ -186,10 +182,6 @@ impl Connector for Notebooks {
     }
 
     fn items(&self) -> Option<&dyn Items> {
-        Some(self)
-    }
-
-    fn finds_new(&self) -> Option<&dyn FindsNew> {
         Some(self)
     }
 }
@@ -205,7 +197,7 @@ impl Items for Notebooks {
         query: &'a Query,
     ) -> BoxFuture<'a, Result<Page, ConnectorError>> {
         Box::pin(async move {
-            let (settings, written) = self.open(connection)?;
+            let settings = self.open(connection)?;
             if settings.address == SLOW {
                 std::future::pending::<()>().await;
             }
@@ -220,7 +212,7 @@ impl Items for Notebooks {
                 ));
             }
             let written = match &query.after {
-                None => written,
+                None => WRITTEN,
                 Some(last) => serde_json::from_value::<u32>(last.clone()).context("no note")? - 1,
             };
             let rest = written.saturating_sub(u32::try_from(query.limit).context("a long page")?);
@@ -306,46 +298,6 @@ impl Items for Notebooks {
     }
 }
 
-impl FindsNew for Notebooks {
-    fn find_new<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        part: &'a SyncPart,
-        place: Option<&'a Value>,
-    ) -> BoxFuture<'a, Result<News, ConnectorError>> {
-        Box::pin(async move {
-            let (_, written) = self.open(connection)?;
-            let read = place.map_or(Some(0), |place| place["read"].as_u64());
-            let read = read
-                .and_then(|read| u32::try_from(read).ok())
-                .context("not a place in a notebook")?;
-            let connected_account = connection.id;
-            let stuck = self.stuck.load(Ordering::SeqCst);
-            let items = (read + 1..=written)
-                .map(|number| {
-                    let notebook = part.as_str().to_owned();
-                    NewItem {
-                        name: format!("note {number}"),
-                        place: json!({ "read": number }),
-                        open: Box::new(move || {
-                            if number == stuck {
-                                return Err(anyhow::anyhow!("a page is stuck").into());
-                            }
-                            let note = Note { notebook, number };
-                            Ok(Found::Draft(Box::new(draft(connected_account, &note)?)))
-                        }),
-                    }
-                })
-                .collect();
-            Ok(News {
-                items,
-                place: json!({ "read": written }),
-                skipped_oversized: 0,
-            })
-        })
-    }
-}
-
 #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
 fn alice(env: &TestServer) -> Result<AuthUser> {
     Ok(AuthUser {
@@ -421,8 +373,6 @@ async fn connect(
 
 pub async fn notebooks(env: &TestServer) -> Result<()> {
     let notebooks = Arc::new(Notebooks {
-        written: AtomicU32::new(3),
-        stuck: AtomicU32::new(0),
         school_is_closed: AtomicBool::new(true),
         wrong_logins: AtomicUsize::new(0),
     });
@@ -443,7 +393,7 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
         database,
         env.pools.clone(),
         env.keys.clone(),
-        env.transfers.store().clone(),
+        env.file_store(),
         connected_accounts,
     );
     let auth = &alice(env)?;
@@ -502,69 +452,16 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     );
     assert_eq!(hide(&notes, false).await?, [New, Imported, New]);
 
-    // The sync skips the note that is saved already, goes on where it stopped, and takes a note that is new.
-    let sync = async || -> Result<(u32, u32, u32)> {
-        let connected_account =
-            get_user_connected_account(&connections, &auth.caller, connected_account.id)
-                .await?
-                .context("the connected account is gone")?;
-        let outcome = engine
-            .sync_connected_account_record_with_audit(&connected_account, AUDIT)
-            .await?;
-        Ok((
-            outcome.fetched_messages,
-            outcome.imported_documents,
-            outcome.attached_files,
-        ))
-    };
-    assert_eq!(sync().await?, (3, 2, 2));
-    assert_eq!(sync().await?, (0, 0, 0));
-    notebooks.written.store(4, Ordering::SeqCst);
-    assert_eq!(sync().await?, (1, 1, 1));
-    assert_eq!(
-        listed(&engine, auth).await?.1,
-        [Imported, Imported, Imported, Imported]
-    );
-
-    // The second of three new notes fails. The next sync goes on there and takes each note once.
-    notebooks.written.store(7, Ordering::SeqCst);
-    notebooks.stuck.store(6, Ordering::SeqCst);
-    let failed = sync().await.err().context("a stuck page is skipped")?;
-    assert!(
-        matches!(failed.downcast_ref(), Some(ConnectedAccountError::Failed(text)) if !text.contains("stuck")),
-        "{failed:?}"
-    );
-    let saved: String =
-        sqlx::query_scalar("SELECT last_error FROM ingest.connected_accounts WHERE id = $1")
-            .bind(connected_account.id.as_uuid())
-            .fetch_one(&env.ephemeral_admin_pool)
-            .await?;
-    assert!(saved.contains("a page is stuck"), "{saved}");
-    let place: Value =
-        sqlx::query_scalar("SELECT place FROM ingest.sync_places WHERE connected_account_id = $1")
-            .bind(connected_account.id.as_uuid())
-            .fetch_one(&env.ephemeral_admin_pool)
-            .await?;
-    assert_eq!(place, json!({ "read": 5 }));
-    notebooks.stuck.store(0, Ordering::SeqCst);
-    assert_eq!(sync().await?, (2, 2, 2));
-    let titles: Vec<String> = sqlx::query_scalar(
-        "SELECT title FROM context.records WHERE external_key LIKE 'email:' || $1 || ':%' ORDER BY 1",
-    )
-    .bind(connected_account.id.as_uuid().simple().to_string())
-    .fetch_all(&env.ephemeral_admin_pool)
-    .await?;
     let hidden: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM context.record_texts WHERE body LIKE 'Written in %' AND right(body, 1) <> U&'\\FFFD'",
     )
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
     assert_eq!(hidden, 0);
-    let each_once: Vec<_> = (1..=7).map(|number| format!("Note {number}")).collect();
-    assert_eq!(titles, each_once);
+    // Only a mailbox syncs.
+    assert!(!engine.can_sync(KIND));
 
     // A connected account that failed comes back on the next page. Alone it gives no next page, or a caller would never stop.
-    notebooks.written.store(3, Ordering::SeqCst);
     let school = connect(&engine, &connections, auth, ("School", SCHOOL)).await?;
     type NotesAndCursor = (Vec<(ConnectedAccountUuid, String)>, Option<String>);
     let page = async |connected_account_id, cursor, limit| -> Result<NotesAndCursor> {

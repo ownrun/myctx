@@ -2,12 +2,10 @@ use myctx_connector_host::sync::NoPage;
 use myctx_connector_host::{EmailFeedHit, EmailFeedOutcome, EmailFeedRequest};
 use myctx_database::ServiceError;
 use myctx_database::connected_accounts::assistants::MyAccount;
-use myctx_types::{
-    ConnectedAccountStatusFilter, ConnectorKind, ImapFolder, MAX_QUERY_CHARS, SpaceName,
-};
+use myctx_types::{ConnectedAccountStatusFilter, ConnectorKind, ImapFolder, SearchTerm, SpaceName};
 
 use crate::schema::connected_accounts::{
-    ConnectedAccountSearchHit, HitDetails, parse_opt_imap_date_filter, validate_imap_search_term,
+    ConnectedAccountSearchHit, HitDetails, parse_opt_imap_date_filter,
 };
 use crate::schema::search::{
     PlaceToSearch, SearchGroup, SearchHits, SearchInput, SearchPlace, SearchState, SearchedAccount,
@@ -42,7 +40,7 @@ pub(crate) fn account_request(
 ) -> Result<EmailFeedRequest, ServiceError> {
     let request = EmailFeedRequest {
         connected_account_id: Some(account.id),
-        query: validate_imap_search_term(input.query.as_deref(), "query", MAX_QUERY_CHARS)?,
+        query: SearchTerm::of_field("query", input.query.as_deref())?,
         status: input
             .status
             .and_then(ConnectedAccountStatusFilter::into_status),
@@ -59,7 +57,7 @@ pub(crate) fn account_request(
         folder: ImapFolder::try_optional(input.folder.as_deref())?
             .map(|folder| folder.as_part())
             .transpose()?,
-        from: validate_imap_search_term(input.from.as_deref(), "from", 254)?,
+        from: SearchTerm::of_field("from", input.from.as_deref())?,
         since: parse_opt_imap_date_filter(input.since.as_deref(), "since")?,
         before: parse_opt_imap_date_filter(input.before.as_deref(), "before")?,
         ..request

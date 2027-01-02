@@ -2,8 +2,10 @@
 
 use std::time::Duration;
 
+use jiff::Timestamp;
 use myctx_database::ServiceError;
-use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
+use myctx_database::records::files::contents::UploadedFileResult;
+use myctx_database::records::files::place::{UploadPlace, UploadReaders};
 use myctx_database::transfers::links::{LinkAttempt, claim_link, release_attempt, renew_attempt};
 use myctx_database::transfers::multipart::start::LinkClaim;
 use myctx_database::transfers::multipart::{SessionOfLink, find_session_of_link};
@@ -16,8 +18,8 @@ use sha2::{Digest, Sha256};
 use crate::error::{TransferError, UploadError};
 use crate::links::UploadLink;
 use crate::{
-    FileTransfers, MultipartCaller, MultipartInitInput, MultipartInitResponse, Staged, UploadState,
-    UploadToken, parse_expected_sha256,
+    FileTransfers, IncomingFile, MultipartCaller, MultipartInitInput, MultipartInitResponse,
+    ReceivedFile, Staged, UploadState, UploadToken, parse_expected_sha256,
 };
 
 /// Not `Debug`, because the description can be sensitive.
@@ -34,6 +36,27 @@ pub struct LinkMultipartInput {
     expected_sha256: Option<String>,
 }
 
+/// What somebody with a link must know before they choose a file. They did not choose its place.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UploadOffer {
+    /// It becomes a new version of a file that exists.
+    pub replaces: bool,
+    pub readers: UploadReaders,
+    pub expires_at: Timestamp,
+}
+
+/// Why a link takes no file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoUpload {
+    /// There is no such link, or it has expired.
+    Unknown,
+    Published,
+    StartedInParts,
+    NoRetriesLeft,
+    /// The document or file is gone, or the person who made the link may not upload there any more.
+    PlaceGone,
+}
+
 /// An exclusive claim. Only successful publication or multipart initialization consumes it.
 pub struct ReservedUpload<'a> {
     transfers: &'a FileTransfers,
@@ -42,6 +65,35 @@ pub struct ReservedUpload<'a> {
 }
 
 impl FileTransfers {
+    /// Whether a link still takes a file, and who can open the file then. It does not claim the link.
+    pub async fn upload_offer(
+        &self,
+        token: &UploadToken,
+    ) -> Result<Result<UploadOffer, NoUpload>, ServiceError> {
+        let Some(link) = self.links().get_upload(token).await? else {
+            return Ok(Err(NoUpload::Unknown));
+        };
+        match link.state {
+            UploadState::Consumed => return Ok(Err(NoUpload::Published)),
+            UploadState::Multipart => return Ok(Err(NoUpload::StartedInParts)),
+            UploadState::Exhausted => return Ok(Err(NoUpload::NoRetriesLeft)),
+            UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
+        }
+        let readers = match link.place.preflight(&self.database, &link.caller).await {
+            Ok(()) => link.place.readers(&self.database, &link.caller).await,
+            Err(err) => Err(err),
+        };
+        match readers {
+            Ok(readers) => Ok(Ok(UploadOffer {
+                replaces: matches!(link.place, UploadPlace::Replace { .. }),
+                readers,
+                expires_at: link.expires_at,
+            })),
+            Err(ServiceError::NotFound(_)) => Ok(Err(NoUpload::PlaceGone)),
+            Err(err) => Err(err),
+        }
+    }
+
     pub async fn reserve_upload(
         &self,
         token: &UploadToken,
@@ -309,27 +361,30 @@ impl ReservedUpload<'_> {
         &self.link
     }
 
+    /// As [`FileTransfers::begin_upload`], and before it check again that the link may still upload to its place.
+    pub async fn begin_upload(&self) -> Result<IncomingFile<'_>, TransferError> {
+        let UploadLink { place, caller, .. } = &self.link;
+        place.preflight(&self.transfers.database, caller).await?;
+        self.transfers.begin_upload(caller, place).await
+    }
+
+    /// As [`FileTransfers::publish`].
     pub async fn publish(
         &self,
-        filename: String,
+        file: ReceivedFile,
         description: Option<RecordText>,
-        mime_type: String,
-        Staged(blob): Staged,
         default_reason: &'static str,
     ) -> Result<UploadedFileResult, TransferError> {
         let link = &self.link;
+        let description = description
+            .filter(|text| !text.as_ref().expose().trim().is_empty())
+            .unwrap_or_else(|| link.description.clone());
+        let (new, Staged(blob), _slot) = file.into_upload(link.place.clone(), description);
         let result = publish_upload(
             &self.transfers.pools,
             &self.transfers.keys,
             &link.caller.with_reason(link.reason_or(default_reason)),
-            NewContents {
-                place: link.place.clone(),
-                filename,
-                description: description
-                    .filter(|text| !text.as_ref().expose().trim().is_empty())
-                    .unwrap_or_else(|| link.description.clone()),
-                mime_type,
-            },
+            new,
             blob,
             Some(self.attempt),
         )

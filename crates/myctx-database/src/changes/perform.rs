@@ -5,8 +5,8 @@ use myctx_types::{AccountAccess, RecordUuid, ShortDescription, UserId};
 use crate::access::agents;
 use crate::access::agents::limits::{assistant_now, merged};
 use crate::access::assistant_action::{AssistantAction, ShareWith, UnshareWith};
-use crate::access::circles::{self, InviteCircleMemberParams};
-use crate::access::rights::{RecordsToChange, lock_owned};
+use crate::access::circles;
+use crate::access::rights::{ShownRevisions, lock_owned};
 use crate::access::sharing::{AccessChange, FileLeftOut, change_access_in_tx, move_records_in_tx};
 use crate::connected_accounts::assistants::set_assistant_account_in_tx;
 use crate::records::trash::{attached_in_tx, delete_in_tx, delete_version_in_tx};
@@ -30,7 +30,7 @@ pub(super) async fn perform(
     tx: &mut UserTx,
     user: UserId,
     action: &AssistantAction,
-    records: RecordsToChange,
+    records: ShownRevisions,
     trash_days: u16,
 ) -> Result<Outcome, ServiceError> {
     let mut outcome = Outcome::default();
@@ -94,12 +94,7 @@ pub(super) async fn perform(
             member,
             role,
         } => {
-            let params = InviteCircleMemberParams {
-                circle,
-                member,
-                role,
-            };
-            circles::invite_circle_member_in_tx(tx, &params).await?;
+            circles::invite_circle_member_in_tx(tx, &circle, &member, role).await?;
         }
         AssistantAction::SetCircleMemberRole {
             circle,
@@ -119,7 +114,7 @@ pub(super) async fn perform(
             circles::remove_circle_member_in_tx(tx, &circle, &member).await?;
         }
         AssistantAction::LeaveCircle { circle } => {
-            circles::leave_circle_in_tx(tx, circle).await?;
+            circles::leave_circle_in_tx(tx, &circle).await?;
         }
         AssistantAction::RestoreCircle { circle } => {
             circles::set_circle_archived_in_tx(tx, &circle, false).await?;

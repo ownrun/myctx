@@ -32,7 +32,7 @@ DECLARE
   without bigint;
   insert_100 text;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   doc := context.add_record('document', 'ma_mom', 'Diary');
   PERFORM pg_temp.assistant(mom, 'bot');
@@ -47,7 +47,7 @@ BEGIN
     generate_series(1, 2);
   ANALYZE context.audit_log;
 
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   SELECT call_id INTO middle FROM context.assistant_actions(p_limit => 100) ORDER BY call_id LIMIT 1;
   n := pg_temp.rows_read('SELECT * FROM context.assistant_actions(p_limit => 20)');
   IF n > 1000 THEN RAISE EXCEPTION 'FAIL: the first page reads % rows', n; END IF;
@@ -60,7 +60,7 @@ BEGIN
   PERFORM pg_temp.console(mom);
   RESET ROLE;
   without := pg_temp.rows_read(insert_100);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.assistant(mom, 'bot');
   RESET ROLE;
   SELECT max(id) INTO last_entry FROM context.audit_log;

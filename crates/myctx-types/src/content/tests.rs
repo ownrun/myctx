@@ -9,6 +9,18 @@ use crate::macros::assert_enum_roundtrip;
 use crate::storage::UploadFilename;
 
 #[test]
+fn an_expected_revision_is_at_least_1() -> Result<(), ValidationError> {
+    assert_eq!(ExpectedRevision::try_new(1)?.into_inner(), 1);
+    [0, -1, i32::MIN].into_iter().for_each(|wrong| {
+        assert_eq!(
+            ExpectedRevision::try_new(wrong).map_err(|err| err.to_string()),
+            Err(format!("`expected_revision` must be >= 1, not {wrong}."))
+        );
+    });
+    Ok(())
+}
+
+#[test]
 fn content_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
     assert_enum_roundtrip(OriginFilter::VARIANTS)?;
     assert_eq!(

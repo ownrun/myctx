@@ -9,7 +9,7 @@ INSERT INTO context.users (username) VALUES ('l_mom'), ('l_dad'), ('l_lee');
 -- d is an ordinary document and f a file. D and F are the same but sensitive, so there are no words, pages and
 -- vectors of their texts for anybody.
 CREATE TEMP TABLE made (letter text PRIMARY KEY, id uuid) ON COMMIT DROP;
-GRANT SELECT, INSERT ON made TO myctx_user;
+GRANT SELECT, INSERT ON made TO myctx_request;
 
 -- One letter for each thing the caller may do with each record, after a check of the tables.
 CREATE FUNCTION pg_temp.answers() RETURNS text LANGUAGE plpgsql AS $$
@@ -63,12 +63,12 @@ DECLARE
 BEGIN
   INSERT INTO context.embedding_users (user_id, include_files) VALUES (mom, true), (dad, true);
   PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles (name) VALUES ('l_home');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('l_home', dad, 'read');
   RESET ROLE;
   INSERT INTO context.embedding_circles (circle, include_files) VALUES ('l_home', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   FOR item IN SELECT * FROM (VALUES ('d', false), ('D', true)) x (letter, sensitive) LOOP
     id := context.add_record('document', 'l_home', 'Plan ' || item.letter, CASE WHEN item.sensitive THEN '' ELSE long END,
       p_sensitive => item.sensitive, p_sealed => CASE WHEN item.sensitive THEN pg_temp.seal(long) END);
@@ -90,7 +90,7 @@ BEGIN
     SELECT v.id, v.record_id, 'compatible/v1/2/m', 0, 0, 0, 0, 4, ARRAY[1,0]::real[]
     FROM made m JOIN context.record_versions v ON v.record_id = m.id AND v.replaced_at IS NULL;
   INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (mom, aid, 'Helper');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
 
   FOR item IN SELECT * FROM (VALUES
     -- The person in the console, the server without an assistant, and someone without a role or with a lower one.
@@ -120,7 +120,7 @@ BEGIN
     END IF;
     PERFORM set_config('myctx.user_id', item.person::text, true), set_config('myctx.agent_id', item.agent, true),
       set_config('myctx.scopes', item.scopes, true);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     got := pg_temp.answers();
     IF got IS DISTINCT FROM item.expected THEN
       problems := problems || format(E'\n%s, level %s, assistant %s\n  expected %s\n  got      %s',
@@ -133,20 +133,20 @@ BEGIN
   UPDATE context.agents SET level = 'edit', selected_only = true;
   INSERT INTO context.agent_records SELECT mom, aid, m.id FROM made m WHERE letter IN ('d', 'F');
   PERFORM set_config('myctx.agent_id', aid, true), set_config('myctx.scopes', every, true), set_config('myctx.user_id', mom::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   got := pg_temp.answers();
   IF got <> 'f: d:find read change F:find D:' THEN problems := problems || E'\nselected records: ' || got; END IF;
   RESET ROLE;
   DELETE FROM context.agent_records;
   INSERT INTO context.agent_circles VALUES (mom, aid, 'l_home');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   got := pg_temp.answers();
   IF got <> 'f:find read change d:find read change F:find D:find' THEN problems := problems || E'\nselected circle: ' || got; END IF;
 
   -- A record in the trash is gone for everyone. Only its owner in the console reaches it, until the last day.
   RESET ROLE;
   UPDATE context.records SET deleted_at = now(), purge_at = now() + interval '1 day' WHERE records.id IN (SELECT m.id FROM made m);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   FOR item IN SELECT * FROM (VALUES (mom, NULL, 'console:full', true), (dad, NULL, 'console:full', false), (mom, aid, 'console:full', false),
     (mom, NULL, 'context:read,vault:read', false)) c (person, agent, scopes, trash) LOOP
     PERFORM set_config('myctx.user_id', item.person::text, true), set_config('myctx.agent_id', item.agent, true),
@@ -159,7 +159,7 @@ BEGIN
   RESET ROLE;
   UPDATE context.records SET deleted_at = now() - interval '2 days', purge_at = now() - interval '1 second' WHERE deleted_at IS NOT NULL;
   PERFORM set_config('myctx.agent_id', '', true), set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF EXISTS (SELECT FROM made m WHERE context.may_see_trash(m.id)) THEN problems := problems || E'\nthe trash is open after the last day'; END IF;
 
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL:%', problems; END IF;

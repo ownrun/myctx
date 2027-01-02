@@ -18,7 +18,7 @@ use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_config::stores;
 use myctx_config::{Config, EncryptedStoreCliConfig, EncryptedStoreCliTarget, StoreConfig};
 use myctx_test_basics::TestTempDir;
-use myctx_test_database::{begin_role_tx, isolated, replace_db_and_creds};
+use myctx_test_database::{begin_role_tx, isolated};
 use myctx_test_server::fixtures::{
     StoredBlob, attach_stored_file, check_attachment, encryption_toml_block, sha256_hex,
 };
@@ -29,10 +29,10 @@ use crate::cli::cli_with;
 
 // Uses the same PostgreSQL 18 programs as the service, after a change of the generation key and before `gc`.
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL 18, restic and flock"]
+#[ignore = "requires disposable PostgreSQL 18, restic, jq and flock"]
 async fn a_restored_backup_opens_all_files() -> Result<()> {
     Box::pin(isolated(async |db| {
-        db.prepare().await?;
+        let runtime = db.prepare().await?;
         let mom = db.create_user("mom").await?;
         let dir = TestTempDir::new("backed-up")?;
         let name = StoreName::parse_strict("local_enc")?;
@@ -75,6 +75,7 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
         let on_disk = format!(
             r#"
 [server]
+db_url = "{runtime}"
 bind_addr = "127.0.0.1:0"
 public_base_url = "https://ctx.example.com"
 [auth.provider]
@@ -117,7 +118,7 @@ prefix = "prod"
         let before_rotation = stores::open_encrypted_store(&with_first, &identities).await?;
         let store = stores::open_encrypted_store(&load(&toml)?, &identities).await?;
 
-        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_request", mom).await?;
         let document: Uuid =
             sqlx::query_scalar("SELECT context.add_record('document', 'mom', 'Scans')")
                 .fetch_one(&mut *tx)
@@ -167,7 +168,7 @@ prefix = "prod"
         assert!(report.contains("\"migrated\": 1"), "{report}");
 
         db.with_sibling(async |restored_db| {
-            let (source, target) = (db.name.clone(), restored_db.name.clone());
+            let (source, target) = (db.owner_url.clone(), restored_db.name.clone());
             let root =
                 tokio::task::spawn_blocking(move || backup_and_restore(&source, &target, &toml))
                     .await??;
@@ -205,6 +206,9 @@ prefix = "prod"
                 restored_db.owner_url.as_str().into(),
             )?)
             .await?;
+            // A restore has a copy of the backup ticket. Simulate waiting for its expiry in isolation.
+            sqlx::query("UPDATE mcp.maintenance SET expires=clock_timestamp() - interval '1 second' WHERE operation='backup'").execute(&pool).await?;
+            cli_with(restored_db,&[],&["db","maintenance","pause"],None)?;
             let options = VerifyBlobsOptions {
                 forbid_gen: Some(GenerationId::FIRST),
                 ..Default::default()
@@ -235,8 +239,13 @@ fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTemp
 
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let script = project.join("self-hosting/restic/backup.sh");
-    let admin = std::env::var("MYCTX_TEST_ADMIN_URL").context("set MYCTX_TEST_ADMIN_URL")?;
-    let database = replace_db_and_creds(&admin, None, None, source)?;
+    let hook = root.join("mirror");
+    fs::write(
+        &hook,
+        "#!/bin/sh\ntest -s \"$2\" && test -z \"$MYCTX_DATABASE_URL\" && grep -q s3.example.com \"$1\"\n",
+    )?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
     let command = |program: &str| {
         let mut command = Command::new(program);
         command
@@ -245,7 +254,10 @@ fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTemp
             .env("HOME", root.path())
             .env("RESTIC_REPOSITORY", root.join("repository"))
             .env("RESTIC_PASSWORD", "test")
-            .env("PGDATABASE", &database)
+            .env("PGDATABASE", "wrong_database")
+            .env("MYCTX_CONFIG", &config)
+            .env("MYCTX_BACKUP_PAIR", root.join("expected.json"))
+            .env("S3_BACKUP_HOOK", &hook)
             .env("BACKUP_STAGING_DIR", &staging)
             .env("BACKUP_LOCK_FILE", &lock)
             .env("CONFIG_FILE", &config)
@@ -258,7 +270,57 @@ fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTemp
         anyhow::ensure!(status.success(), "{command:?} failed: {status}");
         Ok(())
     };
+    let owner_file = root.join("owner_url");
+    fs::write(&owner_file, source)?;
+    fs::set_permissions(&owner_file, fs::Permissions::from_mode(0o600))?;
     run(command("restic").arg("init"))?;
+    run(command(env!("CARGO_BIN_EXE_myctx"))
+        .env("MYCTX_DATABASE_URL_FILE", &owner_file)
+        .args(["db", "maintenance", "pair"]))?;
+
+    // Reject conflicting defaults before opening either connection. The pairing
+    // and dump cannot silently land on different clusters with the same name.
+    ["PGPORT", "PGHOSTADDR"]
+        .into_iter()
+        .try_for_each(|setting| {
+            let output = command(env!("CARGO_BIN_EXE_myctx"))
+                .env(
+                    "MYCTX_DATABASE_URL",
+                    "postgresql://myctx_owner@db.example/context",
+                )
+                .env(
+                    setting,
+                    if setting == "PGPORT" {
+                        "6543"
+                    } else {
+                        "127.0.0.1"
+                    },
+                )
+                .args(["db", "maintenance", "pair"])
+                .output()?;
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains(setting));
+            anyhow::Ok(())
+        })?;
+
+    // Neither a missing mirror nor an unpaired repository may reach pg_dump.
+    ["S3_BACKUP_HOOK", "RESTIC_REPOSITORY"]
+        .into_iter()
+        .try_for_each(|change| {
+            let mut attempt = command("bash");
+            attempt
+                .env("MYCTX_DATABASE_URL_FILE", &owner_file)
+                .arg(&script);
+            if change == "S3_BACKUP_HOOK" {
+                attempt.env_remove(change);
+            } else {
+                attempt.env(change, root.join("another"));
+            }
+            let output = attempt.output()?;
+            assert!(!output.status.success());
+            assert!(!staging.join("context.dump").exists());
+            anyhow::Ok(())
+        })?;
 
     // The documented way to run maintenance holds the same lock, so there must be no backup.
     let during_maintenance = command("flock")
@@ -277,16 +339,36 @@ fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTemp
         "dumped during maintenance"
     );
 
-    run(command("bash").arg(&script))?;
+    // Capture must not try to unlock the server's connection setting.
+    fs::write(
+        &config,
+        toml.lines()
+            .map(|line| {
+                if line.starts_with("db_url =") {
+                    "db_url = \"sealed:unavailable-to-job\""
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )?;
+    run(command("bash")
+        .env("MYCTX_DATABASE_URL_FILE", &owner_file)
+        .arg(&script))?;
+    // A later attempt saved only the config. Restoring it would lose the dump and stores.
+    run(command("restic")
+        .args(["backup", "--tag", "myctx-pending"])
+        .arg(&config))?;
     let restored = root.join("restored");
     run(command("restic")
-        .args(["restore", "latest", "--target"])
+        .args(["restore", "latest", "--tag", "myctx-complete", "--target"])
         .arg(&restored))?;
     let dump = restored
         .join(staging.strip_prefix("/")?)
         .join("context.dump");
     run(Command::new("bash")
-        .arg(project.join("e2e/restore_pg.sh"))
+        .arg(project.join("crates/myctx-e2e-tests/restore_pg.sh"))
         .arg(
             std::env::var_os("MYCTX_TEST_POSTGRES_CONTAINER")
                 .context("set MYCTX_TEST_POSTGRES_CONTAINER for encrypted restore")?,

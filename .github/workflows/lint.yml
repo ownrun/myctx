@@ -31,10 +31,10 @@ jobs:
         uses: kjanat/actionlint@1a9278318c43b72cdf644214128fb0786d210147 # v1.17
 
       - name: Check shell scripts
-        run: shellcheck .github/release/*.sh demo/preview/*.sh e2e/*.sh
+        run: shellcheck .github/release/*.sh crates/myctx-e2e-tests/*.sh demo/preview/*.sh
 
       - name: Install Biome
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: biome@2.6.12
           fallback: none
@@ -48,7 +48,7 @@ jobs:
           python3 -B -m unittest discover -s self-hosting/installer/tests
 
       - name: Reject AI punctuation and invisible characters
-        uses: ownrun/charlint@956b1bd5d80d2ae6e6d23d651644e1cd00a66f72 # v0.2.0
+        uses: ownrun/charlint@434e6d452db3af4bbd822a477ef734b7adfd6434 # v0.2.0
 
       - name: Check documentation links and headings
         run: |
@@ -121,7 +121,7 @@ jobs:
           toolchain: stable
 
       - name: Install cargo-machete and cargo-deny
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-machete@0.10.1, cargo-deny@0.22.3
 

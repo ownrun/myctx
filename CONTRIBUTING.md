@@ -22,7 +22,7 @@ Follow the [Code of Conduct](CODE_OF_CONDUCT.md), and [report vulnerabilities pr
 
 ## 2. Find the place
 
-All our crates belong in `crates/`, each in a folder with its name. Some still have to move there ([#390](https://github.com/ownrun/myctx/issues/390)).
+All our crates belong in `crates/`, each in a folder with its name.
 
 - **Each crate answers one question.** It is the first line of its `lib.rs` or `main.rs`, and what the crate never knows comes next. [Decision 0021](docs/decisions/0021-crate-layering.md) explains the layers, says who changes which tables, and has [examples](docs/decisions/0021-crate-layering.md#3-where-does-it-go).
 - **A crate uses only crates in the layers below its own,** and may skip layers. [Decision 0021](docs/decisions/0021-crate-layering.md#21-seven-layers) has the layers, and the few arrows that still go to a crate in the same layer. Add no new one. `myctx-web-server` and `myctx-mcp` use only the workflows, the topics of `myctx-database`, its `Caller` and its error, and the types that the browser shares, never the file stores or the keys. No transaction leaves `myctx-database`.

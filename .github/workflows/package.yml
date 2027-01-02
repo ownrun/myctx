@@ -163,7 +163,7 @@ jobs:
           docker compose up -d --wait postgres
           docker compose run --rm admin db migrate
           docker compose run --rm admin db check
-          docker compose up -d --wait myctx worker gc
+          docker compose up -d --wait myctx worker
           curl -fsS http://127.0.0.1:8090/readyz
       - name: Show the logs
         if: failure()

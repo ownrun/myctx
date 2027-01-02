@@ -14,7 +14,7 @@ DECLARE
   file uuid;
   item record;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   file := context.add_record('file', 'e_mom', 'lease', p_mime => 'text/plain', p_checksum => pg_temp.blob('one'));
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (file, lee, 'read');
@@ -50,7 +50,7 @@ BEGIN
         SELECT item.person, file, current_setting('myctx.agent_id'), item.approved, item.approved, now()
         WHERE item.approved IS NOT NULL;
     END IF;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     PERFORM pg_temp.same(item.who, (SELECT string_agg(n::text, ' ' ORDER BY n)
       FROM generate_series(1, 5) n, context.earlier_version(file, n)), item.versions);
     RESET ROLE;

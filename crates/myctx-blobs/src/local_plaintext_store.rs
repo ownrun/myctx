@@ -134,36 +134,50 @@ impl LocalPlaintextBlobStore {
         {
             return Ok(false);
         }
-        let moved = self.tmp_dir().join(format!("{}.part", Uuid::now_v7()));
-        match tokio::fs::rename(&path, &moved).await {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                // The folder for the move can be missing too.
-                return match tokio::fs::try_exists(&path).await {
-                    Ok(false) => Ok(true),
-                    _ => Err(BlobError::Io(e)),
-                };
+        let moved = self.tmp_dir().join(format!("{}.gc", Uuid::now_v7()));
+        let key = blob.blob_ref.to_uri();
+        let request = crate::gc::Request::start(
+            crate::gc::journal(),
+            serde_json::json!({(key.clone()):{"path":path,"moved":moved,"modified":listed_at}}),
+        )
+        .await?;
+        let result = tokio::time::timeout(Duration::from_secs(90), async {
+            match tokio::fs::rename(&path, &moved).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    // The folder for the move can be missing too.
+                    return match tokio::fs::try_exists(&path).await {
+                        Ok(false) => Ok(true),
+                        _ => Err(BlobError::Io(e)),
+                    };
+                }
+                Err(e) => return Err(BlobError::Io(e)),
             }
-            Err(e) => return Err(BlobError::Io(e)),
-        }
-        let written = tokio::fs::symlink_metadata(&moved)
-            .await
-            .and_then(|meta| meta.modified())
-            .map_err(BlobError::Io)?;
-        if written <= listed_at {
-            tokio::fs::remove_file(&moved)
+            let written = tokio::fs::symlink_metadata(&moved)
+                .await
+                .and_then(|meta| meta.modified())
+                .map_err(BlobError::Io)?;
+            if written <= listed_at {
+                tokio::fs::remove_file(&moved)
+                    .await
+                    .map_err(BlobError::Io)?;
+                return Ok(true);
+            }
+            tokio::fs::rename(&moved, &path)
                 .await
                 .map_err(BlobError::Io)?;
-            return Ok(true);
+            // After a power cut it could be in `.tmp` again, where it is lost.
+            if let Some(dir) = path.parent() {
+                sync_dir_async(dir.to_path_buf()).await?;
+            }
+            Ok(false)
+        })
+        .await
+        .context("file removal timed out. Run myctx db maintenance status")?;
+        if result.is_ok() || matches!(tokio::fs::try_exists(&moved).await, Ok(false)) {
+            request.finish(vec![key]).await?;
         }
-        tokio::fs::rename(&moved, &path)
-            .await
-            .map_err(BlobError::Io)?;
-        // After a power cut it could be in `.tmp` again, where it is lost.
-        if let Some(dir) = path.parent() {
-            sync_dir_async(dir.to_path_buf()).await?;
-        }
-        Ok(false)
+        result
     }
 
     fn sha256_dir(&self) -> PathBuf {

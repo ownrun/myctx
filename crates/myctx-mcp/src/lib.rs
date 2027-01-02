@@ -1168,9 +1168,9 @@ mod tests {
     #[tokio::test]
     async fn server_info_exposes_brand_title_and_png_svg_icons() -> anyhow::Result<()> {
         let main_pool =
-            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
+            PgPoolOptions::new().connect_lazy("postgres://myctx_runtime:pw@127.0.0.1/context")?;
         let file_pool =
-            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
+            PgPoolOptions::new().connect_lazy("postgres://myctx_runtime:pw@127.0.0.1/context")?;
         let pools = DbPools::from_pools(
             main_pool,
             file_pool,
@@ -1181,7 +1181,7 @@ mod tests {
         let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
             blob_dir.path().to_path_buf(),
         )?);
-        let deps = deps_with(&pools, blobs);
+        let deps = deps_with(&pools, blobs.clone());
         let server = MyctxMcpServer::new(deps.clone());
         let legacy = server.tool_list(None, None)?;
         assert_eq!(legacy.tools.len(), 12);
@@ -1194,7 +1194,7 @@ mod tests {
         let request = PaginatedRequestParams::default().with_cursor(Some("invalid".into()));
         assert!(server.tool_list(Some(&request), None).is_err());
 
-        let server_all = MyctxMcpServer::new(with_accounts(deps, pools));
+        let server_all = MyctxMcpServer::new(with_accounts(deps, pools, blobs));
         assert_eq!(server_all.tool_router.list_all().len(), 19);
 
         let info = server.get_info();
@@ -1234,7 +1234,7 @@ mod tests {
     ) -> anyhow::Result<()> {
         let blob_dir = tempfile::tempdir()?;
         let pool =
-            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
+            PgPoolOptions::new().connect_lazy("postgres://myctx_runtime:pw@127.0.0.1/context")?;
         let pools = DbPools::from_pools(
             pool.clone(),
             pool,

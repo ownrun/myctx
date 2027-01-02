@@ -3,7 +3,7 @@
 //! Never knows: What an object is for, or which file it belongs to.
 //!
 //! [`S3Client`] signs each request and sends it to one bucket. The caller names an object by its full key. A request that
-//! failed for a moment is sent again. A part that comes as a stream, and the request that completes an upload, are sent
+//! failed for a moment is sent again. A streamed part, a completion and each maintenance deletion are sent
 //! only once. A write with a condition is not sent again if S3 may have done it already. The caller then has to look
 //! what happened, or try again. An answer that S3 may not give, such as another range than the one asked for, is an
 //! error.

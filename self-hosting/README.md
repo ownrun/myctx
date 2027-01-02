@@ -11,7 +11,7 @@ Start with the [installation guide](../docs/server-installation.md). Use templat
 - [Without a checkout](installer/README.md): an installer for a Linux server, cloud-init, and templates for Dokploy, Coolify and Railway
 - [Docker Compose](../docs/server-installation.md#generate-the-local-files) (recommended): [prepare.py](docker/prepare.py), [docker-compose.yml](docker/docker-compose.yml), [init-db.sh](docker/init-db.sh), [Dockerfile](docker/Dockerfile)
 - [NixOS with Compose](../docs/server-installation.md#nixos-host): [host.nix](nixos/host.nix)
-- [Linux with systemd](../docs/server-installation.md#linux-with-systemd): [config.toml](config.toml), [myctx.service](systemd/myctx.service), daily [myctx-gc.service](systemd/myctx-gc.service) and [timer](systemd/myctx-gc.timer)
+- [Linux with systemd](../docs/server-installation.md#linux-with-systemd): [config.toml](config.toml), [myctx.service](systemd/myctx.service)
 
 <a name="connect-the-surrounding-services"></a>
 

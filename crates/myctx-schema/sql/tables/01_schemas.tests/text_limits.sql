@@ -22,15 +22,15 @@ DECLARE
   v_hash       text := repeat('a', 64);
   v_dek        bytea := decode(repeat('00', 72), 'hex');
 BEGIN
-  -- 1. Helper privileges: granted to myctx_user (and inherited by myctx_user), denied to PUBLIC & myctx_mcp.
+  -- 1. Helper privileges: granted to myctx_request (and inherited by myctx_request), denied to PUBLIC & myctx_runtime.
   ASSERT NOT pg_catalog.has_function_privilege('public', 'context.valid_tags(text[])', 'EXECUTE'),
     'PUBLIC must not execute context.valid_tags';
-  ASSERT NOT pg_catalog.has_function_privilege('myctx_mcp', 'context.valid_tags(text[])', 'EXECUTE'),
-    'myctx_mcp must not execute context.valid_tags';
-  ASSERT pg_catalog.has_function_privilege('myctx_user', 'context.valid_tags(text[])', 'EXECUTE'),
-    'myctx_user must execute context.valid_tags';
-  ASSERT pg_catalog.has_function_privilege('myctx_user', 'context.valid_tags(text[])', 'EXECUTE'),
-    'myctx_user must execute context.valid_tags';
+  ASSERT NOT pg_catalog.has_function_privilege('myctx_runtime', 'context.valid_tags(text[])', 'EXECUTE'),
+    'myctx_runtime must not execute context.valid_tags';
+  ASSERT pg_catalog.has_function_privilege('myctx_request', 'context.valid_tags(text[])', 'EXECUTE'),
+    'myctx_request must execute context.valid_tags';
+  ASSERT pg_catalog.has_function_privilege('myctx_request', 'context.valid_tags(text[])', 'EXECUTE'),
+    'myctx_request must execute context.valid_tags';
 
   SELECT array_agg('tag-' || lpad(g::text, 2, '0') ORDER BY g) INTO v_50_tags FROM generate_series(1, 50) g;
   SELECT array_agg('tag-' || lpad(g::text, 2, '0') ORDER BY g) INTO v_51_tags FROM generate_series(1, 51) g;
@@ -61,8 +61,8 @@ BEGIN
   ASSERT NOT context.valid_tags(ARRAY['ok', NULL]), 'NULL tag element must fail';
   ASSERT NOT context.valid_tags(ARRAY[['a'], ['b']]), '2-D tags array must fail';
 
-  -- 3. Valid boundary writes under runtime capability role myctx_user.
-  SET LOCAL ROLE myctx_user;
+  -- 3. Valid boundary writes under runtime capability role myctx_request.
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.user_id', v_max_uid::text, true);
 
@@ -213,11 +213,11 @@ BEGIN
     ASSERT v_state = '23514', format('bad sync_places.part %L must fail check_violation', v_bad);
   END LOOP;
 
-  -- 8. mcp.blob_uploads.filename valid edge cases and CHECK rejections as myctx_mcp.
+  -- 8. mcp.blob_uploads.filename valid edge cases and CHECK rejections as myctx_runtime.
   RESET ROLE;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   PERFORM pg_catalog.set_config('myctx.scopes', '', true);
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
 
   INSERT INTO mcp.blob_uploads (
     user_id, actor, space, document_id, store_name, store_id, blob_id, s3_key,

@@ -4,8 +4,8 @@ use core::fmt;
 use jiff::Timestamp;
 use myctx_sealing::Keys;
 use myctx_types::{
-    RecordKind, RecordLevel, RecordPrefix, RecordText, RecordTitle, RecordUuid, SpaceName, Tag,
-    UploadFilename, Username, VersionUuid,
+    ExpectedRevision, RecordKind, RecordLevel, RecordPrefix, RecordText, RecordTitle, RecordUuid,
+    SpaceName, Tag, UploadFilename, Username, VersionUuid,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -77,7 +77,7 @@ impl UploadPlace {
 #[derive(Debug, Clone, Copy)]
 pub struct FileToReplace {
     pub file: RecordUuid,
-    revision: i32,
+    revision: ExpectedRevision,
 }
 
 impl FileToReplace {
@@ -87,7 +87,10 @@ impl FileToReplace {
     ) -> Result<Option<Self>, ServiceError> {
         match (file, revision) {
             (None, None) => Ok(None),
-            (Some(file), Some(revision)) => Ok(Some(Self { file, revision })),
+            (Some(file), Some(revision)) => Ok(Some(Self {
+                file,
+                revision: ExpectedRevision::try_new(revision)?,
+            })),
             _ => Err(ServiceError::Invalid(
                 "`replace_file_id` and `expected_revision` belong together.".into(),
             )),
@@ -100,13 +103,20 @@ impl FileToReplace {
 pub struct PlaceRequest {
     pub space: Option<SpaceName>,
     pub prefix: Option<RecordPrefix>,
-    pub sensitive: bool,
+    /// `None` if the caller did not say it. Only a new file takes an answer.
+    pub sensitive: Option<bool>,
     pub attach_to: Option<RecordUuid>,
     pub details: NewFileDetails,
     pub replace: Option<FileToReplace>,
 }
 
 impl PlaceRequest {
+    /// As [`UploadPlace::check_description`], before the place is known. Otherwise an assistant would first ask the
+    /// person to allow a change that is refused anyway.
+    pub fn check_description(&self, given: &RecordText) -> Result<(), ServiceError> {
+        check_description(self.replace.is_some(), given)
+    }
+
     /// Check that the caller may upload there, before any bytes are read. A new file goes to the personal space if
     /// no other was given, also when it is attached to a shared document, because attaching shares nothing. It gets
     /// the prefix of its document if both are in the same space.
@@ -157,7 +167,7 @@ impl PlaceRequest {
                         .into(),
                 ));
             }
-            if self.sensitive {
+            if self.sensitive.is_some() {
                 return Err(ServiceError::Invalid(
                     "A new version stays as sensitive as the file is. Leave out `sensitive`."
                         .into(),
@@ -165,7 +175,7 @@ impl PlaceRequest {
             }
             require_edit(tx, file, RecordKind::File).await?;
             let current = current_file(tx, file.into_uuid()).await?;
-            if revision != current.revision {
+            if revision.into_inner() != current.revision {
                 return Err(file_replaced());
             }
             return UploadPlace::Replace {
@@ -187,7 +197,8 @@ impl PlaceRequest {
             .as_ref()
             .filter(|document| document.space.as_str() == place)
             .map(|document| document.prefix.clone());
-        let sensitive = self.sensitive || document.is_some_and(|document| document.only_sensitive);
+        let sensitive = self.sensitive == Some(true)
+            || document.is_some_and(|document| document.only_sensitive);
         UploadPlace::New {
             prefix: self.prefix.or(beside).unwrap_or_default(),
             sensitive,
@@ -241,14 +252,20 @@ impl UploadPlace {
         })
     }
 
+    /// A new version keeps the description of the file, so it refuses another one and does not drop it.
+    pub fn check_description(&self, given: &RecordText) -> Result<(), ServiceError> {
+        check_description(matches!(self, Self::Replace { .. }), given)
+    }
+
     /// A description as the database keeps it until the file exists: readable, or encrypted for a sensitive file. A new
-    /// version has none, because it keeps the one of the file. `file` stands for the file.
+    /// version takes none. `file` stands for the file.
     pub fn store_description(
         &self,
         description: RecordText,
         file: VersionUuid,
         keys: &Keys,
     ) -> Result<StoredText, ServiceError> {
+        self.check_description(&description)?;
         Ok(match self {
             Self::New {
                 sensitive: true, ..
@@ -348,6 +365,16 @@ pub struct UploadReaders {
     pub people: Vec<Username>,
     /// People from circles that the uploader is not in.
     pub others: i64,
+}
+
+fn check_description(replaces: bool, given: &RecordText) -> Result<(), ServiceError> {
+    if replaces && !given.as_ref().expose().trim().is_empty() {
+        return Err(ServiceError::Invalid(
+            "A new version keeps the description of the file. Change the description on its own."
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 fn unavailable() -> ServiceError {
@@ -535,7 +562,7 @@ mod tests {
     async fn the_place_on_a_document_needs_two_queries() -> anyhow::Result<()> {
         isolated(async |db| {
             let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
-            let mut tx = begin_role_tx(&db.admin, "myctx_user", alice).await?;
+            let mut tx = begin_role_tx(&db.admin, "myctx_request", alice).await?;
             let document: uuid::Uuid =
                 sqlx::query_scalar("SELECT context.add_record('document', 'alice', 'Trip')")
                     .fetch_one(&mut *tx)

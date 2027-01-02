@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use http::StatusCode;
 use myctx_database::access::MemberOrder;
-use myctx_database::records::documents::{DocumentLookup, GetDocumentParams, get_document_detail};
+use myctx_database::records::documents::{DocumentLookup, GetDocumentParams, open_document};
 use myctx_database::records::files::load_file;
 use myctx_database::search::documents::SearchDocumentsQuery;
 use myctx_database::search::lists::{ListQuery, RecordFilter};
@@ -1081,7 +1081,10 @@ pub async fn lists_hide_sensitive_descriptions(env: &TestServer) -> Result<()> {
         member_order: MemberOrder::UsernameAsc,
         include_links: false,
     };
-    let mut files = get_document_detail(&database, &caller, params).await?.files;
+    let mut files = open_document(&database, &caller, params)
+        .await?
+        .record
+        .files;
     files.sort_unstable_by(|a, b| a.filename.cmp(&b.filename));
     let descriptions: Vec<_> = files
         .iter()

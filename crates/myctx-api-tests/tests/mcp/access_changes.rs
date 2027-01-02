@@ -478,9 +478,9 @@ pub async fn a_call_that_changes_little(env: &TestServer) -> Result<()> {
         .add_document(env.alice_id, "family", "Rent", false)
         .await?;
     let here = add(env, RecordKind::Document, "Alarm").await?;
-    let old = async |id| {
+    let other = async |id| {
         let now = alice.get_json(&path(id)).await?["revision"].as_i64();
-        anyhow::Ok(json!(now.context("revision")? - 1))
+        anyhow::Ok(json!(now.context("revision")? + 1))
     };
     let space = "/api/content/records/space";
     let body = |shown: Value| {
@@ -488,7 +488,7 @@ pub async fn a_call_that_changes_little(env: &TestServer) -> Result<()> {
         body["expected_revisions"] = shown;
         anyhow::Ok(body)
     };
-    let shown = json!({ there.to_string(): old(there).await? });
+    let shown = json!({ there.to_string(): other(there).await? });
     alice
         .expect_err(
             Method::PUT,
@@ -499,8 +499,21 @@ pub async fn a_call_that_changes_little(env: &TestServer) -> Result<()> {
         )
         .await?;
     assert_ne!(alice.get_json(&path(here)).await?["space"], "family");
+    let never = json!({ there.to_string(): 0 });
+    let refused = alice
+        .expect_err(
+            Method::PUT,
+            space,
+            Some(body(never)?),
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+        )
+        .await?;
+    let message = json_str(&refused["error"], "message")?;
+    assert!(message.contains("`expected_revisions`"), "{message}");
     alice.change(Method::PUT, space, body(json!({}))?).await?;
-    let shown = json!({ there.to_string(): old(there).await?, here.to_string(): old(here).await? });
+    let shown =
+        json!({ there.to_string(): other(there).await?, here.to_string(): other(here).await? });
     let again = body(shown)?;
     let again = alice.put_json(space, again, StatusCode::OK).await?;
     assert_eq!(again["records"][0]["changed"], false, "{again}");

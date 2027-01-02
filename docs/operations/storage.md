@@ -61,7 +61,7 @@ After an interrupted `init` or a lost snippet:
 
 ## 4. Maintenance
 
-Never overlap maintenance with [backups](backup-and-restore.md#back-up-the-instance) or garbage collection. The daily `myctx gc` collects garbage too, so stop [its service or timer](../operations.md#background-jobs) first. People can keep uploading files during garbage collection.
+PostgreSQL coordinates file moves, verification, upload expiry, [backups](backup-and-restore.md#back-up-the-instance) and garbage collection. A busy manual command names the conflicting operation. Keep changes to keys and configuration outside the backup window. People can keep uploading files during garbage collection.
 
 <a name="change-recipients"></a>
 
@@ -120,9 +120,9 @@ Lost, with no evidence of disclosure:
 
 ### 4.4 Migrate, verify, collect
 
-As the [database owner](../operations.md#run-administration-commands), outside backup and key-maintenance windows:
+Run moves and verification as the [database owner](../operations.md#run-administration-commands). Use `myctx_runtime` for collection. Keep key changes outside these operations.
 
-- `myctx migrate-blobs` copies stored contents to another store, and the files then use the new copy. `--verify` reads it back. The old copies stay until the next `gc-blobs` or daily `gc`. Until then, you can still migrate back. Stop the daily one first if you want to keep that choice for longer. Keep both stores configured as long as files or copies are in them.
+- `myctx migrate-blobs` copies contents to another store. Each move and generation change reads back the destination and checks the plaintext checksum and size before changing the address. `--verify` is accepted and `--no-verify` is refused. For a longer rollback window, set `clean_up = false` under `[worker]` on all workers and avoid manual clean-up. Keep both stores configured.
 - <a name="move-files-out-of-the-database"></a>**Move small files that older versions kept in PostgreSQL yourself.** Nothing does it for you. They still open, but are not encrypted in the database. The first command only counts them, as `total_candidates`. If that is 0, you are done. Make a [backup](backup-and-restore.md#back-up-the-instance) before the second one, because you cannot move them back. Replace `STORE` with the name of your store.
 
   ```sh

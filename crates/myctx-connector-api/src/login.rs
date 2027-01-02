@@ -32,13 +32,6 @@ impl Login {
     }
 }
 
-pub trait Usernames {
-    fn name(&self, login: &Login) -> Result<String, ConnectorError>;
-
-    /// The same secret for another username.
-    fn rename(&self, login: &Login, name: &str) -> Result<Login, ConnectorError>;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

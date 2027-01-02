@@ -609,19 +609,42 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
     let before = counts();
     let (asked, page, again) = ask_for(1).await?;
     let ask_phone = format!("{page}/phone");
+    let question = alice.get_json(&page).await?;
     assert_eq!(
-        alice.get_json(&page).await?["password"],
+        question["password"],
         json!({
             "connected_account": "Passwords", "item": "Example shop", "username": "alice@example.com",
             "key": "password", "label": null
         })
     );
-    env.tool_err(&jwt, get, again.clone(), "PERSON_REQUIRED")
+    let pending = env
+        .tool_err(&jwt, get, again.clone(), "PERSON_REQUIRED")
         .await?;
+    assert_eq!(pending, asked);
+    assert_eq!(
+        pending["error"]["message"],
+        "Nothing happened yet, because only the person can allow this. Give them `approval_url`. When they allow it there, the server does it. Do not poll. After they answer, repeat this call with `request_id` to get the result."
+    );
+    let id = json_str(&question, "id")?;
+    let agent = json_str(&question, "agent_id")?;
+    let url = env.url(&format!("/a/{id}"));
+    assert_eq!(
+        pending["error"]["details"],
+        json!({ "request_id": id, "approval_url": url, "ends_at": json_str(&question, "answer_until")? })
+    );
     no_phone(&ask_phone).await?;
     alice.answer_change(&asked, true).await?;
-    env.tool_err(&jwt, get, again.clone(), "PERSON_REQUIRED")
+    let allowed = env
+        .tool_err(&jwt, get, again.clone(), "PERSON_REQUIRED")
         .await?;
+    assert_eq!(
+        allowed["error"]["message"],
+        "The person allowed it, but no request waits on their phone. Give them `approval_url`, where they ask the phone again. After they approved there, repeat this call with `request_id`."
+    );
+    assert_eq!(
+        allowed["error"]["details"],
+        json!({ "request_id": id, "approval_url": url })
+    );
     let question = alice.get_json(&page).await?;
     assert_eq!(question["allowed"], true, "{question}");
     let bob = env.bob_web().await?;
@@ -680,7 +703,10 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
     };
     let old = env.tool_err(&jwt, get, again, "PERSON_REQUIRED");
     let (old, ()) = tokio::try_join!(old, replace)?;
-    assert!(old.to_string().contains("has not approved"), "{old}");
+    assert_eq!(
+        old["error"]["message"],
+        "The person allowed it, but has not approved it on their phone yet. Do not poll. After they did, repeat this call with `request_id`."
+    );
 
     // The request ends before the server reads the secret, so it stays used if that fails.
     let (ask_phone, again) = allow(6).await?;
@@ -771,16 +797,35 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
 
     // A no counts for this item, on the phone and on the page.
     let (ask_phone, again) = allow(3).await?;
-    env.tool_err(&jwt, get, again.clone(), "REQUEST_DENIED")
+    let on_phone = env
+        .tool_err(&jwt, get, again.clone(), "REQUEST_DENIED")
         .await?;
+    assert_eq!(
+        on_phone["error"]["message"],
+        "The person said no on their phone. Do not ask about this item again, unless they tell you to."
+    );
+    assert!(on_phone["error"].get("details").is_none());
     let denied = counts();
-    env.tool_err(&jwt, get, again, "REQUEST_DENIED").await?;
-    env.tool_err(&jwt, get, secret_of(connected_account, 3), "REQUEST_DENIED")
+    let later = env.tool_err(&jwt, get, again, "REQUEST_DENIED").await?;
+    assert_eq!(
+        later["error"]["message"],
+        "The person said no. Do not ask about this again before `ends_at`, unless they say that they let you ask again at `console_url`."
+    );
+    let details = &later["error"]["details"];
+    json_str(details, "ends_at")?.parse::<jiff::Timestamp>()?;
+    assert_eq!(
+        details["console_url"],
+        env.url(&format!("/?tab=agents&agent={agent}"))
+    );
+    let repeated = env
+        .tool_err(&jwt, get, secret_of(connected_account, 3), "REQUEST_DENIED")
         .await?;
+    assert_eq!(repeated, later);
     no_phone(&ask_phone).await?;
     let (asked, page, again) = ask_for(5).await?;
     alice.answer_change(&asked, false).await?;
-    env.tool_err(&jwt, get, again, "REQUEST_DENIED").await?;
+    let on_page = env.tool_err(&jwt, get, again, "REQUEST_DENIED").await?;
+    assert_eq!(on_page["error"]["message"], later["error"]["message"]);
     no_phone(&format!("{page}/phone")).await?;
     assert_eq!(counts(), denied);
 
@@ -841,15 +886,26 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
     assert_eq!(counts().1, polls);
 
     // What the list does not have any more can only be denied, also if the page was open before.
-    alice
-        .post_status(&ask_phone, phone.clone(), StatusCode::CONFLICT)
-        .await?;
-    alice
-        .post_status(&open, json!({ "seen": seen }), StatusCode::CONFLICT)
-        .await?;
+    for (path, body) in [
+        (&ask_phone, phone.clone()),
+        (&open, json!({ "seen": seen })),
+    ] {
+        let conflict = alice.post_json(path, body, StatusCode::CONFLICT).await?;
+        assert_eq!(conflict["error"]["code"], "conflict");
+        assert_eq!(
+            conflict["error"]["message"],
+            "The item changed since the assistant asked. The assistant has to ask again."
+        );
+    }
     let question = alice.get_json(&open).await?;
     assert_eq!(question["password"], Value::Null, "{question}");
     assert_eq!(question["change"]["seen"], Value::Null, "{question}");
+    assert_eq!(
+        question["change"]["effects"],
+        json!([
+            "The item changed since the assistant asked, the list of your password manager does not have it any more, or Bitwarden asks for your master password before it shows it. The assistant has to ask again. If you deny this, it cannot ask about this item for a day."
+        ])
+    );
     alice.post_json(&open, json!({}), StatusCode::OK).await?;
     read_list().await?;
     lost().await?;
@@ -867,10 +923,6 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
         .await?;
     let (ask_phone, again) = allow(1).await?;
     let polls = counts().1;
-    let agent: String =
-        sqlx::query_scalar("SELECT agent_id FROM context.agents WHERE client_id = 'app'")
-            .fetch_one(&env.ephemeral_admin_pool)
-            .await?;
     let own = format!("{one}/assistants/{agent}");
     for access in ["ask", "allow"] {
         let access = json!({ "access": access });

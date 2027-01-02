@@ -13,6 +13,8 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::sharing::result_of;
+
 /// SQL-Managed Circles, Joint Ownership & Fine-Grained Document ACLs
 pub async fn circles_and_acls(
     env: &TestServer,
@@ -132,7 +134,13 @@ pub async fn circles_and_acls(
             }),
         )
         .await?;
-    assert_eq!(json_arr(&inv_kid, "members")?.len(), 3);
+    let members = json_arr(&inv_kid, "members")?;
+    assert_eq!(members.len(), 3);
+    assert!(
+        members
+            .iter()
+            .any(|m| m["member"] == env.kid_role && m["role"] == "read")
+    );
 
     // Co-owner protection
     env.tool_err(
@@ -219,6 +227,8 @@ pub async fn circles_and_acls(
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
     assert_eq!(members, 2);
+    let removed = result_of(env, alice_jwt, "manage_circle", &refused).await?;
+    assert_eq!(removed, json!({ "allowed": true, "records": [] }));
 
     // Joint ownership: bob keeps owner access even when `parents` is archived
     let auto_co_document = env
@@ -289,6 +299,9 @@ pub async fn circles_and_acls(
         )
         .await?;
     assert!(parents_restored["archived_at"].is_null());
+    assert_eq!(parents_restored["circle"], "parents");
+    assert_eq!(parents_restored["description"], "Parents joint documents");
+    assert_eq!(json_arr(&parents_restored, "members")?.len(), 2);
 
     // Voluntary circle `leave` succeeds when another owner remains
     env.tool_ok(
@@ -323,6 +336,8 @@ pub async fn circles_and_acls(
         .tool_err(bob_jwt, "manage_circle", leave.clone(), "PERSON_REQUIRED")
         .await?;
     env.bob_web().await?.answer_change(&refused, true).await?;
+    let left = result_of(env, bob_jwt, "manage_circle", &refused).await?;
+    assert_eq!(left, json!({ "allowed": true, "records": [] }));
     env.tool_err(bob_jwt, "manage_circle", leave, "NOT_FOUND")
         .await?;
 
@@ -1751,6 +1766,17 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     assert_eq!(ex_in[0]["id"], dossier_id);
     assert_eq!(ex_in[0]["relation"], "related_to");
 
+    for action in ["link", "unlink"] {
+        let itself = json!({
+            "action": action, "from_id": dossier_id, "to_id": dossier_id, "relation": "related_to",
+            "reason": "test"
+        });
+        let refused = env
+            .tool_err(alice_jwt, "manage_record_links", itself, "INVALID_INPUT")
+            .await?;
+        assert!(refused.to_string().contains("to itself"), "{refused}");
+    }
+
     // 12.3 Two-sided privacy-safe RLS on get_record & context.audit_log
     env.tool_ok(
         alice_jwt,
@@ -1936,7 +1962,7 @@ async fn verify_private_link_audit_visibility(
             "Alice must see both audit_log rows for her private document links",
         ),
     ] {
-        let mut tx = begin_role_tx(pool, "myctx_user", uid).await?;
+        let mut tx = begin_role_tx(pool, "myctx_request", uid).await?;
         let cnt: i64 = sqlx::query_scalar(query)
             .bind(alice_priv_link_uuid)
             .fetch_one(&mut *tx)

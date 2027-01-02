@@ -39,10 +39,10 @@ BEGIN
   IF statement IS NOT NULL THEN EXECUTE statement; END IF;
 
   FOREACH name IN ARRAY ours LOOP
-    EXECUTE format('REVOKE ALL ON SCHEMA %I FROM public, myctx_user, myctx_mcp', name);
-    EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM public, myctx_user, myctx_mcp', name);
-    EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM public, myctx_user, myctx_mcp', name);
-    EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA %I FROM public, myctx_user, myctx_mcp', name);
+    EXECUTE format('REVOKE ALL ON SCHEMA %I FROM public, myctx_request, myctx_runtime', name);
+    EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM public, myctx_request, myctx_runtime', name);
+    EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM public, myctx_request, myctx_runtime', name);
+    EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA %I FROM public, myctx_request, myctx_runtime', name);
   END LOOP;
 END;
 $$;

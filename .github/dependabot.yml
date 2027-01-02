@@ -32,7 +32,8 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: "docker-compose"
-    directories: ["/demo", "/e2e", "/self-hosting/docker", "/self-hosting/installer"]
+    directories:
+      ["/crates/myctx-e2e-tests", "/demo", "/self-hosting/docker", "/self-hosting/installer"]
     schedule:
       interval: "weekly"
     # One pull request for all folders, so they stay on the same versions.

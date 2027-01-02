@@ -62,12 +62,12 @@ looks for the words as they are, and Paperless has rules of its own.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
-| `query` | - | text | Without it, the newest. |
+| `query` | - | text | Without it, the newest. In a connected account, up to 500 characters after trimming spaces. |
 | `in` | - | list of `myctx`, `connected_files`, `mail` | Default `myctx`. |
 | `account_id` | - | text | Only this account. Leave out `in`. |
 | `cursor` | - | text | `next_cursor` of one group, with the same inputs. Continues only that group. |
 | `limit` | - | number | For `myctx` and for each account, 1..=30 (default 10). |
-| `from` | - | text | Only `mail`. |
+| `from` | - | text | Only `mail`. The same limit as `query`. |
 | `since` | - | text | Only `mail`. `YYYY-MM-DD`, inclusive. |
 | `before` | - | text | Only `mail`. `YYYY-MM-DD`, exclusive. |
 | `folder` | - | text | Only `mail`. |
@@ -251,7 +251,7 @@ A credit card has several secrets, and each needs this. If the password manager 
 | `expected_revision` | - | number | The revision that was read. If somebody changed the record since, the call is refused. |
 | `mime_type` | - | text | Such as `application/pdf`. |
 | `prefix` | - | text | Like `Travel/2026`. |
-| `replace_file_id` | - | text | Add a version (needs `expected_revision`). The file keeps its place, title, tags and all other details, so leave them out. |
+| `replace_file_id` | - | text | Add a version (needs `expected_revision`). The file keeps its place, title, tags and all other details, so leave them out. Change them with `save_record`. |
 | `search_aliases` | - | list of texts | Other words to find it by. No secrets. |
 | `sensitive` | - | yes or no | New file only. Later reads need approval. |
 | `space` | - | text | The personal space or a circle. |
@@ -337,7 +337,7 @@ If the mail server does not say which folder is for drafts, nothing is saved and
 | --- | --- | --- | --- |
 | `items` | Yes | list of texts | One, or the mails of one thread as one document (max 25). |
 | `reason` | Yes | text | Why. |
-| `attachment_indices` | - | list of numbers | Only these, by `index`, of one mail. |
+| `attachment_indices` | - | list of numbers | Save only these attachments of one mail, by `index` (up to 64 entries). An empty list saves none. With `save_files: false`, omit the list or send an empty one. |
 | `link_note` | - | text | A note on the link to `link_to_id`. |
 | `link_relation` | - | text | The kind of that link. |
 | `link_to_id` | - | text | Document to link. |

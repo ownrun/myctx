@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -15,8 +15,8 @@ use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use myctx_connector_api::{
     Answer, Approval, Connection, Connector, ConnectorError, Login, PasswordItem, PasswordItemKind,
-    PasswordList, Passwords, Reason, Revealed, RevealedSecret, SavedDraft, SecretInfo, Settings,
-    SignIn, Started, Tested, Usernames, WantedSecret, Wording,
+    PasswordList, Passwords, Reason, Revealed, RevealedSecret, SecretInfo, Settings, SignIn,
+    Started, Tested, WantedSecret, Wording,
 };
 use myctx_connector_bitwarden::BitwardenConnector;
 use myctx_connector_host::Connectors;
@@ -24,7 +24,7 @@ use myctx_connector_imap::{
     DraftPlace, FetchedMessage, FetchedSingleMessage, FindToMove, FolderFetchResult,
     FoundConversation, FoundMail, ImapCursor, ImapMessageFetchRef, ImapSearchHit,
     ImapSearchRequest, ImapSearchResult, ImapTransport, ImapUid, ImapUidValidity, MailConnector,
-    MailMove, MailMoved, MovableMail, WantedMail,
+    MailMove, MailMoved, MovableMail, SavedDraft, WantedMail,
 };
 use myctx_connector_paperless::PaperlessConnector;
 use myctx_net_guard::Host;
@@ -39,10 +39,10 @@ use tokio::time::Instant;
 /// The connectors of the server. Only Paperless uses the network: see [`start_paperless`].
 pub fn mock_connectors() -> Connectors {
     Connectors::new([
-        Arc::new(MailConnector::new(Arc::new(MockImapTransport))) as _,
         Arc::new(PaperlessConnector) as _,
         Arc::new(MockBitwarden(BitwardenConnector)) as _,
     ])
+    .with_mail(MailConnector::new(Arc::new(MockImapTransport)))
 }
 
 /// Bitwarden without a network. The email address of the account says what the person answers on the phone: `waiting`,
@@ -155,8 +155,16 @@ impl Connector for MockBitwarden {
         self.0.explain(err)
     }
 
-    fn usernames(&self) -> Option<&dyn Usernames> {
-        self.0.usernames()
+    fn has_username(&self) -> bool {
+        self.0.has_username()
+    }
+
+    fn username(&self, login: &Login) -> Result<Option<String>, ConnectorError> {
+        self.0.username(login)
+    }
+
+    fn rename(&self, login: &Login, username: &str) -> Result<Login, ConnectorError> {
+        self.0.rename(login, username)
     }
 
     fn passwords(&self) -> Option<&dyn Passwords> {
@@ -198,7 +206,7 @@ impl Passwords for MockBitwarden {
             static CINEMA_IS_SLOW: AtomicBool = AtomicBool::new(true);
             PHONE_POLLS.fetch_add(1, Ordering::Relaxed);
             let item = wanted(sign_in)?.map(|(item, _)| item);
-            let account = self.0.name(connection.login)?;
+            let account = self.0.username(connection.login)?.unwrap_or_default();
             let is_first = match item {
                 Some(SLOW_ONCE) => SCHOOL_IS_SLOW.swap(false, Ordering::Relaxed),
                 Some(NO_THEN_NOTHING) => CINEMA_IS_SLOW.swap(false, Ordering::Relaxed),
@@ -227,7 +235,7 @@ impl Passwords for MockBitwarden {
         Box::pin(async move {
             assert_eq!(wanted(&sign_in)?, None);
             static FIRST_LIST: AtomicBool = AtomicBool::new(true);
-            if self.0.name(connection.login)? == "slow-list@example.com"
+            if self.0.username(connection.login)?.as_deref() == Some("slow-list@example.com")
                 && FIRST_LIST.swap(false, Ordering::Relaxed)
             {
                 wait_in_slow_call().await;
@@ -316,6 +324,39 @@ fn connects() {
 
 /// A sync of this folder never ends.
 pub const NO_ANSWER: &str = "No answer";
+
+/// The server refuses a sync of this folder.
+pub const STUCK: &str = "Stuck";
+
+/// A folder with the mails 1 to [`GROWN`]. Each has a file, and a hidden character in its text.
+pub const GROWING: &str = "Growing";
+pub static GROWN: AtomicU32 = AtomicU32::new(0);
+
+fn growing_folder(after: Option<&ImapCursor>) -> Result<FolderFetchResult, ConnectorError> {
+    let uidvalidity = Some(ImapUidValidity::try_new(9001).map_err(anyhow::Error::from)?);
+    let known = after
+        .filter(|cursor| cursor.uidvalidity == uidvalidity)
+        .and_then(|cursor| cursor.last_uid)
+        .map_or(0, ImapUid::get);
+    let messages = (known + 1..=GROWN.load(Ordering::SeqCst))
+        .map(|number| {
+            Ok(FetchedMessage {
+                uid: ImapUid::try_new(number)?,
+                raw_rfc822: MAIL_101
+                    .replace("Field Trip Permission Slip", &format!("Slip {number}"))
+                    .replace("trip-e2e-101", &format!("slip-{number}"))
+                    .replace("by Friday.", "by Friday.\u{202E}")
+                    .into_bytes(),
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(FolderFetchResult {
+        uidvalidity,
+        highest_seen_uid: messages.last().map(|message| message.uid),
+        messages,
+        skipped_oversized: 0,
+    })
+}
 
 pub struct MockImapTransport;
 
@@ -564,6 +605,12 @@ impl ImapTransport for MockImapTransport {
             let uid_101 = ImapUid::try_new(101).map_err(anyhow::Error::from)?;
             let already_synced = cursor
                 .is_some_and(|c| c.uidvalidity == Some(uidvalidity) && c.last_uid >= Some(uid_101));
+            if folder.as_str() == GROWING {
+                return growing_folder(cursor);
+            }
+            if folder.as_str() == STUCK {
+                return Err(anyhow::anyhow!("the folder is stuck").into());
+            }
             if already_synced {
                 return Ok(FolderFetchResult {
                     uidvalidity: Some(uidvalidity),
@@ -636,7 +683,11 @@ impl ImapTransport for MockImapTransport {
             messages.extend(
                 [(303, 10), (302, 12), (301, 10)]
                     .into_iter()
-                    .filter(|_| req.query.as_deref() == Some("weekly"))
+                    .filter(|_| {
+                        req.query
+                            .as_ref()
+                            .is_some_and(|query| query.as_str() == "weekly")
+                    })
                     .filter_map(|(uid, day)| {
                         let uid = ImapUid::new(uid)?;
                         Some(ImapSearchHit {

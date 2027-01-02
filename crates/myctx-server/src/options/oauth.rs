@@ -2,12 +2,14 @@ use myctx_config::{ClientAuthMethod, Config, ExternalAsConfig, OidcProviderConfi
 use myctx_identity::options::{ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions};
 use myctx_oidc::{ClientOptions, ClientSecret, IntrospectionOptions, IntrospectionSecret};
 
+use crate::options::{mcp_resource_uri, texts};
+
 pub fn oauth_options(config: &Config) -> OAuthOptions {
     let external_as = &config.auth.external_as;
     let sessions = config.auth.sessions;
     OAuthOptions {
         public_base_url: config.server.public_base_url_trimmed().to_owned(),
-        mcp_resource: config.server.mcp_resource_uri(),
+        mcp_resource: mcp_resource_uri(&config.server),
         providers: config
             .auth
             .providers()
@@ -16,7 +18,7 @@ pub fn oauth_options(config: &Config) -> OAuthOptions {
             .collect(),
         external_as: ExternalAsOptions {
             provider_id: external_as.provider_id.clone(),
-            required_scopes: external_as.required_scopes.clone(),
+            required_scopes: texts(&external_as.required_scopes),
             default_scopes: external_as.default_scopes.clone(),
         },
         sessions: SessionOptions {
@@ -37,7 +39,7 @@ fn provider_options(
         client: ClientOptions {
             id: provider.id.clone(),
             issuer: provider.issuer.clone(),
-            client_id: provider.client_id.clone(),
+            client_id: provider.client_id.as_ref().to_owned(),
             client_auth: match provider.client_auth {
                 ClientAuthMethod::None => myctx_oidc::ClientAuthMethod::None,
                 ClientAuthMethod::ClientSecretBasic => {
@@ -48,22 +50,31 @@ fn provider_options(
                 }
             },
             client_secret: provider.client_secret.clone().map(ClientSecret::new),
-            scopes: provider.scopes.clone(),
-            internal_url: provider.internal_url.clone(),
+            scopes: texts(&provider.scopes),
+            internal_url: provider
+                .internal_url
+                .as_ref()
+                .map(|url| url.as_ref().clone()),
             forward_public_host: provider.forward_public_host,
             introspection: introspects.then(|| IntrospectionOptions {
-                url: external_as.introspection_url.clone(),
-                client_id: external_as.introspection_client_id.clone(),
+                url: external_as
+                    .introspection_url
+                    .as_ref()
+                    .map(|url| url.as_ref().clone()),
+                client_id: external_as
+                    .introspection_client_id
+                    .as_ref()
+                    .map(|id| id.as_ref().to_owned()),
                 client_secret: external_as
                     .introspection_client_secret
                     .clone()
                     .map(IntrospectionSecret::new),
             }),
         },
-        display_name: provider.display_name.clone(),
+        display_name: provider.display_name.as_ref().to_owned(),
         registration: provider.registration,
-        groups_claim: provider.groups_claim.clone(),
-        allowed_groups: provider.allowed_groups.clone(),
+        groups_claim: provider.groups_claim.as_ref().to_owned(),
+        allowed_groups: texts(&provider.allowed_groups),
         backchannel_logout: provider.backchannel_logout,
         rp_initiated_logout: provider.rp_initiated_logout,
     }

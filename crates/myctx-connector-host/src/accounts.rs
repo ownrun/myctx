@@ -110,7 +110,7 @@ pub async fn create_connected_account_with_limit(
     };
     let system = systems.get(kind)?;
     let login = system.check_login(&login)?;
-    let username = username_of(system, &login)?;
+    let username = system.username(&login)?;
     let settings = as_saved(system, settings)?;
     let new = NewConnectedAccount {
         fields: AccountFields {
@@ -185,7 +185,7 @@ pub async fn update_connected_account_tx(
         audit_meta,
         |saved| {
             let decided = decide_login(system, connected_account_id, &saved, &settings, login)?;
-            username = username_of(system, &decided.0)?;
+            username = system.username(&decided.0)?;
             Ok(decided.1)
         },
     )
@@ -237,16 +237,6 @@ fn decide_login(
     Ok((login, decided))
 }
 
-pub(crate) fn username_of(
-    system: &dyn Connector,
-    login: &Login,
-) -> Result<Option<String>, ConnectedAccountError> {
-    Ok(system
-        .usernames()
-        .map(|usernames| usernames.name(login))
-        .transpose()?)
-}
-
 /// The saved login with the username that somebody entered. A login without a username stays as it is.
 fn kept_login(
     system: &dyn Connector,
@@ -254,10 +244,8 @@ fn kept_login(
     saved: &LockedAccount<'_>,
     username: Option<&str>,
 ) -> Result<Login, ConnectedAccountError> {
-    let username = system
-        .usernames()
-        .map(|usernames| (usernames, username.unwrap_or_default().trim()));
-    if username.as_ref().is_some_and(|(_, name)| name.is_empty()) {
+    let username = username.unwrap_or_default().trim();
+    if system.has_username() && username.is_empty() {
         return Err(ConnectedAccountError::Invalid(
             "Username must not be empty.".to_string(),
         ));
@@ -270,8 +258,5 @@ fn kept_login(
             tracing::warn!(%connected_account_id, error = ?err, "failed to open the saved login");
             ConnectedAccountError::Invalid(system.wording().login_lost.to_string())
         })?;
-    match username {
-        Some((usernames, name)) => Ok(usernames.rename(&login, name)?),
-        None => Ok(login),
-    }
+    Ok(system.rename(&login, username)?)
 }

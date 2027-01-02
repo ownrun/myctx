@@ -9,12 +9,15 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
 use myctx_admin::database::{RevertArgs, cmd_migrate, cmd_revert, connect};
+use myctx_config::{ExternalScope, RequestTimeout};
 use myctx_database::connected_accounts::logins::LoginBinding;
 use myctx_database::records::texts::RowSealed as _;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
 };
-use myctx_test_server::mocks::{MAIL_WAITS, SLOW_MAIL_SERVER, WAITING_MAIL, WAITING_MAIL_SERVER};
+use myctx_test_server::mocks::{
+    GROWING, GROWN, MAIL_WAITS, SLOW_MAIL_SERVER, STUCK, WAITING_MAIL, WAITING_MAIL_SERVER,
+};
 use myctx_types::{
     ApprovalTime, ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, RecordUuid,
 };
@@ -218,6 +221,104 @@ pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// One of the new mails cannot be saved. The next sync goes on there and takes each mail once.
+pub async fn sync_goes_on_where_it_stopped(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let mut mailbox = mail_payload("Slips", "super-secret-app-pw", "auto");
+    mailbox["system"]["imap"]["settings"]["folders"] = json!([GROWING]);
+    let created = alice
+        .post_json("/api/connected-accounts", mailbox, StatusCode::CREATED)
+        .await?;
+    let id: ConnectedAccountUuid = json_str(&created["connected_account"], "id")?.parse()?;
+    let sync = async |grown| {
+        GROWN.store(grown, Ordering::SeqCst);
+        sqlx::query("UPDATE ingest.connected_accounts SET next_sync_at = NULL")
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+        let done = env.sync_engine.sync_due_connected_accounts().await?;
+        let counts = done.iter().map(|one| {
+            (
+                one.fetched_messages,
+                one.imported_documents,
+                one.attached_files,
+            )
+        });
+        anyhow::Ok(counts.collect::<Vec<_>>())
+    };
+    assert_eq!(sync(3).await?, [(3, 3, 3)]);
+    assert_eq!(sync(3).await?, [(0, 0, 0)]);
+    assert_eq!(sync(4).await?, [(1, 1, 1)]);
+    // From the start again. It skips what is saved already and takes the new one.
+    sqlx::query("DELETE FROM ingest.sync_places")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(sync(5).await?, [(5, 1, 1)]);
+
+    sqlx::raw_sql(
+        "CREATE FUNCTION context.refuse_slip_7() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'slip 7 is stuck'; END $$;
+         CREATE TRIGGER refuse_slip_7 BEFORE INSERT ON context.records
+         FOR EACH ROW WHEN (NEW.title = 'Slip 7') EXECUTE FUNCTION context.refuse_slip_7();",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(sync(8).await?, []);
+    let (place, error): (Value, Option<String>) = sqlx::query_as(
+        "SELECT s.place, a.last_error FROM ingest.sync_places s
+         JOIN ingest.connected_accounts a ON a.id = s.connected_account_id",
+    )
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(place, json!({ "uidvalidity": 9001, "last_uid": 6 }));
+    assert!(error.is_some_and(|error| error.contains("UID 7")));
+
+    sqlx::raw_sql("DROP TRIGGER refuse_slip_7 ON context.records")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(sync(8).await?, [(2, 2, 2)]);
+    let titles: Vec<String> = sqlx::query_scalar(
+        "SELECT r.title FROM context.records r
+         JOIN context.record_texts t ON t.record_id = r.id
+         WHERE r.external_key LIKE 'email:' || $1 || ':%'
+           AND t.body LIKE '%by Friday.'
+         ORDER BY r.title",
+    )
+    .bind(id.as_uuid().simple().to_string())
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    let each_once: Vec<_> = (1..=8).map(|number| format!("Slip {number}")).collect();
+    assert_eq!(titles, each_once);
+    Ok(())
+}
+
+/// The answer of the other system can have private text in it, so only the connected account shows it.
+pub async fn a_failed_sync_points_to_the_last_error(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let mut mailbox = mail_payload("Stuck", "super-secret-app-pw", "auto");
+    mailbox["system"]["imap"]["settings"]["folders"] = json!([STUCK]);
+    let created = alice
+        .post_json("/api/connected-accounts", mailbox, StatusCode::CREATED)
+        .await?;
+    let id = json_str(&created["connected_account"], "id")?;
+    let failed = alice
+        .expect_err(
+            Method::POST,
+            &format!("/api/connected-accounts/{id}/sync"),
+            Some(json!({})),
+            StatusCode::BAD_GATEWAY,
+            "connected_account_failed",
+        )
+        .await?
+        .to_string();
+    assert!(failed.contains("Look at the last error"), "{failed}");
+    assert!(!failed.contains("stuck"), "{failed}");
+    let saved: String = sqlx::query_scalar("SELECT last_error FROM ingest.connected_accounts")
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert!(saved.contains("the folder is stuck"), "{saved}");
+    Ok(())
+}
+
 /// Connected accounts were called sources and then plugins before. The upgrades change only names, in both directions.
 pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
@@ -325,7 +426,6 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
     );
     for (version, old_name) in [(20270114000001, "plugin"), (20270107000001, "source")] {
         let to_old_name = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(version),
             dry_run: false,
@@ -342,7 +442,7 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
     // An upgrade restarts the server. Its old connections still know the types that are gone.
     sqlx::query(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-         WHERE datname = current_database() AND usename = 'myctx_mcp'",
+         WHERE datname = current_database() AND usename = 'myctx_runtime'",
     )
     .execute(&env.ephemeral_admin_pool)
     .await?;
@@ -705,6 +805,22 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     // What the sync saved is an ordinary record.
     let changed = set_account("ask").await?;
     assert_eq!(changed["connected_account"]["assistant_access"], "ask");
+    let refusal = async |jwt: &str, access: &str| {
+        let refused = env
+            .tool_err(
+                jwt,
+                "get_connected_item",
+                json!({ "item": item }),
+                "ACCOUNT_NOT_ALLOWED",
+            )
+            .await?;
+        assert_eq!(
+            refused["error"]["details"],
+            json!({ "account_id": mailbox, "account_name": seen["name"], "access": access })
+        );
+        anyhow::Ok(refused["error"].clone())
+    };
+    let ask_first = refusal(&jwt, "ask").await?;
     all_refused(&jwt, "ACCOUNT_NOT_ALLOWED").await?;
     // To dismiss takes no account at all, so it does not send the assistant to ask for this one.
     let dismiss = json!({ "action": "dismiss", "account_id": mailbox, "items": [item] });
@@ -720,6 +836,7 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     let found = env.tool_ok(&jwt, find, json!({ "in": ["mail"] })).await?;
     let hint = json_str(&found["groups"][0], "error")?;
     assert!(hint.contains("`use_account`"), "{hint}");
+    assert_eq!(ask_first["message"], hint);
     assert!(found.get("not_searched").is_none(), "{found}");
     // A search in myctx names the mailbox, and so does one for documents where the person has no Paperless.
     let slow = json!([{ "in": "mail", "speed": "slow", "accounts": [seen["name"]] }]);
@@ -785,8 +902,13 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     .into_iter()
     .for_each(|warning| assert!(effects.contains(warning), "{warning}: {change}"));
     env.tool_ok(&jwt, find, search.clone()).await?;
-    env.tool_err(&jwt, manage, ask.clone(), "INVALID_INPUT")
+    let already = env
+        .tool_err(&jwt, manage, ask.clone(), "INVALID_INPUT")
         .await?;
+    assert_eq!(
+        already["error"]["message"],
+        "You can use this account already."
+    );
     // Another assistant of the same person still has to ask, and after a no it cannot ask again.
     all_refused(&other, "ACCOUNT_NOT_ALLOWED").await?;
     let asked = env
@@ -815,8 +937,19 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     assert_eq!(own(assistants, &second), Some(Value::Null));
     env.tool_ok(&jwt, find, search.clone()).await?;
     all_refused(&other, "ACCOUNT_NOT_ALLOWED").await?;
-    env.tool_err(&other, manage, ask.clone(), "ACCOUNT_NOT_ALLOWED")
+    assert_eq!(account(&jwt).await?["enabled"], true);
+    assert_eq!(
+        account(&other).await?,
+        json!({ "id": mailbox, "kind": "imap", "name": seen["name"], "access": "deny" })
+    );
+    let denied = refusal(&other, "deny").await?;
+    let cannot_ask = env
+        .tool_err(&other, manage, ask.clone(), "ACCOUNT_NOT_ALLOWED")
         .await?;
+    assert_eq!(cannot_ask["error"], denied);
+    let group = env.tool_ok(&other, find, search.clone()).await?;
+    assert_eq!(group["groups"][0]["error"], denied["message"]);
+    assert!(json_str(&denied, "message")?.contains("cannot ask"));
     let set_app = async |access: Value| {
         let path = format!("{page}/assistants/{app}");
         let access = json!({ "access": access });
@@ -898,8 +1031,8 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
 pub async fn a_search_in_many_accounts(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let mut config = (*env.config).clone();
-    config.server.mcp_request_timeout = Duration::from_secs(3);
-    config.auth.external_as.required_scopes = vec!["vault:read".into()];
+    config.server.mcp_request_timeout = RequestTimeout::try_new(Duration::from_secs(3))?;
+    config.auth.external_as.required_scopes = vec![ExternalScope::try_new("vault:read")?];
     let config = Arc::new(config);
     let search = async |jwt: &str, inputs: Value| {
         env.tool_with_accounts(config.clone(), jwt, "search", inputs)
@@ -1072,6 +1205,24 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
         env.tool_err(&jwt, "import_connected_items", wrong, "INVALID_INPUT")
             .await?;
     }
+    let of_console = |indices: Value| json!({ "items": [mail(&connected_account, 101)], "save_files": false, "attachment_indices": indices });
+    let refused = alice
+        .post_json(IMPORT, of_console(json!([0])), StatusCode::BAD_REQUEST)
+        .await?;
+    let message = json_str(&refused["error"], "message")?;
+    assert!(message.contains("`save_files: false`"), "{message}");
+    // The console sends this if the person chose none of the files.
+    let imported = alice
+        .post_json(IMPORT, of_console(json!([])), StatusCode::OK)
+        .await?;
+    assert_eq!(imported["outcome"], "created");
+    assert_eq!(imported["file_ids"], json!([]));
+    // Use a different mail with a PDF so the assistant has to create its own copy.
+    let mut none = import(208, json!([]));
+    none["save_files"] = json!(false);
+    let imported = env.tool_ok(&jwt, "import_connected_items", none).await?;
+    assert_eq!(imported["outcome"], "created");
+    assert_eq!(imported["file_ids"], json!([]));
     let imported = env
         .tool_ok(&jwt, "import_connected_items", import(202, json!([])))
         .await?;

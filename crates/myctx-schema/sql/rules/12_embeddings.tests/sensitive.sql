@@ -17,7 +17,7 @@ BEGIN
   UPDATE context.embedding_work SET lease=ticket,writer=context.resolve_user_id('safe_owner'),ready_at='infinity'
     WHERE record_id=record AND profile='default';
   IF NOT FOUND THEN RAISE EXCEPTION 'nothing is queued'; END IF;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF (context.embedding_work_record(ticket) IS NOT NULL)<>context.lock_embedding_claim(ticket,record,'m1') THEN
     RAISE EXCEPTION 'the checks of the worker disagree';
   END IF;
@@ -32,7 +32,7 @@ DECLARE
 BEGIN
   -- Without a registry, the worker says whether its model is local. This one is not.
   INSERT INTO context.embedding_queue_state(profile,model,protected,extractors) VALUES ('default','m1',false,ARRAY[1]);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',context.resolve_user_id('safe_owner')::text,true);
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.scopes','console:full',true);
@@ -52,7 +52,7 @@ BEGIN
   PERFORM pg_temp.sensitive(doc);
   RESET ROLE;
   UPDATE context.embedding_queue_state SET protected=true;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF pg_temp.taken(doc) THEN RAISE EXCEPTION 'a local model gets a sensitive text'; END IF;
   PERFORM pg_temp.chunk(doc,6,0,0,'m1',v);
   IF pg_temp.models(doc) IS NOT NULL THEN RAISE EXCEPTION 'stored a vector of a sensitive text'; END IF;
@@ -61,7 +61,7 @@ BEGIN
   RESET ROLE;
   INSERT INTO context.embedding_models(name,model,dimensions,trusted_local,state)
     VALUES ('default','m1',1024,true,'active'),('green','m2',1024,false,'indexing');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   file := context.add_record('file','safe_owner','scan.pdf','sample',p_mime=>'application/pdf',p_checksum=>pg_temp.blob('a'));
   PERFORM pg_temp.page(file,1,'sample');
   PERFORM pg_temp.chunk(file,6,p,0,m,v) FROM generate_series(0,1) p,unnest(ARRAY['m1','m2']) m;

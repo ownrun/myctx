@@ -2,9 +2,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use jiff::Timestamp;
-use myctx_types::{AclRole, CircleName, RecordUuid, UserId, Username};
+use myctx_types::{AclRole, CircleName, RecordUuid, ShortDescription, UserId, Username};
 use sqlx::Row;
 
+use crate::access::assistant_action::AssistantAction;
 use crate::access::rights::needs_level_edit;
 use crate::access::{MemberOrder, check_access_each, check_access_once, resolve_enabled_user_id};
 use crate::tx::UserTx;
@@ -46,6 +47,8 @@ pub struct CircleDetailOptions {
 }
 
 impl CircleDetailOptions {
+    pub const ASSISTANT: Self = Self::new(MemberOrder::UsernameAsc, false);
+
     pub const fn new(member_order: MemberOrder, include_counts: bool) -> Self {
         Self {
             member_order,
@@ -65,21 +68,6 @@ pub struct CircleDetail {
     pub members: Vec<CircleMemberRow>,
     pub created_at: Timestamp,
     pub archived_at: Option<Timestamp>,
-}
-
-#[derive(Debug, Clone)]
-pub struct LeaveCircleResult {
-    pub name: CircleName,
-    pub description: String,
-    pub auto_co_own: bool,
-    pub archived_at: Option<Timestamp>,
-}
-
-#[derive(Debug, Clone)]
-pub struct InviteCircleMemberParams {
-    pub circle: CircleName,
-    pub member: Username,
-    pub role: AclRole,
 }
 
 #[derive(Clone, Copy)]
@@ -225,7 +213,7 @@ async fn load_counts(
 }
 
 /// Load a single circle's detail inside an active RLS transaction.
-async fn load_circle_detail(
+pub(crate) async fn load_circle_detail(
     tx: &mut UserTx,
     circle: &CircleName,
     caller_user_id: UserId,
@@ -567,7 +555,7 @@ pub async fn list_circles(
         .await
 }
 
-/// One circle of the caller.
+/// After a confirmed change the console reads counts here, outside the transaction that locked the circle.
 pub async fn get_circle(
     Database { pools, .. }: &Database,
     caller: &Caller,
@@ -632,19 +620,54 @@ pub async fn create_circle(
         .await
 }
 
+/// What changes of a circle, at least one of the two.
+#[derive(Debug, Clone)]
+pub struct CircleSettings {
+    description: Option<ShortDescription>,
+    joint_ownership: Option<bool>,
+}
+
+impl CircleSettings {
+    pub fn new(
+        description: Option<ShortDescription>,
+        joint_ownership: Option<bool>,
+    ) -> Result<Self, ServiceError> {
+        if description.is_none() && joint_ownership.is_none() {
+            return Err(ServiceError::tool(
+                ErrorCode::InvalidInput,
+                "Provide `description` and/or `joint_ownership` to update a circle.",
+            ));
+        }
+        Ok(Self {
+            description,
+            joint_ownership,
+        })
+    }
+
+    /// What the person has to confirm. Joint ownership gives others the records for good, and the rest can be undone.
+    pub fn to_confirm(&self, circle: &CircleName) -> Option<AssistantAction> {
+        (self.joint_ownership == Some(true)).then(|| AssistantAction::JoinOwnership {
+            circle: circle.clone(),
+            description: self.description.clone(),
+        })
+    }
+}
+
+/// The console asks the person first if [`CircleSettings::to_confirm`] says so. PostgreSQL stops an assistant that does
+/// not ask.
 pub async fn update_circle(
     Database { pools, .. }: &Database,
     caller: &Caller,
     name: CircleName,
-    description: Option<String>,
-    auto_co_own: Option<bool>,
+    settings: CircleSettings,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                update_circle_in_tx(tx, &name, description, auto_co_own).await?;
+                let description = settings.description.map(ShortDescription::into_inner);
+                update_circle_in_tx(tx, &name, description, settings.joint_ownership).await?;
                 load_circle_detail(tx, &name, caller_user_id, detail_options).await
             })
         })
@@ -744,13 +767,10 @@ pub async fn set_circle_archived(
 
 pub(crate) async fn invite_circle_member_in_tx(
     tx: &mut UserTx,
-    params: &InviteCircleMemberParams,
+    circle: &CircleName,
+    member: &Username,
+    role: AclRole,
 ) -> Result<(), ServiceError> {
-    let InviteCircleMemberParams {
-        circle,
-        member,
-        role,
-    } = params;
     lock_active_circle_as_owner(
         tx,
         circle,
@@ -773,24 +793,6 @@ pub(crate) async fn invite_circle_member_in_tx(
             "Member is already in this circle.",
         ))?;
     Ok(())
-}
-
-pub async fn invite_circle_member(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-    params: InviteCircleMemberParams,
-    detail_options: CircleDetailOptions,
-) -> Result<CircleDetail, ServiceError> {
-    let caller_user_id = caller.user_id();
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                invite_circle_member_in_tx(tx, &params).await?;
-
-                load_circle_detail(tx, &params.circle, caller_user_id, detail_options).await
-            })
-        })
-        .await
 }
 
 pub(crate) async fn set_circle_member_role_in_tx(
@@ -818,44 +820,6 @@ pub(crate) async fn set_circle_member_role_in_tx(
     )
     .await?;
     Ok(())
-}
-
-pub async fn set_circle_member_role(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-    circle: CircleName,
-    member: Username,
-    new_role: AclRole,
-    detail_options: CircleDetailOptions,
-) -> Result<CircleDetail, ServiceError> {
-    let caller_user_id = caller.user_id();
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                set_circle_member_role_in_tx(tx, caller_user_id, &circle, &member, new_role)
-                    .await?;
-                load_circle_detail(tx, &circle, caller_user_id, detail_options).await
-            })
-        })
-        .await
-}
-
-pub async fn remove_circle_member(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-    circle: CircleName,
-    member: Username,
-    detail_options: CircleDetailOptions,
-) -> Result<CircleDetail, ServiceError> {
-    let caller_user_id = caller.user_id();
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                remove_circle_member_in_tx(tx, &circle, &member).await?;
-                load_circle_detail(tx, &circle, caller_user_id, detail_options).await
-            })
-        })
-        .await
 }
 
 pub(crate) async fn remove_circle_member_in_tx(
@@ -900,40 +864,23 @@ pub(crate) async fn remove_circle_member_in_tx(
     Ok(())
 }
 
-pub async fn leave_circle(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-    circle: CircleName,
-) -> Result<LeaveCircleResult, ServiceError> {
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move { leave_circle_in_tx(tx, circle).await })
-        })
-        .await
-}
-
 pub(crate) async fn leave_circle_in_tx(
     tx: &mut UserTx,
-    circle: CircleName,
-) -> Result<LeaveCircleResult, ServiceError> {
-    let circle_row = sqlx::query(
-        "SELECT description, auto_co_own, archived_at FROM context.circles WHERE name = $1",
+    circle: &CircleName,
+) -> Result<(), ServiceError> {
+    let may_change: bool = sqlx::query_scalar(
+        "SELECT context.agent_level() >= 3 FROM context.circles WHERE name = $1",
     )
     .bind(circle.as_str())
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
     .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Circle not found."))?;
-
-    let may_change: bool = sqlx::query_scalar("SELECT context.agent_level() >= 3")
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
     if !may_change {
         return Err(needs_level_edit());
     }
 
-    lock_circle_to_leave(tx, &circle).await?;
+    lock_circle_to_leave(tx, circle).await?;
     let del = sqlx::query(
         "DELETE FROM context.circle_members
          WHERE circle = $1 AND user_id = context.acting_user_id()",
@@ -949,12 +896,7 @@ pub(crate) async fn leave_circle_in_tx(
         ));
     }
 
-    Ok(LeaveCircleResult {
-        name: circle,
-        description: circle_row.get("description"),
-        auto_co_own: circle_row.get("auto_co_own"),
-        archived_at: circle_row.opt_timestamp("archived_at"),
-    })
+    Ok(())
 }
 
 /// Whether anything sensitive is shared with a circle, for its owners. That can be something that they cannot find.
@@ -1053,6 +995,28 @@ mod tests {
     use super::*;
     use crate::db::DbPools;
 
+    #[test]
+    fn only_joint_ownership_needs_the_person() -> anyhow::Result<()> {
+        let circle = CircleName::try_new("family")?;
+        let ours = || ShortDescription::try_new("Ours").map(Some);
+        let asks = |description, joint| {
+            CircleSettings::new(description, joint).map(|settings| settings.to_confirm(&circle))
+        };
+        assert!(asks(None, None).is_err());
+        assert_eq!(asks(ours()?, None)?, None);
+        assert_eq!(asks(ours()?, Some(false))?, None);
+        assert_eq!(asks(None, Some(false))?, None);
+        let joint = |description| {
+            Some(AssistantAction::JoinOwnership {
+                circle: circle.clone(),
+                description,
+            })
+        };
+        assert_eq!(asks(None, Some(true))?, joint(None));
+        assert_eq!(asks(ours()?, Some(true))?, joint(ours()?));
+        Ok(())
+    }
+
     /// The counts must not check the access to each record of the circle.
     #[tokio::test]
     #[ignore = "requires disposable PostgreSQL 18"]
@@ -1071,7 +1035,7 @@ mod tests {
                  INSERT INTO context.circles (name) VALUES ('family');
                  INSERT INTO context.record_circles (record_id, circle, access)
                  SELECT id, 'family', 'read' FROM context.records;
-                 RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL ROLE myctx_user",
+                 RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL ROLE myctx_request",
             )
             .await?;
             let checks = "SELECT coalesce(pg_stat_get_xact_function_calls(

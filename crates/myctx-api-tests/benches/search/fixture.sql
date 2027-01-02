@@ -8,10 +8,10 @@ SELECT n,null::uuid AS id,n%3=0 AS theirs,n%4=1 AS circle,n%8 IN (1,3) AS direct
        CASE WHEN n%3=0 THEN 0 WHEN n%200=1 THEN 280 WHEN n%50=1 THEN 56
             WHEN n%10=1 THEN 10 WHEN n%4=1 THEN 1 ELSE 0 END AS files
 FROM generate_series(1,current_setting('bench.docs')::int) n;
-GRANT SELECT,UPDATE ON docs TO myctx_user;
+GRANT SELECT,UPDATE ON docs TO myctx_request;
 
 INSERT INTO context.blobs(sha256,size_bytes,data) VALUES (encode(sha256('sample'),'hex'),6,'sample');
-SET LOCAL ROLE myctx_user;
+SET LOCAL ROLE myctx_request;
 INSERT INTO context.circles(name,auto_co_own) VALUES ('expedition',false);
 INSERT INTO context.circle_members(circle,user_id,role)
 VALUES ('expedition',current_setting('bench.reader')::uuid,'read');

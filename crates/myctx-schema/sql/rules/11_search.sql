@@ -47,13 +47,13 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     ) b ON true
     ORDER BY w.ordinality
 $$;
-GRANT EXECUTE ON FUNCTION context.search(text, text, text[], boolean, integer, text, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.search(text, text, text[], boolean, integer, text, text) TO myctx_request;
 
 CREATE FUNCTION context.search_norm(p_text text) RETURNS text
 LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, public, pg_temp AS $$
   SELECT btrim(regexp_replace(lower(public.unaccent(COALESCE(p_text, ''))), '[^[:alnum:]]+', ' ', 'g'));
 $$;
-GRANT EXECUTE ON FUNCTION context.search_norm(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.search_norm(text) TO myctx_request;
 COMMENT ON FUNCTION context.search_norm(text) IS
 'Changing normalization requires rebuilding context.record_words and context.record_titles.';
 
@@ -125,7 +125,7 @@ BEGIN
   RETURN v_tsv;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.search_vector(text, text[], text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.search_vector(text, text[], text) TO myctx_request;
 
 -- A document body is supplied by the caller under document RLS. Stop at
 -- the first language with a highlight and evaluate ts_headline only once
@@ -150,7 +150,7 @@ BEGIN
   RETURN left(body, 240);
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.search_headline(text, tsquery, regconfig[]) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.search_headline(text, tsquery, regconfig[]) TO myctx_request;
 
 -- Use the raw text and configurations consumed by search_headline. Positions
 -- in the normalized, concatenated document vector are not character offsets.
@@ -243,7 +243,7 @@ BEGIN
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.preview_window(text, tsquery, regconfig[], context.preview_passages)
-TO myctx_user;
+TO myctx_request;
 
 -- Where the part of the text that matches best starts, if that is not the first part.
 CREATE FUNCTION context.later_match(p_record uuid, p_terms tsquery) RETURNS integer
@@ -253,7 +253,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     AND w.record_id = p_record AND ts_filter(w.terms, '{c}') @@ p_terms
   ORDER BY ts_rank(ts_filter(w.terms, '{c}'), p_terms) DESC, w.part_no LIMIT 1
 $$;
-GRANT EXECUTE ON FUNCTION context.later_match(uuid, tsquery) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.later_match(uuid, tsquery) TO myctx_request;
 
 -- The map m covers only the first part. later is the place that later_match found.
 CREATE FUNCTION context.record_headline(
@@ -276,7 +276,7 @@ BEGIN
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.record_headline(text, tsquery, regconfig[], context.preview_passages, integer)
-TO myctx_user;
+TO myctx_request;
 
 -- What kind of file it is, for the filter file_type.
 CREATE FUNCTION context.file_type(p_mime text) RETURNS text
@@ -287,7 +287,7 @@ LANGUAGE sql IMMUTABLE AS $$
     WHEN p_mime LIKE 'text/%' THEN 'text'
     ELSE 'other' END
 $$;
-GRANT EXECUTE ON FUNCTION context.file_type(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.file_type(text) TO myctx_request;
 
 -- Find records, best first. There are two lists. In what the caller can read, every word counts. What it can only
 -- find matches by title, tags and prefix, so neither a hit nor its place tells anything about the text. The
@@ -442,7 +442,7 @@ $$;
 GRANT EXECUTE ON FUNCTION context.search_records(
   text, text, text, text, text[], text, integer, text, integer, text, text, integer, text, uuid, boolean, boolean
 )
-TO myctx_user;
+TO myctx_request;
 
 -- Only the owner can supply the live readable set. A word outside the
 -- requested filters still counts as correctly spelled if it is readable.
@@ -763,7 +763,7 @@ BEGIN
     RETURN result;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.page_query(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.page_query(text) TO myctx_request;
 
 CREATE FUNCTION context.page_excerpt(body text, q text, sections tsvector[] DEFAULT NULL) RETURNS text
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp SET client_min_messages = 'warning' AS $$
@@ -807,7 +807,7 @@ BEGIN
     RETURN btrim(regexp_replace(substr(part,greatest(1,pos-60),200),'\s+',' ','g'));
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.page_excerpt(text, text, tsvector[]) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.page_excerpt(text, text, tsvector[]) TO myctx_request;
 
 -- The excerpt of a page that search_records named, read as the caller. NULL if the page no longer matches, for
 -- example because the file was replaced meanwhile.
@@ -817,22 +817,22 @@ LANGUAGE sql STABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
     WHERE p.version_id=(SELECT v.id FROM context.record_versions v WHERE v.record_id=p_record AND v.replaced_at IS NULL)
       AND p.extractor=p_extractor AND p.page_no=p_page AND p.terms @@ context.page_query(q)
 $$;
-GRANT EXECUTE ON FUNCTION context.page_match(uuid, integer, integer, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.page_match(uuid, integer, integer, text) TO myctx_request;
 
 -- context.search_settings
-GRANT SELECT ON context.search_settings TO myctx_user;
+GRANT SELECT ON context.search_settings TO myctx_request;
 CREATE POLICY rls_search_settings_select ON context.search_settings FOR SELECT
 USING (TRUE);
 
 -- context.search_vocab has row security and no policy, so only its owner can use it.
 
 -- context.record_titles
-GRANT SELECT ON context.record_titles TO myctx_user;
+GRANT SELECT ON context.record_titles TO myctx_request;
 CREATE POLICY find ON context.record_titles FOR SELECT
 USING (record_id IN (SELECT r.id FROM context.records r));
 
 -- context.record_words
-GRANT SELECT ON context.record_words TO myctx_user;
+GRANT SELECT ON context.record_words TO myctx_request;
 CREATE POLICY read ON context.record_words FOR SELECT
 USING (EXISTS (
   SELECT FROM context.record_texts t
@@ -840,8 +840,8 @@ USING (EXISTS (
 ));
 
 -- context.preview_passages
-GRANT SELECT ON context.preview_passages TO myctx_user;
-CREATE POLICY maintain_passages ON context.preview_passages TO context
+GRANT SELECT ON context.preview_passages TO myctx_request;
+CREATE POLICY maintain_passages ON context.preview_passages TO myctx_owner
 USING (TRUE);
 CREATE POLICY read ON context.preview_passages FOR SELECT
 USING (EXISTS (
@@ -1080,7 +1080,7 @@ BEGIN
     INSERT INTO context.file_text_work(record_id) SELECT unnest(files) ON CONFLICT DO NOTHING;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.queue_missing_file_texts(integer) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.queue_missing_file_texts(integer) TO myctx_runtime;
 
 -- Take the next job that is due. No row if there is none. Without a ticket, there was nothing to read: look again.
 -- The server hears neither the file nor its name here, only for whom to read.
@@ -1109,7 +1109,7 @@ BEGIN
     RETURN NEXT;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.claim_file_text_work(boolean, integer) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.claim_file_text_work(boolean, integer) TO myctx_runtime;
 
 -- Without retry_seconds the text is saved. A job that changed meanwhile has another lease or none, and stays.
 CREATE FUNCTION mcp.finish_file_text_work(ticket uuid, retry_seconds integer) RETURNS void
@@ -1118,7 +1118,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     UPDATE context.file_text_work SET ready_at=clock_timestamp()+make_interval(secs=>retry_seconds),lease=NULL,reader=NULL
     WHERE lease=ticket;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.finish_file_text_work(uuid, integer) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.finish_file_text_work(uuid, integer) TO myctx_runtime;
 
 -- The file of a claim, only for the worker and the person it reads for. Not if the text may no longer be read since the
 -- claim, for example because the file became sensitive.
@@ -1132,4 +1132,4 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         WHERE r.id=w.record_id AND context.wants_text(r,v))
       AND context.file_text_reader(w.record_id,p_embeddings)=w.reader
 $$;
-GRANT EXECUTE ON FUNCTION context.file_text_work_record(uuid, boolean) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.file_text_work_record(uuid, boolean) TO myctx_request;

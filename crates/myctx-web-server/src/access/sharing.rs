@@ -12,9 +12,7 @@ use myctx_database::access::rights::RecordsToChange;
 use myctx_database::changes::{AccessChanged, ConsoleAnswer, change_in_console};
 use myctx_database::{Caller, ErrorCode, ServiceError};
 use myctx_identity::WebSessionUser;
-use myctx_types::{
-    AclRole, AuditReason, CircleAccess, MAX_BULK_ARCHIVE_IDS, RecordUuid, Sha256Hex,
-};
+use myctx_types::{AclRole, AuditReason, CircleAccess, RecordUuid, Sha256Hex};
 
 use crate::ConsoleState;
 use crate::access::views::{access_changed_view, confirm_view};
@@ -41,7 +39,7 @@ async fn share(
     let with = with_role(&mut req)?;
     let call = Call::new(&req.ids, req.expected_revisions, req.seen, req.reason)?;
     let action = AssistantAction::Share {
-        ids: call.ids(),
+        ids: call.records.ids(),
         with,
     };
     call.make(&state, &session, action, "Shared from web console")
@@ -56,7 +54,7 @@ async fn set_role(
     let mut req = parse(payload)?;
     let with = with_role(&mut req)?;
     let call = Call::new(&req.ids, req.expected_revisions, req.seen, req.reason)?;
-    let ids = call.ids();
+    let ids = call.records.ids();
     let action = match with {
         ShareWith::Member(member, role) => AssistantAction::SetMemberRole { ids, member, role },
         ShareWith::Circle(circle, access) => AssistantAction::SetCircleAccess {
@@ -76,7 +74,7 @@ async fn stop_sharing(
 ) -> ApiResult {
     let req = parse(payload)?;
     let call = Call::new(&req.ids, req.expected_revisions, req.seen, req.reason)?;
-    let ids = call.ids();
+    let ids = call.records.ids();
     let action = match (req.member, req.circle, req.role) {
         (Some(member), None, None) => AssistantAction::UnshareMember { ids, member },
         (None, Some(circle), None) => AssistantAction::Unshare { ids, circle },
@@ -93,7 +91,9 @@ async fn leave(
 ) -> ApiResult {
     let req = parse(payload)?;
     let call = Call::new(&req.ids, req.expected_revisions, req.seen, req.reason)?;
-    let action = AssistantAction::Leave { ids: call.ids() };
+    let action = AssistantAction::Leave {
+        ids: call.records.ids(),
+    };
     call.make(&state, &session, action, "Left from web console")
         .await
 }
@@ -106,7 +106,7 @@ async fn move_records(
     let req = parse(payload)?;
     let call = Call::new(&req.ids, req.expected_revisions, req.seen, req.reason)?;
     let action = AssistantAction::Move {
-        ids: call.ids(),
+        ids: call.records.ids(),
         space: req.space,
     };
     call.make(&state, &session, action, "Moved from web console")
@@ -159,10 +159,6 @@ impl Call {
         })
     }
 
-    fn ids(&self) -> Vec<RecordUuid> {
-        self.records.keys().copied().collect()
-    }
-
     async fn make(
         self,
         state: &ConsoleState,
@@ -172,7 +168,7 @@ impl Call {
     ) -> ApiResult {
         let reason = reason_or_default(self.reason.as_ref(), default_reason);
         let caller = session.caller().with_reason(reason);
-        let done = change(state, &caller, &action, &self.records, self.seen).await?;
+        let done = change(state, &caller, &action, Some(&self.records), self.seen).await?;
         Ok(no_cache_json(&access_changed_view(done)))
     }
 }
@@ -182,7 +178,7 @@ pub(crate) async fn change(
     state: &ConsoleState,
     caller: &Caller,
     action: &AssistantAction,
-    shown: &RecordsToChange,
+    shown: Option<&RecordsToChange>,
     seen: Option<Sha256Hex>,
 ) -> Result<AccessChanged, ApiErr> {
     match change_in_console(&state.database, caller, action, shown, seen.as_ref()).await? {
@@ -197,15 +193,6 @@ pub(crate) async fn change(
         )
         .into()),
     }
-}
-
-pub(crate) fn check_count(ids: &[RecordUuid]) -> Result<(), ApiErr> {
-    if ids.is_empty() || ids.len() > MAX_BULK_ARCHIVE_IDS {
-        return Err(bad_request(format!(
-            "Name between 1 and {MAX_BULK_ARCHIVE_IDS} records."
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

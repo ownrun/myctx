@@ -66,9 +66,9 @@ blob_dir = "{}"
     let secrets = RuntimeSecrets::default();
     let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
     let main_pool =
-        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
+        PgPoolOptions::new().connect_lazy("postgres://myctx_runtime:pw@127.0.0.1:5432/context")?;
     let file_pool =
-        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
+        PgPoolOptions::new().connect_lazy("postgres://myctx_runtime:pw@127.0.0.1:5432/context")?;
     let pools = DbPools::from_pools(
         main_pool,
         file_pool,
@@ -777,10 +777,10 @@ recipients = ["{pub_rec}"]
     // isolating `blob_store` health field in `/readyz` response JSON.
     let main_pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(200))
-        .connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:1/context")?;
+        .connect_lazy("postgres://myctx_runtime:pw@127.0.0.1:1/context")?;
     let file_pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(200))
-        .connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:1/context")?;
+        .connect_lazy("postgres://myctx_runtime:pw@127.0.0.1:1/context")?;
     let pools = DbPools::from_pools(
         main_pool,
         file_pool,

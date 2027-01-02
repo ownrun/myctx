@@ -1,4 +1,4 @@
--- myctx_mcp Fail-Closed Proxy Role, Static Capability Role Switch,
+-- myctx_runtime Fail-Closed Proxy Role, Static Capability Role Switch,
 -- context.acting_user_id()/acting_user() Attribution, mcp.* / ingest.* Mutual Isolation & Instant Kill-Switch
 
 BEGIN;
@@ -38,21 +38,21 @@ DECLARE
   v_cnt         INTEGER;
   v_blocked     BOOLEAN;
 BEGIN
-  -- 1. Acting as myctx_mcp session_user directly (identical to real PgPool connection):
+  -- 1. Acting as myctx_runtime session_user directly (identical to real PgPool connection):
   --    MUST fail closed on context.* before role switch.
-  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_runtime;
 
   IF pg_catalog.has_schema_privilege(current_user, 'context', 'USAGE') THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp unexpectedly has USAGE on schema context';
+    RAISE EXCEPTION 'FAIL: myctx_runtime unexpectedly has USAGE on schema context';
   END IF;
   IF NOT pg_catalog.has_schema_privilege(current_user, 'mcp', 'USAGE') THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp lacks USAGE on schema mcp';
+    RAISE EXCEPTION 'FAIL: myctx_runtime lacks USAGE on schema mcp';
   END IF;
-  IF NOT pg_catalog.pg_has_role(current_user, 'myctx_user', 'SET') THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp lacks SET membership on myctx_user';
+  IF NOT pg_catalog.pg_has_role(current_user, 'myctx_request', 'SET') THEN
+    RAISE EXCEPTION 'FAIL: myctx_runtime lacks SET membership on myctx_request';
   END IF;
-  IF NOT pg_catalog.pg_has_role(current_user, 'myctx_user', 'SET') THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp lacks SET membership on myctx_user';
+  IF NOT pg_catalog.pg_has_role(current_user, 'myctx_request', 'SET') THEN
+    RAISE EXCEPTION 'FAIL: myctx_runtime lacks SET membership on myctx_request';
   END IF;
 
   -- Schema/table ACLs must block all access to context.* before role switch
@@ -63,7 +63,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp read context.records without switching role';
+    RAISE EXCEPTION 'FAIL: myctx_runtime read context.records without switching role';
   END IF;
 
   v_blocked := FALSE;
@@ -73,7 +73,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp read context.users directly';
+    RAISE EXCEPTION 'FAIL: myctx_runtime read context.users directly';
   END IF;
 
   v_blocked := FALSE;
@@ -83,7 +83,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp read context.user_directory directly';
+    RAISE EXCEPTION 'FAIL: myctx_runtime read context.user_directory directly';
   END IF;
 
   v_blocked := FALSE;
@@ -93,7 +93,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp read context.record_texts without switching role';
+    RAISE EXCEPTION 'FAIL: myctx_runtime read context.record_texts without switching role';
   END IF;
 
   v_blocked := FALSE;
@@ -103,7 +103,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp read context.record_versions without switching role';
+    RAISE EXCEPTION 'FAIL: myctx_runtime read context.record_versions without switching role';
   END IF;
 
   -- 2. Proxy CAN manage mcp.web_sessions, mcp.auth_transactions, mcp.logout_token_jtis
@@ -156,7 +156,7 @@ BEGIN
     AND u.username = 't_mcp_alice'
     AND u.enabled;
   IF v_cnt <> 1 THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp could not SELECT from mcp.users_ro + mcp.user_identities';
+    RAISE EXCEPTION 'FAIL: myctx_runtime could not SELECT from mcp.users_ro + mcp.user_identities';
   END IF;
 
   v_blocked := FALSE;
@@ -167,7 +167,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp was allowed to INSERT into mcp.users_ro';
+    RAISE EXCEPTION 'FAIL: myctx_runtime was allowed to INSERT into mcp.users_ro';
   END IF;
 
   v_blocked := FALSE;
@@ -177,7 +177,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp was allowed to UPDATE mcp.users_ro';
+    RAISE EXCEPTION 'FAIL: myctx_runtime was allowed to UPDATE mcp.users_ro';
   END IF;
 
   v_blocked := FALSE;
@@ -187,7 +187,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp was allowed to DELETE from mcp.users_ro';
+    RAISE EXCEPTION 'FAIL: myctx_runtime was allowed to DELETE from mcp.users_ro';
   END IF;
 
   v_blocked := FALSE;
@@ -198,7 +198,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp was allowed to INSERT into mcp.user_identities';
+    RAISE EXCEPTION 'FAIL: myctx_runtime was allowed to INSERT into mcp.user_identities';
   END IF;
 
   v_blocked := FALSE;
@@ -209,7 +209,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp was allowed to INSERT into mcp.user_invites';
+    RAISE EXCEPTION 'FAIL: myctx_runtime was allowed to INSERT into mcp.user_invites';
   END IF;
 
   -- 2c. Proxy has RW on mcp.auth_transactions and mcp.logout_token_jtis,
@@ -225,7 +225,7 @@ BEGIN
   UPDATE mcp.auth_transactions SET consumed_at = now() WHERE id = v_tx_id;
   SELECT count(*) INTO v_cnt FROM mcp.auth_transactions WHERE id = v_tx_id AND consumed_at IS NOT NULL;
   IF v_cnt <> 1 THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp could not read updated mcp.auth_transactions row';
+    RAISE EXCEPTION 'FAIL: myctx_runtime could not read updated mcp.auth_transactions row';
   END IF;
   DELETE FROM mcp.auth_transactions WHERE id = v_tx_id;
 
@@ -233,7 +233,7 @@ BEGIN
   VALUES ('https://id.example.com', 'jti-bcl-1', now() + interval '1 hour');
   SELECT count(*) INTO v_cnt FROM mcp.logout_token_jtis WHERE issuer = 'https://id.example.com' AND jti = 'jti-bcl-1';
   IF v_cnt <> 1 THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp could not read mcp.logout_token_jtis row';
+    RAISE EXCEPTION 'FAIL: myctx_runtime could not read mcp.logout_token_jtis row';
   END IF;
   DELETE FROM mcp.logout_token_jtis WHERE issuer = 'https://id.example.com' AND jti = 'jti-bcl-1';
 
@@ -241,7 +241,7 @@ BEGIN
   VALUES (v_alice_uid, 'session.login', 'console-bff', 'rauthy', v_sess_id, '{"method":"oidc"}'::jsonb);
   SELECT count(*) INTO v_cnt FROM mcp.auth_audit_log WHERE user_id = v_alice_uid AND action = 'session.login';
   IF v_cnt <> 1 THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp could not SELECT inserted mcp.auth_audit_log row';
+    RAISE EXCEPTION 'FAIL: myctx_runtime could not SELECT inserted mcp.auth_audit_log row';
   END IF;
 
   v_blocked := FALSE;
@@ -251,7 +251,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp was allowed to UPDATE mcp.auth_audit_log';
+    RAISE EXCEPTION 'FAIL: myctx_runtime was allowed to UPDATE mcp.auth_audit_log';
   END IF;
 
   v_blocked := FALSE;
@@ -261,12 +261,12 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp was allowed to DELETE from mcp.auth_audit_log';
+    RAISE EXCEPTION 'FAIL: myctx_runtime was allowed to DELETE from mcp.auth_audit_log';
   END IF;
 
   -- 2d. Connected accounts are managed as their owner. 14_connected_accounts.tests covers the row rules.
   PERFORM
-    pg_catalog.set_config('role', 'myctx_user', true),
+    pg_catalog.set_config('role', 'myctx_request', true),
     pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true),
     pg_catalog.set_config('myctx.scopes', 'console:full', true);
   INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
@@ -321,7 +321,7 @@ BEGIN
   FROM ingest.email_triage
   WHERE owner_user_id = v_alice_uid AND connected_account_id = v_connected_account_id AND external_key = v_triage_key;
   IF v_cnt <> 1 THEN
-    RAISE EXCEPTION 'FAIL: myctx_user could not SELECT inserted ingest.email_triage row';
+    RAISE EXCEPTION 'FAIL: myctx_request could not SELECT inserted ingest.email_triage row';
   END IF;
 
   -- Reject raw/non-hash external_key
@@ -356,14 +356,14 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_user was allowed to UPDATE ingest.email_triage';
+    RAISE EXCEPTION 'FAIL: myctx_request was allowed to UPDATE ingest.email_triage';
   END IF;
 
   -- DELETE succeeds for undismiss
   DELETE FROM ingest.email_triage WHERE owner_user_id = v_alice_uid AND connected_account_id = v_connected_account_id AND external_key = v_triage_key;
   SELECT count(*) INTO v_cnt FROM ingest.email_triage WHERE connected_account_id = v_connected_account_id;
   IF v_cnt <> 0 THEN
-    RAISE EXCEPTION 'FAIL: myctx_user DELETE from ingest.email_triage did not remove row';
+    RAISE EXCEPTION 'FAIL: myctx_request DELETE from ingest.email_triage did not remove row';
   END IF;
 
   -- ON DELETE CASCADE removes triage rows when parent connected account is deleted
@@ -393,7 +393,7 @@ BEGIN
 
   -- 3. Atomic 1-RTT user role switch via mcp.users_ro (identical to DbPools::with_read_tx)
   PERFORM
-    pg_catalog.set_config('role', 'myctx_user', true),
+    pg_catalog.set_config('role', 'myctx_request', true),
     pg_catalog.set_config('myctx.user_id', u.user_id::text, true),
     pg_catalog.set_config('myctx.scopes', 'console:full', true),
     pg_catalog.set_config('search_path', 'pg_catalog, context, public', true),
@@ -410,7 +410,7 @@ BEGIN
 
   -- Mutual isolation: switched capability role CANNOT access mcp.* or context.users!
   IF pg_catalog.has_schema_privilege(current_user, 'mcp', 'USAGE') THEN
-    RAISE EXCEPTION 'FAIL: myctx_user unexpectedly has USAGE on schema mcp';
+    RAISE EXCEPTION 'FAIL: myctx_request unexpectedly has USAGE on schema mcp';
   END IF;
 
   v_blocked := FALSE;
@@ -420,7 +420,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_user read context.users directly';
+    RAISE EXCEPTION 'FAIL: myctx_request read context.users directly';
   END IF;
 
   v_blocked := FALSE;
@@ -430,7 +430,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_user read mcp.web_sessions';
+    RAISE EXCEPTION 'FAIL: myctx_request read mcp.web_sessions';
   END IF;
 
   v_blocked := FALSE;
@@ -440,7 +440,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_user read mcp.users_ro';
+    RAISE EXCEPTION 'FAIL: myctx_request read mcp.users_ro';
   END IF;
 
   v_blocked := FALSE;
@@ -450,7 +450,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_user read mcp.auth_transactions';
+    RAISE EXCEPTION 'FAIL: myctx_request read mcp.auth_transactions';
   END IF;
 
   v_blocked := FALSE;
@@ -460,7 +460,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_user read mcp.logout_token_jtis';
+    RAISE EXCEPTION 'FAIL: myctx_request read mcp.logout_token_jtis';
   END IF;
 
   v_blocked := FALSE;
@@ -470,7 +470,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_user read mcp.auth_audit_log';
+    RAISE EXCEPTION 'FAIL: myctx_request read mcp.auth_audit_log';
   END IF;
 
   -- Insert document + check context.acting_user() attribution in tamper-proof audit_log
@@ -498,7 +498,7 @@ BEGIN
   RESET ROLE;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   PERFORM
-    pg_catalog.set_config('role', 'myctx_user', true),
+    pg_catalog.set_config('role', 'myctx_request', true),
     pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true),
     pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
@@ -527,7 +527,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: t_mcp_bob saw t_mcp_alice connected account through proxy';
   END IF;
 
-  -- 5. RESET ROLE + clear GUCs (end of tx / after_release): returns to myctx_mcp with zero privilege on context.*
+  -- 5. RESET ROLE + clear GUCs (end of tx / after_release): returns to myctx_runtime with zero privilege on context.*
   RESET ROLE;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   PERFORM pg_catalog.set_config('myctx.scopes', '', true);
@@ -539,14 +539,14 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp retained access to context.records after RESET ROLE';
+    RAISE EXCEPTION 'FAIL: myctx_runtime retained access to context.records after RESET ROLE';
   END IF;
 
   -- 6. Instant per-user kill-switch: disabling t_mcp_alice in context.users immediately hides user from enabled lookup
   RESET SESSION AUTHORIZATION;
   UPDATE context.users SET enabled = FALSE WHERE id = v_alice_uid;
 
-  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_runtime;
   SELECT count(*) INTO v_cnt
   FROM mcp.users_ro
   WHERE user_id = v_alice_uid AND enabled = TRUE;
@@ -554,8 +554,8 @@ BEGIN
     RAISE EXCEPTION 'FAIL: disabled t_mcp_alice still matched enabled lookup in mcp.users_ro';
   END IF;
 
-  -- Belt-and-suspenders: even if myctx_user + console:full are set manually, disabled user fails closed across ALL RLS!
-  PERFORM pg_catalog.set_config('role', 'myctx_user', true);
+  -- Belt-and-suspenders: even if myctx_request + console:full are set manually, disabled user fails closed across ALL RLS!
+  PERFORM pg_catalog.set_config('role', 'myctx_request', true);
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   IF context.my_is_enabled() THEN

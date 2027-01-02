@@ -29,7 +29,7 @@ Run the steps of the [CI](../.github/workflows/ci.yml) jobs that match your chan
 | Which crates use the database, the file stores or the settings | Lint / Dependencies and licenses | The same change in [`deny.toml`](../deny.toml) |
 | `server.json` or Docker files | Lint / Docs, workflows and scripts and [Package](../.github/workflows/package.yml) | Nothing. CI runs these for you |
 | Release files | Lint / Docs, workflows and scripts | Nothing. The rehearsal of the publishing runs only on `main` |
-| `e2e/` | Package / Use the image as an agent | [An image](#mcp-end-to-end) |
+| The tests of the image in `myctx-e2e-tests` | Package / Use the image as an agent | [An image](#mcp-end-to-end) |
 | The Compose setup in `self-hosting/docker/` | Package / Start the Compose setup | [An image](#mcp-end-to-end) in `MYCTX_IMAGE` |
 | The demo in `demo/` | Package / Start the demo, and Offline page in [Demo](../.github/workflows/demo.yml) | [An image](#mcp-end-to-end) in `MYCTX_IMAGE` |
 
@@ -58,12 +58,12 @@ cargo test --locked -p myctx-schema -p myctx-test-database -p myctx-api-tests -p
 - To run the SQL tests of one topic, add part of its name: `cargo test --locked -p myctx-schema --test postgres 05_sharing`.
 - The upgrade and vector tests need pgvector. Without it, run `cargo test --locked -p myctx-schema --test postgres`.
 - The browser test with a real server also needs Google Chrome and [the console built first](#web-console). Run `cargo test --locked -p myctx-browser-tests --test e2e`.
-- To test administration commands such as `myctx db bootstrap`, run `cargo test --locked -p myctx -p myctx-admin --test ops --test commands -- --ignored`. The cluster must ask for passwords, as the project's image does. The test of an old backup also needs `pg_dump` 18, and the backup and restore test needs that, `restic`, `flock` and `MYCTX_TEST_POSTGRES_CONTAINER`, set to the cluster's container ID.
+- To test administration commands such as `myctx db bootstrap`, run `cargo test --locked -p myctx -p myctx-admin --test ops --test commands -- --ignored`. The cluster must ask for passwords, as the project's image does. The test of an old backup also needs `pg_dump` 18, and the backup and restore test needs that, `restic`, `jq`, `flock` and `MYCTX_TEST_POSTGRES_CONTAINER`, set to the cluster's container ID.
 - To compare search speed, see `benches/README.md` in `myctx-api-tests`.
 
 ## MCP end to end
 
-These tests run an image with PostgreSQL and Rauthy, as described in [compose.yaml](../e2e/compose.yaml). They sign in as an agent does and call the MCP tools. They need Docker with Compose.
+These tests run an image with PostgreSQL and Rauthy, as described in [compose.yaml](../crates/myctx-e2e-tests/compose.yaml). They sign in as an agent does and call the MCP tools. They need Docker with Compose.
 
 ```sh
 docker build -f self-hosting/docker/Dockerfile -t myctx:e2e .

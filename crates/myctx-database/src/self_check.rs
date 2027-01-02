@@ -13,15 +13,15 @@ pub async fn check_connection(pools: &DbPools) -> Result<()> {
     Ok(())
 }
 
-/// With any other login, the access rules could be off.
+/// Switching to the server role leaves the session with the rights to switch back.
 pub async fn require_server_login(pools: &DbPools) -> Result<()> {
-    let login: String = sqlx::query_scalar("SELECT current_user::text")
+    let (login, role): (String, String) = sqlx::query_as("SELECT session_user, current_user")
         .fetch_one(pools.system())
         .await
         .context("failed to read the database login of the server")?;
     anyhow::ensure!(
-        login == "myctx_mcp",
-        "the server must log in to the database as myctx_mcp, not {login}"
+        login == "myctx_runtime" && role == "myctx_runtime",
+        "the server must log in to the database as myctx_runtime and start with that role, got login {login:?} with role {role:?}"
     );
     Ok(())
 }
@@ -36,12 +36,12 @@ pub async fn refuse_unknown_caller(pools: &DbPools) -> Result<()> {
     ] {
         let mut tx = pools.begin_system_tx().await?;
         sqlx::query(
-            "SELECT pg_catalog.set_config('role', 'myctx_user', true),
+            "SELECT pg_catalog.set_config('role', 'myctx_request', true),
                     pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
         )
         .execute(&mut *tx)
         .await
-        .context("failed to switch to myctx_user")?;
+        .context("failed to switch to myctx_request")?;
         if let Some((user_id, scopes)) = settings {
             sqlx::query(
                 "SELECT pg_catalog.set_config('myctx.user_id', $1, true),

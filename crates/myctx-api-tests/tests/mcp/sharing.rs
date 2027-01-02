@@ -227,9 +227,13 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
 
         // Neither archiving nor restoring changes who can open it, so the assistant may do both.
         let (tool, mut args) = archive.context("archive")?;
-        env.tool_ok(&alice_jwt, tool, args.clone()).await?;
+        let archived = env.tool_ok(&alice_jwt, tool, args.clone()).await?;
+        assert_eq!(archived["records"][0]["changed"], true);
+        assert_eq!(archived["records"][0]["revision"], revision().await?);
         args["action"] = json!("restore");
-        env.tool_ok(&alice_jwt, tool, args).await?;
+        let restored = env.tool_ok(&alice_jwt, tool, args).await?;
+        assert_eq!(restored["records"][0]["changed"], true);
+        assert_eq!(restored["records"][0]["revision"], revision().await?);
         assert!(record(&alice, id).await?["archived_at"].is_null());
 
         let args = json!({
@@ -238,8 +242,18 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
         let refused = env
             .tool_err(&alice_jwt, tool, args.clone(), "PERSON_REQUIRED")
             .await?;
+        assert_eq!(record(&alice, id).await?["sensitive"], true);
         alice.answer_change(&refused, true).await?;
-        assert_eq!(record(&alice, id).await?["sensitive"], json!(false));
+        let ordinary = record(&alice, id).await?;
+        assert_eq!(ordinary["sensitive"], false);
+        let done = result_of(env, &alice_jwt, tool, &refused).await?;
+        assert_eq!(done["records"][0]["changed"], true);
+        assert_eq!(done["records"][0]["revision"], ordinary["revision"]);
+        // Already ordinary, so this needs no click and keeps the revision.
+        let again = env.tool_ok(&alice_jwt, tool, args.clone()).await?;
+        let mut expected = done["records"].clone();
+        expected[0]["changed"] = json!(false);
+        assert_eq!(again, json!({ "records": expected }));
         // The answer is used up, so making it ordinary once more needs a new one.
         alice.set_sensitive(&id.to_string(), true).await?;
         env.tool_err(&alice_jwt, tool, args, "PERSON_REQUIRED")
@@ -1496,7 +1510,13 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
         .take(101)
         .collect();
     let before = (get(document).await?, get(engine).await?);
-    for action in ["archive", "move", "mark_sensitive"] {
+    for action in [
+        "archive",
+        "move",
+        "mark_sensitive",
+        "mark_ordinary",
+        "delete",
+    ] {
         for (other, code) in [
             (of_bob, "OWNER_ACCESS_REQUIRED"),
             (hidden, "NOT_FOUND"),
@@ -2305,7 +2325,9 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
         "{change}"
     );
     let off = json!({ "action": "update", "circle": "parents", "joint_ownership": false });
-    assert_eq!(at_once(CIRCLE, off).await?["description"], "Ours");
+    let updated = at_once(CIRCLE, off).await?;
+    assert_eq!(updated["description"], "Ours");
+    assert_eq!(updated["joint_ownership"], false);
     click(CIRCLE, joint.clone()).await?;
     at_once(CIRCLE, json!({ "action": "create", "circle": "garage" })).await?;
     for args in [
@@ -2322,7 +2344,12 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
             .await?)
     };
     // It is on, so only the description changes.
-    at_once(CIRCLE, joint).await?;
+    let mut joint = joint;
+    joint["description"] = json!("Our documents");
+    let updated = at_once(CIRCLE, joint).await?;
+    assert_eq!(updated["description"], "Our documents");
+    assert_eq!(updated["joint_ownership"], true);
+    assert_eq!(updated["my_role"], "owner");
 
     for kind in [RecordKind::Document, RecordKind::File] {
         let id = add(env, kind, "Alarm").await?;

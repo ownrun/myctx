@@ -4,21 +4,20 @@ use anyhow::Context as _;
 use axum::body::Body;
 use axum::extract::{FromRequest, Multipart};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
-use bytes::Bytes;
 use myctx_blobs::BlobStore;
-use myctx_database::ServiceError;
-use myctx_transfers::{FileStore, TransferError};
-use myctx_types::{SpaceName, UploadFilename, Username, VersionUuid};
+use myctx_database::records::files::place::UploadPlace;
+use myctx_database::{Caller, ServiceError};
+use myctx_transfers::TransferError;
+use myctx_types::{EffectiveScopes, SpaceName, UploadFilename, UserId, Username, VersionUuid};
 
-use super::download::gateway_download;
-use super::multipart::verify_link_multipart_origin;
-use super::page::{UploadPageRenderParams, place_notice, render_upload_page};
-use super::upload::{parse_and_stage_gateway_multipart, stage_raw_body_stream};
 use super::*;
-use crate::error::HttpError as _;
 use crate::test_support::{local_files, stored_files};
 use crate::transfers::download::{Download, ManagedBlob};
 use crate::transfers::form::{MAX_DESCRIPTION_BYTES, read_bounded_multipart_text_field};
+use crate::transfers::links::download::gateway_download;
+use crate::transfers::links::multipart::verify_link_multipart_origin;
+use crate::transfers::links::page::{UploadPageRenderParams, place_notice, render_upload_page};
+use crate::transfers::links::upload::parse_and_stage_gateway_multipart;
 
 async fn extract_first_field_text(
     body_value: &str,
@@ -50,7 +49,7 @@ async fn bounded_description_reads_empty_and_rejects_oversized() -> anyhow::Resu
     let ok = extract_first_field_text("Passport bio page", MAX_DESCRIPTION_BYTES).await??;
     assert_eq!(ok, "Passport bio page");
 
-    // Oversized description (> 4 KiB) is rejected before unbounded allocation
+    // Oversized description is rejected before unbounded allocation
     let oversized = "a".repeat(MAX_DESCRIPTION_BYTES + 1);
     let err = extract_first_field_text(&oversized, MAX_DESCRIPTION_BYTES)
         .await?
@@ -73,146 +72,6 @@ async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow:
     let html = std::str::from_utf8(&body)?;
     assert!(html.contains("Access denied"));
     assert!(html.contains("read-only access"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() -> anyhow::Result<()>
-{
-    use myctx_blobs::{BlobStoreGc as _, LocalPlaintextBlobStore};
-    use myctx_test_basics::TestTempDir;
-
-    let root = TestTempDir::uncreated("rawstream-test");
-    let local_blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
-    let store = FileStore::new(local_blobs.clone());
-
-    // 1. 0-byte body -> 400 Bad Request
-    let err_empty = stage_raw_body_stream(&store, Body::empty(), "empty", None, 1024)
-        .await
-        .err()
-        .context("empty body must fail")?;
-    assert!(matches!(err_empty, TransferError::Invalid(_)));
-
-    // 2. Oversized body -> 413 Payload Too Large and zero blobs written
-    let err_big = stage_raw_body_stream(&store, Body::from(vec![b'A'; 2048]), "big", None, 1024)
-        .await
-        .err()
-        .context("oversized body must fail")?;
-    assert!(matches!(err_big, TransferError::TooLarge(_)));
-    assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());
-
-    // 3. Valid PDF with curl default Content-Type -> upgrades MIME to application/pdf & stores blob
-    let pdf_bytes = b"%PDF-1.7\nraw put stream payload".to_vec();
-    let too_long = "x".repeat(myctx_types::UploadFilename::MAX_CHARS);
-    assert!(matches!(
-        stage_raw_body_stream(&store, Body::from(pdf_bytes.clone()), &too_long, None, 4096).await,
-        Err(TransferError::Invalid(_))
-    ));
-    assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());
-    let (filename, mime, staged) = stage_raw_body_stream(
-        &store,
-        Body::from(pdf_bytes.clone()),
-        "scan",
-        Some("application/x-www-form-urlencoded"),
-        4096,
-    )
-    .await?;
-    assert_eq!(filename, "scan.pdf");
-    assert_eq!(mime, "application/pdf");
-    assert_eq!(staged.size_bytes(), pdf_bytes.len() as u64);
-    assert!(local_blobs.size(staged.blob_ref()).await?.is_some());
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blobs()
--> anyhow::Result<()> {
-    use axum::http::Method;
-    use myctx_blobs::{BlobStoreGc as _, LocalPlaintextBlobStore};
-    use myctx_test_basics::TestTempDir;
-    use tower::ServiceExt as _;
-
-    let root = TestTempDir::uncreated("rawlimit-test");
-    let local_blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
-    let store = FileStore::new(local_blobs.clone());
-    let max_blob_bytes: u64 = 1024;
-
-    let handler = move |body: Body| {
-        let store = store.clone();
-        async move {
-            match stage_raw_body_stream(&store, body, "sample", None, max_blob_bytes).await {
-                Ok(_) => StatusCode::CREATED.into_response(),
-                Err(err) => err.into_response(),
-            }
-        }
-    };
-    let app = Router::new().route("/u/{tok}/raw", put(handler));
-
-    // 1. max_blob_bytes + 1 streamed in multiple chunks -> 413 Payload Too Large, zero blobs
-    let over_by_one_chunks = futures_util::stream::iter(vec![
-        Ok::<Bytes, std::io::Error>(Bytes::from(vec![b'a'; 512])),
-        Ok(Bytes::from(vec![b'b'; 512])),
-        Ok(Bytes::from(vec![b'c'; 1])),
-    ]);
-    let resp_plus_one = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::PUT)
-                .uri("/u/test-tok/raw")
-                .body(Body::from_stream(over_by_one_chunks))?,
-        )
-        .await?;
-    assert_eq!(resp_plus_one.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());
-
-    // 2. A single oversized chunk must also fail before storing any bytes.
-    let huge_chunk = vec![b'y'; 2 * max_blob_bytes as usize];
-    let resp_huge = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::PUT)
-                .uri("/u/test-tok/raw")
-                .body(Body::from(huge_chunk))?,
-        )
-        .await?;
-    assert_eq!(resp_huge.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());
-
-    // A broken pipe remains a transport error even if its text mimics a body limit.
-    let broken_chunks = futures_util::stream::iter(vec![
-        Ok::<Bytes, std::io::Error>(Bytes::from(vec![b'p'; 256])),
-        Err(std::io::Error::new(
-            std::io::ErrorKind::BrokenPipe,
-            "length limit exceeded",
-        )),
-    ]);
-    let resp_broken = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::PUT)
-                .uri("/u/test-tok/raw")
-                .body(Body::from_stream(broken_chunks))?,
-        )
-        .await?;
-    assert_eq!(resp_broken.status(), StatusCode::BAD_REQUEST);
-    assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());
-
-    // Exactly the configured limit remains valid even when the last byte
-    // arrives in a separate chunk.
-    let exact = futures_util::stream::iter([
-        Ok::<_, std::io::Error>(Bytes::from(vec![b'x'; max_blob_bytes as usize - 1])),
-        Ok(Bytes::from_static(b"y")),
-    ]);
-    let resp = app
-        .oneshot(Request::put("/u/test-tok/raw").body(Body::from_stream(exact))?)
-        .await?;
-    assert_eq!(resp.status(), StatusCode::CREATED);
-    assert_eq!(local_blobs.list_page(None, 2).await?.entries.len(), 1);
-
     Ok(())
 }
 
@@ -396,28 +255,27 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
     use tower::ServiceExt as _;
 
     let fixture = local_files()?;
-    let store = FileStore::new(fixture.blobs.clone());
-    let max_bytes: u64 = 128;
+    let transfers = Arc::new(fixture.transfers);
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    let caller = Caller::new(
+        UserId::from_non_nil(uuid::Uuid::now_v7())?,
+        EffectiveScopes::console_full(),
+        "test",
+    );
 
     let app = Router::new().route(
         "/upload",
-        post({
-            let store = store.clone();
-            move |multipart: Multipart| {
-                let store = store.clone();
-                async move {
-                    match parse_and_stage_gateway_multipart(
-                        &store,
-                        multipart,
-                        Default::default(),
-                        max_bytes,
-                    )
-                    .await
-                    {
-                        Ok(file) => file.filename.into_response(),
-                        Err(err) => upload_error_response(err),
-                    }
-                }
+        post(move |multipart: Multipart| async move {
+            let place = UploadPlace::Replace {
+                version: VersionUuid::now_v7(),
+            };
+            let parsed = async {
+                let incoming = transfers.begin_upload(&caller, &place).await?;
+                parse_and_stage_gateway_multipart(&transfers, incoming, &place, multipart).await
+            };
+            match parsed.await {
+                Ok(form) => form.file.filename().to_owned().into_response(),
+                Err(err) => upload_error_response(err),
             }
         })
         .layer(DefaultBodyLimit::max(2048)),
@@ -551,12 +409,7 @@ fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
 async fn a_broken_form_gets_a_page() -> anyhow::Result<()> {
     let files = local_files()?;
     let base = "https://ctx.example.com";
-    let database = Database::new(
-        crate::test_support::lazy_pools("postgres://myctx_mcp:pw@127.0.0.1:1/context")?,
-        myctx_sealing::Keys::default(),
-        3,
-    );
-    let (_, uploads) = split_routers(Arc::new(files.transfers), database, base);
+    let (_, uploads) = split_routers(Arc::new(files.transfers), base);
     let request = Request::builder()
         .method("POST")
         .uri("/u/tok")

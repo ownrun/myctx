@@ -49,7 +49,7 @@ async fn email_routes_return_404_when_connected_accounts_disabled_and_401_when_s
     }
 
     // 2. Enabled connected accounts, unauthenticated -> fail-fast 401 before body parsing
-    state.connected_accounts = Some(connected_accounts_handle(&state)?);
+    state.connected_accounts = Some(connected_accounts_handle()?);
     let enabled_app = router(Arc::new(state));
     for path in paths {
         let resp = enabled_app
@@ -71,9 +71,7 @@ async fn email_routes_return_404_when_connected_accounts_disabled_and_401_when_s
     Ok(())
 }
 
-fn connected_accounts_handle(
-    state: &ConsoleState,
-) -> anyhow::Result<myctx_connector_host::ConnectedAccountsHandle> {
+fn connected_accounts_handle() -> anyhow::Result<myctx_connector_host::ConnectedAccountsHandle> {
     let pools = lazy_pools(TEST_DB_URL)?;
     Ok(myctx_connector_host::ConnectedAccountsHandle {
         sync: Arc::new(ConnectedAccountSyncEngine::new(
@@ -81,7 +79,7 @@ fn connected_accounts_handle(
             Database::new(pools.clone(), Keys::default(), 3),
             pools,
             Keys::default(),
-            state.transfers.store().clone(),
+            test_file_store(),
             crate::test_support::test_connected_accounts(),
         )),
     })
@@ -100,7 +98,7 @@ async fn serves_every_endpoint_of_the_console_only_with_a_session() -> anyhow::R
     use tower::ServiceExt as _;
 
     let mut state = test_state()?;
-    state.connected_accounts = Some(connected_accounts_handle(&state)?);
+    state.connected_accounts = Some(connected_accounts_handle()?);
     let app = router(Arc::new(state))
         .method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED })
         .layer(from_fn(|request: Request<Body>, next: Next| async move {
@@ -418,7 +416,7 @@ async fn api_auth_providers_and_login_multi_provider_chooser_and_validation() ->
     ];
     let app = router(Arc::new(test_state_with(
         test_oauth_options("https://ctx.example.com", providers),
-        "postgres://myctx_mcp:pw@127.0.0.1/context",
+        "postgres://myctx_runtime:pw@127.0.0.1/context",
     )?));
 
     // 1. Unauthenticated GET /api/auth/providers returns ordered providers without leaking issuer/client_id/allowlists.
@@ -555,7 +553,10 @@ async fn requests_for_files_end_after_their_own_time() -> anyhow::Result<()> {
         "https://ctx.example.com",
         vec![test_provider("rauthy", "https://id.example.com")?],
     );
-    let url = format!("postgres://myctx_mcp:pw@{}/context", database.local_addr()?);
+    let url = format!(
+        "postgres://myctx_runtime:pw@{}/context",
+        database.local_addr()?
+    );
     let mut state = test_state_with(oauth, &url)?;
     Arc::make_mut(&mut state.options).file_request_timeout = Duration::from_millis(100);
     let app = router(Arc::new(state));

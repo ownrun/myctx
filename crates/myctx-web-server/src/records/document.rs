@@ -18,8 +18,11 @@ use myctx_database::records::documents::save::{RecordPatch, normalize_search_ali
 use myctx_database::records::documents::{DocumentLookup, GetDocumentParams, OpenedRecord};
 use myctx_database::records::trash::restorable_until;
 use myctx_database::{ErrorCode, ServiceError};
+use myctx_transfers::TransferError;
+use myctx_transfers::text::{NoText, OfLargeText, TextToShow, text_to_show};
 use myctx_types::{
-    AuditReason, RecordKind, RecordPrefix, RecordText, RecordTitle, RecordUuid, Tag, TextOf,
+    AuditReason, ExpectedRevision, RecordKind, RecordPrefix, RecordText, RecordTitle, RecordUuid,
+    Tag, TextOf,
 };
 use serde::{Deserialize, Deserializer};
 
@@ -35,7 +38,6 @@ use crate::http::{
 use crate::records::parsing::text_page;
 use crate::records::views::{attached_to_view, file_view};
 use crate::session::Session;
-use crate::transfers::text_of_contents;
 
 pub fn router(body_limit: usize) -> ConsoleRouter {
     ConsoleRouter::new()
@@ -155,36 +157,52 @@ async fn get_api_content_document(
         Err(err) => return Err(ApiErr::from(err)),
     };
 
-    let mut text_of = TextOf::Description;
-    let mut only_the_start = false;
-    let contents = opened
-        .record
-        .file
-        .as_ref()
-        .and_then(|file| file.contents.as_ref());
-    let found = match contents.filter(|_| query.text_of != Some(TextOf::Description)) {
-        Some(contents) => text_of_contents(&state, &caller, contents).await?,
-        None => None,
-    };
-    match found {
-        Some(found) => {
-            let start = offset as usize;
-            opened
-                .text
-                .show(&found.text, start..start + max_chars as usize);
-            text_of = TextOf::Contents;
-            only_the_start = found.only_the_start;
+    let file = opened.record.file.as_ref();
+    let shown = match file.and_then(|file| file.contents.as_ref()) {
+        Some(contents) => {
+            // The description is in the database, so it needs no slot.
+            let _slot = match query.text_of {
+                Some(TextOf::Description) => None,
+                _ => Some(state.transfers.acquire().await?),
+            };
+            text_to_show(
+                &state.transfers,
+                &caller,
+                contents,
+                query.text_of,
+                OfLargeText::Start,
+            )
+            .await?
         }
         None if opened.record.kind == RecordKind::File
             && query.text_of == Some(TextOf::Contents) =>
         {
+            TextToShow::Nothing(NoText::NoText)
+        }
+        None => TextToShow::Description(None),
+    };
+    let (text_of, only_the_start) = match shown {
+        TextToShow::Contents(contents) => {
+            let start = offset as usize;
+            opened
+                .text
+                .show(&contents.text, start..start + max_chars as usize);
+            (TextOf::Contents, contents.only_the_start)
+        }
+        TextToShow::Description(Some(NoText::Unreadable))
+        | TextToShow::Nothing(NoText::Unreadable) => {
+            return Err(ApiErr::from(TransferError::Unavailable(
+                "The contents of this file cannot be read now.".into(),
+            )));
+        }
+        TextToShow::Description(_) => (TextOf::Description, false),
+        TextToShow::Nothing(_) => {
             return Err(ApiErr::from(api_error(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "This file has no text to show.",
             )));
         }
-        None => {}
-    }
+    };
     let mut detail = render_detail(opened, offset, text_of);
     detail.text_truncated |= only_the_start;
     Ok(api_json(StatusCode::OK, &detail))
@@ -192,7 +210,7 @@ async fn get_api_content_document(
 
 #[derive(Debug, PartialEq, Eq)]
 struct ValidatedUpdateDocument {
-    expected_revision: i32,
+    expected_revision: ExpectedRevision,
     patch: RecordPatch,
     reason: String,
 }
@@ -250,11 +268,7 @@ impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
 fn validate_update_document_request(
     req: UpdateContentDocumentRequest,
 ) -> Result<ValidatedUpdateDocument, ServiceError> {
-    if req.expected_revision < 1 {
-        return Err(ServiceError::Unusable(
-            "expected_revision must be >= 1.".to_string(),
-        ));
-    }
+    let expected_revision = ExpectedRevision::try_new(req.expected_revision)?;
     let tags = req
         .tags
         .as_deref()
@@ -285,7 +299,7 @@ fn validate_update_document_request(
     );
 
     Ok(ValidatedUpdateDocument {
-        expected_revision: req.expected_revision,
+        expected_revision,
         patch,
         reason,
     })

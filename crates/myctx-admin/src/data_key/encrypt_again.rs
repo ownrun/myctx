@@ -35,7 +35,7 @@ pub(super) async fn lock_alone(tx: &mut PgConnection) -> Result<()> {
         tx.execute("SELECT pg_stat_clear_snapshot()").await?;
         let alone: bool = sqlx::query_scalar(
             "SELECT NOT EXISTS (SELECT FROM pg_stat_activity
-               WHERE datname = current_database() AND usename IN ('myctx_mcp', 'context')
+               WHERE datname = current_database() AND usename IN ('myctx_runtime', 'myctx_owner')
                  AND pid <> pg_backend_pid())",
         )
         .fetch_one(&mut *tx)

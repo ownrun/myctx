@@ -8,12 +8,12 @@ DECLARE
 BEGIN
   INSERT INTO mcp.database_key (sealed, proof) VALUES ('sealed', decode(repeat('00', 32), 'hex'));
   FOR attempt IN SELECT * FROM (VALUES
-      ('myctx_mcp', 'SELECT count(*) FROM mcp.sealed_database_key()', true),
-      ('myctx_mcp', 'SELECT count(*) FROM mcp.database_key', false),
-      ('myctx_mcp', 'WITH x AS (UPDATE mcp.database_key SET sealed = ''other'' RETURNING 1) SELECT count(*) FROM x', false),
-      ('myctx_mcp', 'WITH x AS (DELETE FROM mcp.database_key RETURNING 1) SELECT count(*) FROM x', false),
-      ('myctx_user', 'SELECT count(*) FROM mcp.sealed_database_key()', false),
-      ('myctx_user', 'SELECT count(*) FROM mcp.database_key', false)
+      ('myctx_runtime', 'SELECT count(*) FROM mcp.sealed_database_key()', true),
+      ('myctx_runtime', 'SELECT count(*) FROM mcp.database_key', false),
+      ('myctx_runtime', 'WITH x AS (UPDATE mcp.database_key SET sealed = ''other'' RETURNING 1) SELECT count(*) FROM x', false),
+      ('myctx_runtime', 'WITH x AS (DELETE FROM mcp.database_key RETURNING 1) SELECT count(*) FROM x', false),
+      ('myctx_request', 'SELECT count(*) FROM mcp.sealed_database_key()', false),
+      ('myctx_request', 'SELECT count(*) FROM mcp.database_key', false)
     ) a (person, query, allowed) LOOP
     PERFORM set_config('role', attempt.person, true);
     BEGIN

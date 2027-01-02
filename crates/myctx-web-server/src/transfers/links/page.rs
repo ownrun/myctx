@@ -1,17 +1,16 @@
+use std::sync::Arc;
+
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use jiff::{SignedDuration, Timestamp};
-use myctx_database::ServiceError;
-use myctx_database::records::files::place::{UploadPlace, UploadReaders};
+use myctx_database::records::files::place::UploadReaders;
 use myctx_secret::SecretText;
-use myctx_transfers::{UploadState, UploadToken};
+use myctx_transfers::{FileTransfers, NoUpload, UploadOffer, UploadToken};
 use myctx_types::format_bytes;
 
 use crate::http::escape_html;
-use crate::transfers::links::{
-    LinksState, apply_interstitial_headers, html_error_page, upload_error_response,
-};
+use crate::transfers::links::{apply_interstitial_headers, html_error_page, upload_error_response};
 
 const UPLOAD_PAGE_TEMPLATE: &str = include_str!("upload_page.html");
 
@@ -82,65 +81,51 @@ pub fn place_notice(replaces: bool, readers: &UploadReaders) -> String {
     )
 }
 
-/// `GET /u/{tok}`: HTML-escaped 1-file mobile upload page with per-request nonce-CSP JS.
-pub async fn get_upload_page(
-    State(LinksState {
-        transfers,
-        database,
-        ..
-    }): State<LinksState>,
-    Path(tok): Path<UploadToken>,
-) -> Response {
-    let Some(link) = (match transfers.links().get_upload(&tok).await {
-        Ok(link) => link,
-        Err(err) => return upload_error_response(err.into()),
-    }) else {
-        return html_error_page(
+/// Why there is no page to choose a file.
+fn no_upload_page(why: NoUpload) -> Response {
+    let (status, title, text) = match why {
+        NoUpload::Unknown => (
             StatusCode::NOT_FOUND,
             "Upload link expired",
             "This upload link is invalid or has expired. Ask your assistant for a new link.",
-        );
+        ),
+        NoUpload::Published => (
+            StatusCode::GONE,
+            "Already uploaded",
+            "This upload is complete. Ask your assistant for a new link to add another file.",
+        ),
+        NoUpload::StartedInParts => (
+            StatusCode::GONE,
+            "Upload already started",
+            "This link already started a multipart upload. Resume it in the original client or request a new link.",
+        ),
+        NoUpload::NoRetriesLeft => (
+            StatusCode::GONE,
+            "Upload retry limit reached",
+            "This link has no retries left. Ask your assistant for a new link.",
+        ),
+        NoUpload::PlaceGone => (
+            StatusCode::NOT_FOUND,
+            "Upload no longer possible",
+            "The document or file for this upload is archived or no longer accessible.",
+        ),
     };
+    html_error_page(status, title, text)
+}
 
-    match link.state {
-        UploadState::Consumed => {
-            return html_error_page(
-                StatusCode::GONE,
-                "Already uploaded",
-                "This upload is complete. Ask your assistant for a new link to add another file.",
-            );
-        }
-        UploadState::Multipart => {
-            return html_error_page(
-                StatusCode::GONE,
-                "Upload already started",
-                "This link already started a multipart upload. Resume it in the original client or request a new link.",
-            );
-        }
-        UploadState::Exhausted => {
-            return html_error_page(
-                StatusCode::GONE,
-                "Upload retry limit reached",
-                "This link has no retries left. Ask your assistant for a new link.",
-            );
-        }
-        UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
-    }
-
-    // Check access again before rendering. The page says who can open the file, but does not name a document or file.
-    let readers = match link.place.preflight(&database, &link.caller).await {
-        Ok(()) => link.place.readers(&database, &link.caller).await,
-        Err(err) => Err(err),
-    };
-    let readers = match readers {
-        Ok(readers) => readers,
-        Err(ServiceError::NotFound(_)) => {
-            return html_error_page(
-                StatusCode::NOT_FOUND,
-                "Upload no longer possible",
-                "The document or file for this upload is archived or no longer accessible.",
-            );
-        }
+/// `GET /u/{tok}`: HTML-escaped 1-file mobile upload page with per-request nonce-CSP JS.
+pub async fn get_upload_page(
+    State(transfers): State<Arc<FileTransfers>>,
+    Path(tok): Path<UploadToken>,
+) -> Response {
+    // The page says who can open the file, but does not name a document or file.
+    let UploadOffer {
+        replaces,
+        readers,
+        expires_at,
+    } = match transfers.upload_offer(&tok).await {
+        Ok(Ok(offer)) => offer,
+        Ok(Err(why)) => return no_upload_page(why),
         Err(err) => return upload_error_response(err.into()),
     };
 
@@ -148,7 +133,7 @@ pub async fn get_upload_page(
     let script_nonce = script_nonce.expose();
     let max_bytes = transfers.options().max_blob_bytes;
     let max_label = format_bytes(max_bytes);
-    let remaining = link.expires_at.duration_since(Timestamp::now());
+    let remaining = expires_at.duration_since(Timestamp::now());
     let multipart_enabled = transfers.accepts_uploads_in_parts();
     let upload_cutoff_bytes = transfers.default_upload_cutoff_bytes();
     let strict_mime = transfers.options().multipart_strict_mime_allowlist;
@@ -156,7 +141,6 @@ pub async fn get_upload_page(
     let escaped_tok = escape_html(tok.as_ref().expose());
 
     // A new version keeps the description of the file.
-    let replaces = matches!(link.place, UploadPlace::Replace { .. });
     let place_notice = place_notice(replaces, &readers);
     let description_attr = if replaces { " hidden" } else { "" };
 

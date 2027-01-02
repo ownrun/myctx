@@ -22,7 +22,7 @@ pub async fn add_file(
     name: &str,
     stored: &BlobPutResult,
 ) -> Result<Uuid> {
-    let mut tx = begin_role_tx(admin, "myctx_user", owner).await?;
+    let mut tx = begin_role_tx(admin, "myctx_request", owner).await?;
     sqlx::query("SELECT context.add_blob($1, $2, $3)")
         .bind(stored.sha256_hex.as_str())
         .bind(stored.size_bytes as i64)
@@ -69,8 +69,7 @@ blob_dir = "{}"
     )
 }
 
-/// Without an address for the commands of the database owner, which have one of their own.
-fn server_config(dir: &Path, database: &str) -> String {
+pub fn server_config(dir: &Path, database: &str) -> String {
     let config = config(dir);
     if database.is_empty() {
         return config;
@@ -87,8 +86,9 @@ pub async fn while_running(
     check: impl AsyncFnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
     let log = dir.join("log");
-    let mut process = Command::new(env!("CARGO_BIN_EXE_myctx"))
-        .env_clear()
+    let mut command = Command::new(env!("CARGO_BIN_EXE_myctx"));
+    command.env_clear();
+    let mut process = command
         .env("MYCTX_CONFIG_TOML", server_config(dir, database))
         .current_dir(dir)
         .args(args)

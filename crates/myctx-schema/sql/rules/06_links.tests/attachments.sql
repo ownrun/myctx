@@ -25,7 +25,7 @@ BEGIN
   INSERT INTO context.agents (user_id, agent_id, issuer, subject, client_id, default_name)
     VALUES (mom, aid, 'https://id.example.com', 'mom', 'known', 'Helper');
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', mom::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   doc := context.add_record('document', 'at_mom', 'Passport');
   locked := context.add_record('document', 'at_mom', 'Bank', p_sensitive => true, p_sealed => pg_temp.seal(''));
   other := context.add_record('document', 'at_mom', 'Visa');
@@ -107,7 +107,7 @@ BEGIN
       set_config('myctx.agent_id', attempt.agent, true);
     got := 'ok';
     BEGIN
-      SET LOCAL ROLE myctx_user;
+      SET LOCAL ROLE myctx_request;
       INSERT INTO context.record_links (from_id, to_id, relation) VALUES (attempt.from_id, attempt.to_id, 'attachment');
     EXCEPTION WHEN insufficient_privilege OR check_violation THEN got := SQLSTATE;
     END;
@@ -118,7 +118,7 @@ BEGIN
       INSERT INTO context.record_links (from_id, to_id, relation) VALUES (attempt.from_id, attempt.to_id, 'attachment')
         ON CONFLICT DO NOTHING;
       BEGIN
-        SET LOCAL ROLE myctx_user;
+        SET LOCAL ROLE myctx_request;
         DELETE FROM context.record_links WHERE from_id = attempt.from_id AND to_id = attempt.to_id;
         got := CASE WHEN FOUND THEN 'ok' ELSE 'none' END;
       EXCEPTION WHEN insufficient_privilege THEN got := SQLSTATE;
@@ -138,7 +138,7 @@ BEGIN
     DELETE FROM context.record_grants;
     INSERT INTO context.record_grants (user_id, record_id, agent_id, asked, level, granted_at) VALUES (mom, locked, aid, got, got, now());
     BEGIN
-      SET LOCAL ROLE myctx_user;
+      SET LOCAL ROLE myctx_request;
       INSERT INTO context.record_links (from_id, to_id, relation) VALUES (locked, scan, 'attachment');
       IF got = 'read' THEN problems := problems || E'\nan approval to read was enough to attach'; END IF;
       -- It detaches an ordinary file again.
@@ -152,7 +152,7 @@ BEGIN
 
   -- Other links between a document and a file are allowed. An archived record stays as it is.
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.agent_id', '', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.record_links (from_id, to_id, relation) VALUES (secret, doc, 'evidence_for');
   UPDATE context.records SET archived_at = now() WHERE id = other;
   BEGIN

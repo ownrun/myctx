@@ -184,6 +184,16 @@ async fn check_link_rights(
     Ok(())
 }
 
+pub(crate) fn check_link_ends(from_id: RecordUuid, to_id: RecordUuid) -> Result<(), ServiceError> {
+    if from_id == to_id {
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
+            "A document cannot have a link to itself.",
+        ));
+    }
+    Ok(())
+}
+
 /// Create or update an explicit typed directional link in `context.record_links`.
 pub async fn upsert_document_link(
     Database { pools, .. }: &Database,
@@ -193,6 +203,7 @@ pub async fn upsert_document_link(
     relation: LinkRelation,
     note: ShortDescription,
 ) -> Result<DocumentLinkMutationResult, ServiceError> {
+    check_link_ends(from_id, to_id)?;
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -263,6 +274,7 @@ pub async fn delete_document_link(
     to_id: RecordUuid,
     relation: LinkRelation,
 ) -> Result<(), ServiceError> {
+    check_link_ends(from_id, to_id)?;
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {

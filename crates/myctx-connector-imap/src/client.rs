@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use futures_util::TryStreamExt as _;
-use myctx_connector_api::{ConnectorError, Failure, Query, Reason, SavedDraft};
+use myctx_connector_api::{ConnectorError, Failure, Query, Reason};
 use myctx_net_guard::Host;
 use myctx_types::{BoxFuture, ImapFolder, MailLogin, MailSettings, ValidationError};
 use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
@@ -13,7 +13,7 @@ use crate::connection::{
     connect_and_login, connect_and_login_app, connect_before, logout_best_effort,
 };
 use crate::conversation::{ConversationRequest, FoundConversation, find_conversation};
-use crate::drafts::{DraftPlace, find_drafts, save_draft};
+use crate::drafts::{DraftPlace, SavedDraft, find_drafts, save_draft};
 use crate::fetch::{
     FetchedSingleMessage, IMAP_OP_TIMEOUT, IMAP_SESSION_TIMEOUT, MAX_FOLDER_PASS_BYTES,
     SEARCH_FIELDS, examine_folder_app, fetch_messages_by_uid_inner, format_uid_seq_set,
@@ -26,8 +26,7 @@ use crate::moves::{
 };
 use crate::place::{ImapMessageFetchRef, ImapUid, ImapUidValidity};
 use crate::search::{
-    ImapSearchRequest, ImapSearchResult, build_imap_search_query, request_has_non_ascii_term,
-    search_hits,
+    ImapSearchRequest, ImapSearchResult, build_imap_search_query, has_non_ascii_term, search_hits,
 };
 use crate::settings::ImapCursor;
 
@@ -297,8 +296,7 @@ impl ImapTransport for LiveImapTransport {
                 None => ImapFolder::parse_or_inbox("").map_err(ValidationError::from)?,
             };
             let limit = req.limit.clamp(1, Query::MAX_LIMIT);
-            // This also refuses a wrong search before it connects.
-            let has_non_ascii = request_has_non_ascii_term(req)?;
+            let has_non_ascii = has_non_ascii_term(req);
 
             let mut session = connect_and_login_app(cfg, creds, allowed_private_hosts).await?;
 

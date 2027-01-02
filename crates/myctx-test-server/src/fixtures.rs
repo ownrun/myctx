@@ -302,7 +302,7 @@ impl TestServer {
             .context("failed seeding context.users and mcp.user_identities")?;
 
         {
-            let mut tx = begin_role_tx(&ephemeral_admin_pool, "myctx_user", alice_id).await?;
+            let mut tx = begin_role_tx(&ephemeral_admin_pool, "myctx_request", alice_id).await?;
             sqlx::query(
                 "INSERT INTO context.circles (name, description, auto_co_own)
                  VALUES ('family', 'Shared family circle', FALSE)",
@@ -407,7 +407,7 @@ allowed_private_hosts = ["127.0.0.1"]
             database,
             pools.clone(),
             keys.clone(),
-            transfers.store().clone(),
+            FileStore::new(blobs.clone()),
             mock_connectors(),
         ));
         let http = Client::builder()
@@ -514,7 +514,7 @@ allowed_private_hosts = ["127.0.0.1"]
         &self,
         user_id: UserId,
     ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
-        let mut tx = begin_role_tx(&self.ephemeral_admin_pool, "myctx_user", user_id).await?;
+        let mut tx = begin_role_tx(&self.ephemeral_admin_pool, "myctx_request", user_id).await?;
         tx.execute("SET LOCAL myctx.actor = 'console-ui'; SET LOCAL lock_timeout = '2s'")
             .await?;
         Ok(tx)
@@ -684,6 +684,10 @@ allowed_private_hosts = ["127.0.0.1"]
         Ok((is_error, payload, result))
     }
 
+    pub fn file_store(&self) -> FileStore {
+        FileStore::new(self.blobs.clone())
+    }
+
     pub fn mcp_router(&self) -> Result<Router> {
         self.mcp_router_with(self.config.clone(), None)
     }
@@ -705,7 +709,7 @@ allowed_private_hosts = ["127.0.0.1"]
                 database.clone(),
                 self.pools.clone(),
                 self.keys.clone(),
-                FileStore::new(self.blobs.clone()),
+                self.file_store(),
             )),
             config,
             database,
@@ -1039,7 +1043,7 @@ pub async fn archive_file(conn: &mut PgConnection, file: RecordUuid) -> Result<(
 pub async fn add_embedding_sources(admin: &PgPool, mom: Uuid) -> Result<()> {
     enroll_embeddings(admin, mom).await?;
     let contents = store_blob(admin, "contents").await?;
-    let mut tx = begin_role_tx(admin, "myctx_user", mom).await?;
+    let mut tx = begin_role_tx(admin, "myctx_request", mom).await?;
     sqlx::query(
         "SELECT context.add_record('document', 'mom', 'Note', p_sensitive => s, p_sealed => CASE WHEN s THEN $2 END),
                 context.add_record('file', 'mom', 'scan.pdf', p_sensitive => s, p_mime => 'application/pdf',

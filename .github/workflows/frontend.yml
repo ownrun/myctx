@@ -93,14 +93,14 @@ jobs:
       # Trunk downloads the wasm-bindgen version in Cargo.lock, so no version is repeated here.
       # The shipped bundle comes from the Dockerfile, which verifies every tool.
       - name: Install Trunk
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: trunk@0.22.2
           fallback: none
 
       # The server embeds the console, so build the console first.
       - name: Build the console with Trunk
-        working-directory: webapp/myctx-console
+        working-directory: crates/myctx-console
         env:
           # Quicker to build than the settings of the shipped bundle.
           CARGO_PROFILE_WEB_RELEASE_LTO: thin

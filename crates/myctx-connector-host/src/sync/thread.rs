@@ -50,13 +50,14 @@ impl ConnectedAccountSyncEngine {
         time: Duration,
     ) -> Result<ThreadOutcome, ConnectedAccountError> {
         let (connected_account_id, item) = open_item(item)?;
-        let (connected_account, system, login) = self
+        let (connected_account, _, login) = self
             .open_connected_account(auth, connected_account_id)
             .await?;
-        let threads = system
-            .threads()
-            .ok_or_else(|| ConnectedAccountError::invalid("Only a mail has a `thread`."))?;
-        let mut thread = threads
+        let mut thread = self
+            .connections
+            .systems
+            .mail(connected_account.kind)
+            .ok_or_else(|| ConnectedAccountError::invalid("Only a mail has a `thread`."))?
             .thread(&self.connection(&connected_account, &login), &item, time)
             .await?;
 

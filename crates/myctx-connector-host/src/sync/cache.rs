@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_connector_api::ListedItem;
-use myctx_types::{ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, SyncPart, UserId};
+use myctx_types::{
+    ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, SearchTerm, SyncPart, UserId,
+};
 use serde_json::Value;
 
 use crate::sync::feed_types::EmailFeedConnectedAccountStatus;
@@ -20,8 +22,8 @@ pub(super) struct FeedCacheKey {
     pub(super) connected_account_id: Option<ConnectedAccountUuid>,
     pub(super) kind: Option<ConnectorKind>,
     pub(super) folder: Option<SyncPart>,
-    pub(super) query: Option<String>,
-    pub(super) from: Option<String>,
+    pub(super) query: Option<SearchTerm>,
+    pub(super) from: Option<SearchTerm>,
     pub(super) since: Option<Date>,
     pub(super) before: Option<Date>,
     pub(super) cursor: Option<String>,
@@ -178,20 +180,20 @@ mod tests {
         ))?)
     }
 
-    fn feed_key(owner: UserId, query: Option<&str>, limit: usize) -> FeedCacheKey {
-        FeedCacheKey {
+    fn feed_key(owner: UserId, query: &str) -> Result<FeedCacheKey> {
+        Ok(FeedCacheKey {
             revisions: vec![],
             owner_user_id: owner,
             connected_account_id: None,
             kind: None,
             folder: None,
-            query: query.map(str::to_string),
+            query: Some(SearchTerm::try_new(query)?),
             from: None,
             since: None,
             before: None,
             cursor: None,
-            limit,
-        }
+            limit: 30,
+        })
     }
 
     #[test]
@@ -208,8 +210,8 @@ mod tests {
         let u5 = test_owner_id(15)?;
 
         // 1. Tenant isolation: identical query for alice vs bob never collides
-        let alice_k = feed_key(alice, Some("invoice"), 30);
-        let bob_k = feed_key(bob, Some("invoice"), 30);
+        let alice_k = feed_key(alice, "invoice")?;
+        let bob_k = feed_key(bob, "invoice")?;
         cache.insert(alice_k.clone(), dummy_cached_payload("alice-src")?, t0);
         cache.insert(bob_k.clone(), dummy_cached_payload("bob-src")?, t0);
 
@@ -244,51 +246,47 @@ mod tests {
 
         // 3. Per-owner cap (<= 16): filling alice's 17th entry evicts alice's LRU ONLY, never bob's!
         let t1 = t0 + Duration::from_secs(50);
-        let bob_keep = feed_key(bob, Some("keep"), 30);
+        let bob_keep = feed_key(bob, "keep")?;
         cache.insert(bob_keep.clone(), dummy_cached_payload("bob-keep")?, t1);
         (0..16).try_for_each(|i| -> Result<()> {
-            let k = feed_key(alice, Some(&format!("q{i}")), 30);
+            let k = feed_key(alice, &format!("q{i}"))?;
             cache.insert(k, dummy_cached_payload(&format!("a{i}"))?, t1);
             Ok(())
         })?;
         // Touch q0 so q1 becomes Alice's LRU
-        assert!(cache.get(&feed_key(alice, Some("q0"), 30), t1).is_some());
-        cache.insert(
-            feed_key(alice, Some("q16"), 30),
-            dummy_cached_payload("a16")?,
-            t1,
-        );
+        assert!(cache.get(&feed_key(alice, "q0")?, t1).is_some());
+        cache.insert(feed_key(alice, "q16")?, dummy_cached_payload("a16")?, t1);
 
         assert!(
             cache.get(&bob_keep, t1).is_some(),
             "per-owner eviction for alice must never evict bob's entry"
         );
         assert!(
-            cache.get(&feed_key(alice, Some("q0"), 30), t1).is_some(),
+            cache.get(&feed_key(alice, "q0")?, t1).is_some(),
             "recently accessed q0 must survive per-owner LRU eviction"
         );
         assert!(
-            cache.get(&feed_key(alice, Some("q1"), 30), t1).is_none(),
+            cache.get(&feed_key(alice, "q1")?, t1).is_none(),
             "least recently used q1 must be evicted when alice exceeds 16 entries"
         );
-        assert!(cache.get(&feed_key(alice, Some("q16"), 30), t1).is_some());
+        assert!(cache.get(&feed_key(alice, "q16")?, t1).is_some());
 
         // 4. invalidate_owner clears only target owner
         cache.invalidate_owner(alice);
-        assert!(cache.get(&feed_key(alice, Some("q0"), 30), t1).is_none());
+        assert!(cache.get(&feed_key(alice, "q0")?, t1).is_none());
         assert!(cache.get(&bob_keep, t1).is_some());
 
         // 5. Global cap (<= 64): evicts expired entries first, then global LRU
         let mut small = FeedHeaderCache::new(ttl, 3, 2);
-        let k_exp = feed_key(u1, Some("old"), 30);
+        let k_exp = feed_key(u1, "old")?;
         small.insert(k_exp.clone(), dummy_cached_payload("old")?, t0);
-        let k_u2 = feed_key(u2, Some("a"), 30);
-        let k_u3 = feed_key(u3, Some("a"), 30);
+        let k_u2 = feed_key(u2, "a")?;
+        let k_u3 = feed_key(u3, "a")?;
         let t_fresh = t0 + Duration::from_secs(40);
         small.insert(k_u2.clone(), dummy_cached_payload("u2")?, t_fresh);
         small.insert(k_u3.clone(), dummy_cached_payload("u3")?, t_fresh);
         // At t0 + 46s, k_exp is expired; inserting k_u4 must purge k_exp and keep k_u2 & k_u3!
-        let k_u4 = feed_key(u4, Some("a"), 30);
+        let k_u4 = feed_key(u4, "a")?;
         let t_after_exp = t0 + Duration::from_secs(46);
         small.insert(k_u4.clone(), dummy_cached_payload("u4")?, t_after_exp);
         assert!(small.get(&k_exp, t_after_exp).is_none());
@@ -296,7 +294,7 @@ mod tests {
         assert!(small.get(&k_u3, t_after_exp).is_some());
         assert!(small.get(&k_u4, t_after_exp).is_some());
         // Inserting k_u5 with all 3 fresh evicts global LRU (k_u2 was touched above before k_u3/k_u4)
-        let k_u5 = feed_key(u5, Some("a"), 30);
+        let k_u5 = feed_key(u5, "a")?;
         small.insert(k_u5.clone(), dummy_cached_payload("u5")?, t_after_exp);
         assert_eq!(small.len(), 3);
         assert!(small.get(&k_u2, t_after_exp).is_none());

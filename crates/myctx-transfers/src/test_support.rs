@@ -33,18 +33,23 @@ pub fn test_options() -> FileOptions {
     }
 }
 
-pub fn local_files() -> anyhow::Result<LocalFiles> {
-    let root = TestTempDir::uncreated("transfers-test");
+/// They connect only when somebody asks.
+pub fn lazy_pools() -> anyhow::Result<DbPools> {
     let main_pool =
-        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
+        PgPoolOptions::new().connect_lazy("postgres://myctx_runtime:pw@127.0.0.1:5432/context")?;
     let file_pool =
-        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
-    let pools = DbPools::from_pools(
+        PgPoolOptions::new().connect_lazy("postgres://myctx_runtime:pw@127.0.0.1:5432/context")?;
+    Ok(DbPools::from_pools(
         main_pool,
         file_pool,
         Duration::from_secs(10),
         Duration::from_secs(30),
-    );
+    ))
+}
+
+pub fn local_files() -> anyhow::Result<LocalFiles> {
+    let root = TestTempDir::uncreated("transfers-test");
+    let pools = lazy_pools()?;
     let blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
     let transfers = Arc::new(FileTransfers::new(
         Arc::new(test_options()),

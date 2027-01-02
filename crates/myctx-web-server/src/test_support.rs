@@ -108,7 +108,7 @@ pub fn test_options(oauth: &OAuthOptions) -> HttpOptions {
     }
 }
 
-pub const TEST_DB_URL: &str = "postgres://myctx_mcp:pw@127.0.0.1/context";
+pub const TEST_DB_URL: &str = "postgres://myctx_runtime:pw@127.0.0.1/context";
 
 pub fn test_state() -> anyhow::Result<ConsoleState> {
     let mut provider = ProviderOptions {
@@ -134,10 +134,8 @@ pub fn lazy_pools(db_url: &str) -> anyhow::Result<DbPools> {
 }
 
 pub fn test_connected_accounts() -> Connectors {
-    Connectors::new([
-        Arc::new(MailConnector::new(Arc::new(LiveImapTransport))) as _,
-        Arc::new(PaperlessConnector) as _,
-    ])
+    Connectors::new([Arc::new(PaperlessConnector) as _])
+        .with_mail(MailConnector::new(Arc::new(LiveImapTransport)))
 }
 
 /// Connections that only check settings. They need no database.
@@ -171,7 +169,7 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
             Database::new(pools.clone(), Keys::default(), 3),
             pools,
             Keys::default(),
-            FileStore::new(Arc::new(TestBlobStore)),
+            test_file_store(),
         )),
     })
 }
@@ -264,7 +262,7 @@ pub async fn stored_files<const N: usize>(
             .execute(&db.admin)
             .await?;
             let version = VersionUuid::now_v7();
-            let mut tx = begin_role_tx(&db.admin, "myctx_user", alice).await?;
+            let mut tx = begin_role_tx(&db.admin, "myctx_request", alice).await?;
             sqlx::query(
                 "SELECT context.add_record('file', 'alice', 'scan.pdf', p_mime => 'application/pdf',
                                            p_checksum => $1, p_version => $2)",
@@ -281,6 +279,10 @@ pub async fn stored_files<const N: usize>(
     })
     .await?;
     found.try_into().ok().context("a file is missing")
+}
+
+pub(super) fn test_file_store() -> FileStore {
+    FileStore::new(Arc::new(TestBlobStore))
 }
 
 /// Has no files and saves none.

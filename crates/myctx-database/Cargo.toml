@@ -24,7 +24,7 @@ sqlx = { workspace = true, features = ["json", "macros", "uuid"] }
 strum = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 tracing = { workspace = true }
 unicode-normalization = { workspace = true }
 uuid = { workspace = true }

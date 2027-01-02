@@ -643,7 +643,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     );
 
     // The trash gives the import key free, so the merge can proceed.
-    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", dst_uid).await?;
+    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_request", dst_uid).await?;
     sqlx::query("SELECT context.move_to_trash($1, 1, 30)")
         .bind(dst_dup_id)
         .execute(&mut *tx)
@@ -919,7 +919,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         assert_eq!(spaces, [name; 4]);
     }
     // `dave` owns the file now and can restore the other one. The old account sees neither.
-    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", dst_uid).await?;
+    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_request", dst_uid).await?;
     let mut trash: Vec<Uuid> = sqlx::query_scalar("SELECT record_id FROM context.my_trash()")
         .fetch_all(&mut *tx)
         .await?;
@@ -946,7 +946,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(levels, [3, 3]);
     tx.commit().await?;
-    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", src_uid).await?;
+    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_request", src_uid).await?;
     let levels: Vec<i32> = sqlx::query_scalar(access)
         .bind(files)
         .fetch_one(&mut *tx)

@@ -12,7 +12,7 @@ use crate::access::circles::{
 };
 use crate::access::resolve_enabled_user_id;
 use crate::access::rights::{
-    ChangedRecords, Failed, OwnedRecord, RecordsToChange, check_assistant, check_assistant_each,
+    ChangedRecords, Failed, OwnedRecord, ShownRevisions, check_assistant, check_assistant_each,
     check_seen, lock_found,
 };
 use crate::tx::UserTx;
@@ -698,7 +698,7 @@ async fn unlink_circle(
 /// records that the circle cannot see.
 pub(crate) async fn move_records_in_tx(
     tx: &mut UserTx,
-    to_move: &RecordsToChange,
+    to_move: &ShownRevisions,
     target: &SpaceName,
 ) -> Result<ChangedRecords<FileLeftOut>, ServiceError> {
     lock_target(tx, target.as_str()).await?;

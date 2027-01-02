@@ -6,7 +6,8 @@ use rstest::rstest;
 use super::*;
 use crate::place::{ImapUid, ImapUidValidity};
 use crate::{
-    FetchedMessage, FolderFetchResult, ImapSearchHit, ImapSearchResult, LiveImapTransport,
+    FetchedMessage, FolderFetchResult, ImapCursor, ImapSearchHit, ImapSearchResult,
+    LiveImapTransport,
 };
 
 fn connected_account() -> MailConnector {
@@ -369,65 +370,6 @@ async fn the_place_after_each_mail_is_its_own_number() -> Result<()> {
         Ok(())
     })
     .await
-}
-
-/// The rights need the same keys, whether the server sent the text or not.
-#[test]
-fn a_mail_of_a_thread_has_the_same_keys_without_its_text() -> Result<()> {
-    let id = ConnectedAccountUuid::now_v7();
-    let found = |uid: u32, raw: &str, with_text: bool| -> Result<_> {
-        let (headers, _) = raw.split_once("\r\n\r\n").context("no text")?;
-        Ok(FoundMail {
-            place: ImapMessageFetchRef::try_new("INBOX", uid, 42)?,
-            raw_headers: format!("{headers}\r\n\r\n").into_bytes(),
-            raw: with_text.then(|| raw.as_bytes().to_vec()),
-        })
-    };
-    let message = |mail| thread_message(id, mail, 1024)?.context("no message");
-    let named = "From: bob@example.com\r\nSubject: Trip\r\nMessage-ID: <b@example.com>\r\n\
-                 References: <a@example.com>\r\n\r\nHello";
-    let (whole, headers) = (
-        message(found(10, named, true)?)?,
-        message(found(10, named, false)?)?,
-    );
-    assert_eq!((whole.has_text, headers.has_text), (true, false));
-    assert_eq!(
-        (whole.preview.text.trim(), headers.preview.text.as_str()),
-        ("Hello", "")
-    );
-    assert_eq!(whole.item, headers.item);
-    assert_eq!(whole.preview.key, headers.preview.key);
-    assert_eq!(whole.preview.saved_keys, headers.preview.saved_keys);
-    // An assistant can hide it without another question to the server.
-    assert_eq!(
-        connected_account().key(id, &headers.item)?,
-        Some(headers.preview.key)
-    );
-
-    // Without an ID, the key needs the text. Then the others still come, but not if somebody asked for this one.
-    let unnamed = "From: bob@example.com\r\nReferences: <a@example.com>\r\n\r\nHello";
-    let thread = |asked: u32, with_text: bool| -> Result<_> {
-        let mails = vec![found(11, unnamed, with_text)?, found(10, named, true)?];
-        let asked = ImapMessageFetchRef::try_new("INBOX", asked, 42)?;
-        let complete = true;
-        Ok(read_thread(
-            id,
-            &asked,
-            FoundConversation { mails, complete },
-            1024,
-        ))
-    };
-    let whole = thread(10, true)??;
-    assert_eq!((whole.messages.len(), whole.complete), (2, true));
-    let part = thread(10, false)??;
-    assert_eq!((part.messages.len(), part.complete), (1, false));
-    assert_eq!(part.messages[0].item, headers.item);
-    let unknown = thread(11, false)?;
-    assert!(
-        matches!(unknown, Err(ConnectorError::Invalid(_))),
-        "{unknown:?}"
-    );
-    Ok(())
 }
 
 #[rstest]

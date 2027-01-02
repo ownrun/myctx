@@ -85,7 +85,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         assert_ne!(old, next);
 
         let mut link_tx =
-            begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", env.alice_id).await?;
+            begin_role_tx(&env.ephemeral_admin_pool, "myctx_request", env.alice_id).await?;
         // The same worker must finish its first pass before it can publish
         // a second document. This prevents a premature negative assertion.
         let marker = env.add_document("Marker", "").await?;
@@ -462,7 +462,7 @@ pub async fn no_longer_allowed(
     let text = "x".repeat(14_000);
     let allowed: &[usize] = match kind {
         RecordKind::Document => {
-            let mut tx = begin_role_tx(db, "myctx_user", env.alice_id).await?;
+            let mut tx = begin_role_tx(db, "myctx_request", env.alice_id).await?;
             sqlx::query("SELECT context.add_record('document', $1, 'Long', $2)")
                 .bind(space)
                 .bind(&text)
@@ -519,7 +519,7 @@ pub async fn no_longer_allowed(
 }
 
 async fn edit(db: &PgPool, user: UserId, doc: Uuid) -> Result<()> {
-    let mut tx = begin_role_tx(db, "myctx_user", user).await?;
+    let mut tx = begin_role_tx(db, "myctx_request", user).await?;
     sqlx::query("SELECT context.save_record($1, 1, NULL, NULL, p_body => 'new')")
         .bind(doc)
         .execute(&mut *tx)
@@ -664,9 +664,9 @@ async fn check_publication_lock(
     ticket: Uuid,
     model: &str,
 ) -> Result<()> {
-    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", env.alice_id).await?;
+    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_request", env.alice_id).await?;
     tx.execute(
-        "SET LOCAL ROLE myctx_user; SET LOCAL myctx.actor='embedding-worker';
+        "SET LOCAL ROLE myctx_request; SET LOCAL myctx.actor='embedding-worker';
                 SET LOCAL myctx.scopes='context:read,context:write'",
     )
     .await?;

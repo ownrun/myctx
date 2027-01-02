@@ -1,5 +1,5 @@
 use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
-use myctx_database::records::files::place::PlaceRequest;
+use myctx_database::records::files::place::{PlaceRequest, UploadPlace};
 use myctx_database::records::quotas::check_upload;
 use myctx_database::transfers::publish::publish_upload;
 use myctx_database::{AuthUser, Caller, ServiceError};
@@ -7,7 +7,7 @@ use myctx_types::{AuditReason, RecordText, UploadFilename, format_bytes};
 
 use crate::error::TransferError;
 use crate::file_type::resolve_upload_mime;
-use crate::{FileTransfers, Staged};
+use crate::{FileTransfers, ReceivedFile, Staged};
 
 /// A file that came in one request, with its contents in memory. No `Debug`, because they can be private.
 pub struct DirectUploadRequest {
@@ -16,13 +16,30 @@ pub struct DirectUploadRequest {
     pub bytes: Vec<u8>,
     pub mime_type: Option<String>,
     pub is_text: bool,
-    /// Replacing a file keeps its description.
+    /// Empty for a new version, which keeps the description of the file.
     pub description: RecordText,
     pub reason: AuditReason,
 }
 
+impl FileTransfers {
+    /// Save a received file where it belongs.
+    ///
+    /// An error does not delete the contents: if the answer of PostgreSQL to the commit got lost, a file has them. The
+    /// garbage collection knows which contents no file has.
+    pub async fn publish(
+        &self,
+        caller: &Caller,
+        place: UploadPlace,
+        description: RecordText,
+        file: ReceivedFile,
+    ) -> Result<UploadedFileResult, ServiceError> {
+        let (new, staged, _slot) = file.into_upload(place, description);
+        publish_staged(self, caller, new, staged).await
+    }
+}
+
 /// Save stored contents as a file.
-pub async fn publish_staged(
+async fn publish_staged(
     FileTransfers { pools, keys, .. }: &FileTransfers,
     caller: &Caller,
     new: NewContents,
@@ -57,6 +74,7 @@ pub async fn store_direct_upload(
     let filename = UploadFilename::try_with_mime(filename.as_str(), &mime_type)?.into_inner();
 
     // Check the rights before anything is stored, so that a refused upload leaves no file behind.
+    req.place.check_description(&req.description)?;
     let place = req.place.resolve(&transfers.database, &auth.caller).await?;
 
     check_upload(
@@ -125,10 +143,10 @@ mod tests {
 
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     fn dummy_env() -> anyhow::Result<DummyUploadEnv> {
-        let main_pool =
-            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
-        let file_pool =
-            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
+        let main_pool = PgPoolOptions::new()
+            .connect_lazy("postgres://myctx_runtime:pw@127.0.0.1:5432/context")?;
+        let file_pool = PgPoolOptions::new()
+            .connect_lazy("postgres://myctx_runtime:pw@127.0.0.1:5432/context")?;
         let pools = DbPools::from_pools(
             main_pool,
             file_pool,

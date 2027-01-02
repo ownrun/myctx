@@ -15,7 +15,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.user_id', context.resolve_user_id('page_alice')::text, true),
     set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   file := context.add_record('file', 'page_alice', 'scan.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('scan'));
   image := context.add_record('file', 'page_alice', 'scan.png', p_mime => 'image/png', p_checksum => pg_temp.blob('image'));
   first := pg_temp.current_version(file);
@@ -80,7 +80,7 @@ BEGIN
   IF (SELECT count(DISTINCT version_id) FROM context.record_pages WHERE record_id = file) <> 2 THEN
     RAISE EXCEPTION 'FAIL: earlier versions have no text to delete';
   END IF;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   UPDATE context.records SET archived_at = now() WHERE id = file;
   PERFORM pg_temp.sensitive(file);
   RESET ROLE;

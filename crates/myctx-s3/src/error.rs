@@ -146,10 +146,9 @@ impl S3Error {
         }
     }
 
-    /// Whether a write with a condition can be sent again, because S3 has certainly not done it: S3 wants fewer
+    /// A write or deletion was refused before execution. S3 wants fewer
     /// requests, or there was no connection. Any other 503 can come from a proxy, or while S3 is still at work.
-    /// If S3 has saved the object by then, a second request fails its condition, as if somebody else had written.
-    pub(crate) fn is_retryable_for_conditional_write(&self) -> bool {
+    pub fn definitely_not_executed(&self) -> bool {
         match self {
             Self::HttpStatus { status, code, .. } => {
                 *status == 429 || matches!(code.as_deref(), Some("SlowDown" | "ServiceUnavailable"))
@@ -221,6 +220,7 @@ mod tests {
     #[case::too_many_requests(429, None, true)]
     #[case::slow_down(503, Some("SlowDown"), true)]
     #[case::unavailable(503, Some("ServiceUnavailable"), true)]
+    #[case::timeout(504, None, false)]
     #[case::without_a_code(503, None, false)]
     #[case::other_code(503, Some("InternalError"), false)]
     fn a_write_with_a_condition_goes_again_only_if_s3_wants_fewer_requests(
@@ -231,7 +231,7 @@ mod tests {
         let status = StatusCode::from_u16(status)?;
         let code = code.map(str::to_string);
         let error = S3Error::of_answer(status, code, "m".to_string(), None, None);
-        assert_eq!(error.is_retryable_for_conditional_write(), again);
+        assert_eq!(error.definitely_not_executed(), again);
         Ok(())
     }
 

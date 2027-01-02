@@ -1,5 +1,6 @@
-use myctx_connector_host::ConnectedAccountsHandle;
+use myctx_connector_host::accounts::get_user_connected_account;
 use myctx_connector_host::sync::account_of_item;
+use myctx_connector_host::{ConnectedAccountRecord, ConnectedAccountsHandle};
 use myctx_database::connected_accounts::assistants::{MyAccount, SeesNoAccounts, my_accounts};
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use myctx_types::{
@@ -10,7 +11,7 @@ use serde_json::json;
 
 use crate::schema::connected_accounts::NotSearched;
 use crate::tools::connected_accounts::errors::service_error;
-use crate::tools::{ToolDeps, require_scopes};
+use crate::tools::{ToolDeps, reject_if, require_scopes};
 
 pub(super) const WRITE: [AuthScope; 2] = [AuthScope::ContextRead, AuthScope::ContextWrite];
 
@@ -91,7 +92,7 @@ pub(crate) async fn may_use<'a>(
     scopes: &[AuthScope],
 ) -> Result<(&'a ConnectedAccountsHandle, Closed), ServiceError> {
     let mut accounts = visible_accounts(deps, auth, scopes).await?;
-    accounts.retain(|account| account.access != AccountAccess::Allow);
+    accounts.retain(|account| !account.may_use());
     Ok((require_connected_accounts(deps)?, Closed(accounts)))
 }
 
@@ -125,4 +126,26 @@ pub(super) fn for_reason(auth: &AuthUser, reason: String) -> Result<AuthUser, Se
         caller: auth.caller.with_reason(reason.into_inner()),
         ..auth.clone()
     })
+}
+
+/// An assistant can find a password manager too, but it only searches its list. Only the person changes one.
+pub(super) async fn with_items(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    account_id: ConnectedAccountUuid,
+) -> Result<ConnectedAccountRecord, ServiceError> {
+    let connected_account = get_user_connected_account(&deps.connections, &auth.caller, account_id)
+        .await
+        .map_err(service_error)?
+        .ok_or_else(|| {
+            ServiceError::tool(
+                ErrorCode::NotFound,
+                "Connected account not found in your account.",
+            )
+        })?;
+    reject_if(
+        !deps.connections.has_items(connected_account.kind),
+        "This is a password manager. Use `search_passwords`.",
+    )?;
+    Ok(connected_account)
 }

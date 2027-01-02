@@ -44,8 +44,12 @@ fn load_config() -> Result<Config> {
 
 async fn start_engine() -> Result<(DbPools, ConnectedAccountSyncEngine)> {
     let mut config = load_config()?;
-    let ConnectedDatabase { pools, keys, .. } =
-        connect_database(&pool_options(&config)?, config.secrets.main_key.as_ref()).await?;
+    let ConnectedDatabase { pools, keys, .. } = connect_database(
+        pool_options(&config)?,
+        config.secrets.main_key.as_ref(),
+        std::time::Duration::ZERO,
+    )
+    .await?;
 
     let store = FileStore::new(Arc::new(stores::open_registry(&config).await?));
     // Drop and zeroize all private age keys immediately after eager boot validation.
@@ -156,8 +160,12 @@ pub async fn upsert_connected_account(
     check_login(&creds)?;
 
     let mut config = load_config()?;
-    let ConnectedDatabase { pools, keys, .. } =
-        connect_database(&pool_options(&config)?, config.secrets.main_key.as_ref()).await?;
+    let ConnectedDatabase { pools, keys, .. } = connect_database(
+        pool_options(&config)?,
+        config.secrets.main_key.as_ref(),
+        std::time::Duration::ZERO,
+    )
+    .await?;
     config.secrets.drop_private_keys();
     // Before the login goes to the other server.
     keys.require_for_logins().map_err(key_error)?;

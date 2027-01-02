@@ -66,6 +66,7 @@ impl LocalEncryptedGcStore {
         dry_run: bool,
     ) -> Result<TmpSweepStats, BlobError> {
         let tmp_dir = self.tmp_dir.clone();
+        let log = crate::gc::journal();
         tokio::task::spawn_blocking(move || -> Result<TmpSweepStats, BlobError> {
             let mut stats = TmpSweepStats::default();
             let mut names = tmp_dir.read_dir_names().map_err(anyhow::Error::from)?;
@@ -104,7 +105,12 @@ impl LocalEncryptedGcStore {
                     stats.would_delete += 1;
                     stats.would_free_bytes = stats.would_free_bytes.saturating_add(size_bytes);
                 } else {
-                    match tmp_dir.unlink_child(&name) {
+                    match crate::gc::unlink(
+                        log.clone(),
+                        &tmp_dir.path().join(&name),
+                        Some(effective_ts),
+                        || tmp_dir.unlink_child(&name),
+                    )? {
                         Ok(true) => {
                             deleted_any = true;
                             stats.deleted += 1;
@@ -168,10 +174,11 @@ impl BlobStoreGc for LocalEncryptedGcStore {
         let store_name = self.store_name.clone();
         // Nobody knows the age of a file without a date, so it stays.
         let dated = blobs.iter().filter(|b| b.modified_at.is_some());
-        let blobs: Vec<BlobRef> = dated.map(|b| b.blob_ref.clone()).collect();
+        let blobs: Vec<_> = dated.map(|b| (b.blob_ref.clone(), b.modified_at)).collect();
         Box::pin(async move {
+            let log = crate::gc::journal();
             tokio::task::spawn_blocking(move || {
-                delete_local_encrypted_blobs_batch_sync(&blobs_dir, &store_name, &blobs)
+                delete_local_encrypted_blobs_batch_sync(&blobs_dir, &store_name, &blobs, log)
             })
             .await
             .context("delete_batch task failed")?
@@ -229,34 +236,42 @@ pub fn delete_local_encrypted_blob_sync(
 fn delete_local_encrypted_blobs_batch_sync(
     blobs_dir: &PinnedDir,
     store_name: &StoreName,
-    blobs: &[BlobRef],
+    blobs: &[(BlobRef, Option<SystemTime>)],
+    log: Option<std::sync::Arc<dyn crate::gc::Journal>>,
 ) -> Result<BlobDeleteBatchResult, BlobError> {
     let mut out = BlobDeleteBatchResult::default();
     let mut synced_shards: BTreeSet<(String, String)> = BTreeSet::new();
 
-    blobs.iter().for_each(|bref| {
-        let blob_id = match bref.blob_id_in(store_name) {
-            Ok(id) => id,
-            Err(err) => {
-                out.failed
-                    .push((bref.clone(), format!("{:#}", anyhow::Error::from(err))));
-                return;
+    blobs
+        .iter()
+        .try_for_each(|(bref, modified)| -> Result<(), BlobError> {
+            let blob_id = match bref.blob_id_in(store_name) {
+                Ok(id) => id,
+                Err(err) => {
+                    out.failed
+                        .push((bref.clone(), format!("{:#}", anyhow::Error::from(err))));
+                    return Ok(());
+                }
+            };
+            let (hh, jj) = blob_id.shard_components();
+            let path = blobs_dir.path().join(hh).join(jj).join(blob_id.to_string());
+            match crate::gc::unlink(log.clone(), &path, *modified, || {
+                unlink_blob_in_shard(blobs_dir, blob_id)
+            })? {
+                Ok(Some((hh, jj, _))) => {
+                    synced_shards.insert((hh, jj));
+                    out.deleted.push(bref.clone());
+                }
+                Ok(None) => {
+                    out.deleted.push(bref.clone());
+                }
+                Err(err) => {
+                    out.failed
+                        .push((bref.clone(), format!("{:#}", anyhow::Error::from(err))));
+                }
             }
-        };
-        match unlink_blob_in_shard(blobs_dir, blob_id) {
-            Ok(Some((hh, jj, _))) => {
-                synced_shards.insert((hh, jj));
-                out.deleted.push(bref.clone());
-            }
-            Ok(None) => {
-                out.deleted.push(bref.clone());
-            }
-            Err(err) => {
-                out.failed
-                    .push((bref.clone(), format!("{:#}", anyhow::Error::from(err))));
-            }
-        }
-    });
+            Ok(())
+        })?;
 
     // Not an error: a deleted file that comes back after a power cut is found by the next cleanup.
     synced_shards.into_iter().for_each(|(hh, jj)| {

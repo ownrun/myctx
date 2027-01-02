@@ -18,7 +18,7 @@ DECLARE
   doc uuid;
   plain uuid;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   doc := context.add_record('document', 'll_mom', 'Car');
   PERFORM set_config('myctx.reason', 'the scan', true);

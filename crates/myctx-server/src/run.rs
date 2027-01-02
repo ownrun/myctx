@@ -9,12 +9,12 @@ use myctx_config::stores;
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_database::auth::users::EnabledUser;
 use myctx_database::db::DbPools;
-use myctx_database::options::PoolOptions;
+use myctx_database::options::{DatabaseLogin, DatabaseUrl, DestinationMismatch, PoolOptions};
 use myctx_database::{Database, connected_accounts};
 use myctx_identity::OAuthState;
 use myctx_sealing::Keys;
 use myctx_search::options::EmbeddingMode;
-use myctx_transfers::FileTransfers;
+use myctx_transfers::{FileStore, FileTransfers};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
@@ -38,7 +38,8 @@ where
     let attempt = async {
         loop {
             match check().await {
-                Ok(value) => return value,
+                Ok(value) => return Ok(value),
+                Err(error) if error.is::<DestinationMismatch>() => return Err(error),
                 Err(error) => {
                     let text = format!("{error:#}");
                     if last_error
@@ -56,7 +57,7 @@ where
     tokio::time::timeout(limit, attempt)
         .await
         .map_err(|elapsed| last_error.unwrap_or_else(|| elapsed.into()))
-        .context("timed out waiting for database startup")
+        .context("timed out waiting for database startup")?
 }
 
 pub(crate) struct ConnectedDatabase {
@@ -67,10 +68,41 @@ pub(crate) struct ConnectedDatabase {
 
 /// `main_key` opens the data key.
 pub(crate) async fn connect_database(
+    mut options: PoolOptions,
+    main_key: Option<&AgeIdentities>,
+    wait: Duration,
+) -> Result<ConnectedDatabase> {
+    // Read the override once. A retry must never switch to a different address.
+    let address = myctx_config::database_url_override(DatabaseUrl::try_new)?;
+    let source = if address.is_some() {
+        "MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE"
+    } else {
+        "server.db_url"
+    };
+    let configured = address.map(|url| std::mem::replace(&mut options.url, url));
+    wait_for_database(wait, || async {
+        if let Some(original) = &configured {
+            options
+                .url
+                .check_destination(original, DatabaseLogin::Runtime)
+                .await
+                .context(
+                    "checking MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE against server.db_url",
+                )?;
+        }
+        open_database(&options, main_key, source).await
+    })
+    .await
+}
+
+async fn open_database(
     options: &PoolOptions,
     main_key: Option<&AgeIdentities>,
+    source: &str,
 ) -> Result<ConnectedDatabase> {
-    let pools = DbPools::connect(options).await?;
+    let pools = DbPools::connect(options)
+        .await
+        .with_context(|| format!("connecting as myctx_runtime with {source}"))?;
     let keys = myctx_schema::check_and_open_keys(options.url.as_ref(), main_key).await?;
     let enabled_users = boot_self_check(&pools).await?;
     Ok(ConnectedDatabase {
@@ -88,6 +120,7 @@ struct Runtime {
     keys: Keys,
     enabled_users: Vec<EnabledUser>,
     oauth: Arc<OAuthState>,
+    store: FileStore,
     transfers: Arc<FileTransfers>,
     sync: Option<Arc<ConnectedAccountSyncEngine>>,
 }
@@ -103,7 +136,7 @@ impl Runtime {
             pools,
             keys,
             enabled_users,
-        } = wait_for_database(wait_for_db, || connect_database(&options, main_key)).await?;
+        } = connect_database(options, main_key, wait_for_db).await?;
 
         let store_registry = Arc::new(stores::open_registry(&config).await?);
         // Drop and zeroize all private age keys immediately after eager boot validation.
@@ -120,6 +153,7 @@ impl Runtime {
         let config = Arc::new(config);
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let database = Database::new(pools.clone(), keys.clone(), config.server.trash_days);
+        let store = FileStore::new(store_registry.clone());
         let transfers = Arc::new(FileTransfers::with_registry(
             Arc::new(file_options(&config)),
             database.clone(),
@@ -133,7 +167,7 @@ impl Runtime {
                 database.clone(),
                 pools.clone(),
                 keys.clone(),
-                transfers.store().clone(),
+                store.clone(),
                 connectors(),
             )))
         } else {
@@ -146,6 +180,7 @@ impl Runtime {
             keys,
             enabled_users,
             oauth,
+            store,
             transfers,
             sync,
         })
@@ -163,7 +198,7 @@ impl Runtime {
         };
         jobs.spawn(extractor.run(
             pools.clone(),
-            self.transfers.store().clone(),
+            self.store.clone(),
             poll_interval,
             shutdown.clone(),
         ));
@@ -187,6 +222,32 @@ impl Runtime {
                 .clone()
                 .run_background_sweeper(Duration::from_secs(3600), shutdown.clone()),
         );
+        if config.worker.clean_up {
+            let config = config.clone();
+            let db = pools.maintenance();
+            let mut stop = shutdown.clone();
+            jobs.spawn(async move {
+                while !*stop.borrow() {
+                    let result = myctx_transfers::gc::clean(
+                        &db,
+                        myctx_database::maintenance::Operation::Daily,
+                        true,
+                        false,
+                        Some(&stop),
+                        || myctx_config::gc::open(&config.files, Default::default()).map(Some),
+                    ).await;
+                    match result {
+                        Err(error) => tracing::error!(error = %format_args!("{error:#}"), "daily clean-up failed"),
+                        Ok(Some(_)) => tracing::info!("daily clean-up finished"),
+                        Ok(None) => {}
+                    }
+                    tokio::select! {
+                        _=stop.changed()=>break,
+                        ()=tokio::time::sleep(Duration::from_secs(60))=>{}
+                    }
+                }
+            });
+        }
         if let Some(sync) = &self.sync {
             jobs.spawn(
                 sync.clone()
@@ -412,6 +473,11 @@ mod tests {
         attempts.set(0);
         wait_for_database(Duration::from_secs(30), connect).await?;
         assert_eq!(attempts.get(), 2);
+        let refused = wait_for_database(Duration::from_secs(3), || async {
+            Err::<(), _>(anyhow::Error::new(DestinationMismatch::Database))
+        })
+        .await;
+        assert!(refused.is_err_and(|err| err.is::<DestinationMismatch>()));
         Ok(())
     }
 }

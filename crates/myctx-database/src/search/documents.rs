@@ -457,7 +457,7 @@ mod tests {
         tx.execute("RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL plan_cache_mode = force_generic_plan")
         .await?;
         tx.execute(
-            "SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes = 'context:read,context:write'",
+            "SET LOCAL ROLE myctx_request; SET LOCAL myctx.scopes = 'context:read,context:write'",
         )
         .await?;
         tx.execute(
@@ -509,8 +509,10 @@ mod tests {
     )
     .await?;
         let before = checks(&mut tx).await?;
-        tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
-            .await?;
+        tx.execute(
+            "SET LOCAL ROLE myctx_request; SET LOCAL myctx.scopes='context:read,vault:read'",
+        )
+        .await?;
         let query = relevance("review", 10);
         let (mut hits, _) = lexical_with_timing(&mut tx, &query).await?;
         assert_eq!(hits.len(), query.sql_limit as usize);
@@ -532,7 +534,7 @@ mod tests {
             "{} checks of single records",
             ranked.0 - before.0
         );
-        tx.execute("SET LOCAL ROLE myctx_user").await?;
+        tx.execute("SET LOCAL ROLE myctx_request").await?;
 
         // Only the selected page should render, even with a cached plan.
         load_search_previews(&mut tx, &mut hits[3..5], query.query.as_deref()).await?;
@@ -563,8 +565,10 @@ mod tests {
         let excerpts = "SELECT coalesce(pg_stat_get_xact_function_calls(
         'context.page_excerpt(text,text,tsvector[])'::regprocedure),0)";
         let before = checks(&mut tx).await?;
-        tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
-            .await?;
+        tx.execute(
+            "SET LOCAL ROLE myctx_request; SET LOCAL myctx.scopes='context:read,vault:read'",
+        )
+        .await?;
         let mut query = relevance("zircon", 2);
         query.sort = DocumentSortOrder::Title;
         let (mut hits, _) = lexical_with_timing(&mut tx, &query).await?;
@@ -591,7 +595,7 @@ mod tests {
                 .await?,
             1
         );
-        tx.execute("RESET ROLE; UPDATE context.record_pages SET body='different text'; SET LOCAL ROLE myctx_user")
+        tx.execute("RESET ROLE; UPDATE context.record_pages SET body='different text'; SET LOCAL ROLE myctx_request")
         .await?;
         load_search_previews(&mut tx, &mut stale, query.query.as_deref()).await?;
         assert!(stale.iter().all(|hit| hit.excerpt.is_none()));

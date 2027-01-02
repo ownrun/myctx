@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(before, after, "idle polls should skip document permissions");
 
         tx.execute(
-            "SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='console:full';
+            "SET LOCAL ROLE myctx_request; SET LOCAL myctx.scopes='console:full';
         SET LOCAL myctx.actor='embedding-worker'",
         )
         .await?;
@@ -434,7 +434,7 @@ mod tests {
         // A delayed acknowledgement must leave the successor's claim intact.
         let finish = "SELECT mcp.finish_embedding_work($1,NULL)";
         sqlx::query(finish).bind(first).execute(&mut *tx).await?;
-        tx.execute("SET LOCAL ROLE myctx_user").await?;
+        tx.execute("SET LOCAL ROLE myctx_request").await?;
         let parent = "SELECT context.embedding_work_record($1)";
         let superseded: Option<Uuid> = sqlx::query_scalar(parent)
             .bind(first)
@@ -483,7 +483,7 @@ mod tests {
          WHERE v.replaced_at IS NULL AND (v.kind='file' OR p=0);
          ANALYZE context.record_chunks;
          SET LOCAL plan_cache_mode=force_generic_plan;
-         SET LOCAL ROLE myctx_user",
+         SET LOCAL ROLE myctx_request",
     )
     .await?;
         let reads = "SELECT pg_stat_get_xact_tuples_returned('context.record_chunks'::regclass)

@@ -4,7 +4,7 @@ BEGIN;
 \ir ../../helpers/records.sql
 INSERT INTO context.users (username) VALUES ('lh_mom');
 
--- The blocks that a query reads, as myctx_user.
+-- The blocks that a query reads, as myctx_request.
 CREATE FUNCTION pg_temp.blocks(query text) RETURNS bigint
 LANGUAGE plpgsql AS $$
 DECLARE plan json;
@@ -20,7 +20,7 @@ DECLARE
   blocks bigint;
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', context.resolve_user_id('lh_mom')::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   doc := context.add_record('document', 'lh_mom', 'Diary');
   RESET ROLE;
   WITH v AS (
@@ -31,7 +31,7 @@ BEGIN
   INSERT INTO context.audit_log (table_name, action, record_id, revision, version_id, space, changed_fields)
   SELECT 'context.records', 'UPDATE', doc, version, id, 'lh_mom', '{body}' FROM v;
   ANALYZE context.record_versions, context.audit_log;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF (SELECT count(*) FROM context.record_history WHERE record_id = doc AND (version = 1 OR changed_fields = '{body}')) <> 1600 THEN
     RAISE EXCEPTION 'FAIL: wrong history';
   END IF;

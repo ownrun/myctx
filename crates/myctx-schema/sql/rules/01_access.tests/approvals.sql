@@ -20,7 +20,7 @@ DECLARE
   problems text := '';
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', dad::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   dads := context.add_record('document', 'a_dad', 'Read only', 'text');
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (dads, mom, 'read');
   PERFORM set_config('myctx.user_id', mom::text, true);
@@ -64,7 +64,7 @@ BEGIN
     END IF;
     PERFORM set_config('myctx.agent_id', aid, true), set_config('myctx.scopes', item.scopes, true),
       set_config('myctx.secret_client', jsonb_build_object('binding', item.binding)::text, true);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     IF context.my_grant(item.record) IS DISTINCT FROM item.expected OR context.may_edit(item.record) IS DISTINCT FROM item.edits THEN
       problems := problems || format(E'\n%s: approval %s, edit %s', item.what, context.my_grant(item.record), context.may_edit(item.record));
     END IF;
@@ -80,7 +80,7 @@ BEGIN
   INSERT INTO context.record_grants (user_id, record_id, agent_id, asked, level, granted_at)
     VALUES (mom, doc, aid, 'edit', 'edit', now()), (mom, file, aid, 'edit', 'edit', now());
   PERFORM set_config('myctx.scopes', every, true), set_config('myctx.secret_client', '{"binding":"token"}', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   -- It allows to change the text and contents, and stays sensitive.
   PERFORM pg_temp.save(doc, p_body => 'changed'), pg_temp.replace_file(file, 'text/plain', pg_temp.blob('y'));
   IF (SELECT count(*) FROM context.records WHERE sensitive AND revision = 2) <> 2 THEN
@@ -112,7 +112,7 @@ BEGIN
   UPDATE context.records SET archived_at = now() WHERE id = doc;
   RESET ROLE;
   PERFORM set_config('myctx.agent_id', aid, true), set_config('myctx.scopes', every, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF context.my_grant(doc) IS DISTINCT FROM 'edit' THEN problems := problems || E'\nan approval ended when its record was archived'; END IF;
   BEGIN
     PERFORM pg_temp.save(doc, p_body => 'archived');

@@ -6,11 +6,12 @@ use crate::auth::{
 };
 use crate::connected_accounts::{
     ConnectedAccountItemError, ConnectedAccountNameError, ConnectedAccountPrefixError,
-    ImapFolderError, MailAddressError, MailSubjectError, SyncPartError,
+    ImapFolderError, MailAddressError, MailSubjectError, SearchFieldError, SyncPartError,
 };
 use crate::content::{
-    AuditReasonError, DocumentTitleError, ExternalKeyError, LinkRelationError, RecordPrefixError,
-    RecordTextError, RecordTitleError, ShortDescriptionError, TagError,
+    AuditReasonError, DocumentTitleError, ExpectedRevisionError, ExternalKeyError,
+    LinkRelationError, RecordPrefixError, RecordTextError, RecordTitleError, ShortDescriptionError,
+    TagError,
 };
 use crate::embeddings::EmbeddingProfileError;
 use crate::ids::{
@@ -78,6 +79,8 @@ pub enum ValidationError {
     #[error(transparent)]
     RecordText(#[from] RecordTextError),
     #[error(transparent)]
+    ExpectedRevision(#[from] ExpectedRevisionError),
+    #[error(transparent)]
     AgentName(#[from] AgentNameError),
     #[error(transparent)]
     ExternalKey(#[from] ExternalKeyError),
@@ -91,6 +94,8 @@ pub enum ValidationError {
     MimeType(#[from] MimeTypeError),
     #[error(transparent)]
     ImapFolder(#[from] ImapFolderError),
+    #[error(transparent)]
+    SearchField(#[from] SearchFieldError),
     #[error(transparent)]
     SyncPart(#[from] SyncPartError),
     #[error(transparent)]

@@ -37,7 +37,7 @@ DECLARE
   batches bigint;
   filter text;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',uid::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   sha := pg_temp.blob('sample');
@@ -57,7 +57,7 @@ BEGIN
     WHERE v.replaced_at IS NULL;
   RESET ROLE;
   SET LOCAL track_functions = 'all';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
 
   -- A term on almost every page should visit each page at most once and
@@ -78,7 +78,7 @@ BEGIN
   -- Words, phrases and exclusions that nobody has are looked up in the index, and not in every text.
   ANALYZE context.record_words;
   scans := pg_stat_get_xact_numscans('context.record_words'::regclass);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF EXISTS (SELECT FROM context.search_records('nowhere')) OR EXISTS (SELECT FROM context.search_records('"nowhere here"'))
      OR EXISTS (SELECT FROM context.search_records('elsewhere -nowhere')) THEN
     RAISE EXCEPTION 'unexpected hit';
@@ -98,7 +98,7 @@ BEGIN
   -- Only p_attached reads all links, but once: with many own records that is faster than to look up each one.
   RESET ROLE;
   INSERT INTO context.users (username) VALUES ('keyword_other') RETURNING id INTO other;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',other::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   sha := pg_temp.blob('other');
@@ -108,7 +108,7 @@ BEGIN
   PERFORM set_config('myctx.user_id',uid::text,true);
   RESET ROLE;
   ANALYZE context.records, context.record_versions, context.record_links;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   batches := pg_temp.calls('context.my_records()');
   FOREACH filter IN ARRAY ARRAY['p_file_type=>''pdf''','p_file_type=>''hidden''','p_attached=>false',
@@ -126,7 +126,7 @@ BEGIN
   IF pg_temp.calls('context.my_records()')-batches<>4 THEN
     RAISE EXCEPTION 'the filters for files took % batches',pg_temp.calls('context.my_records()')-batches;
   END IF;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
 
   -- The earliest matching physical page wins.
   SELECT * INTO STRICT found FROM pg_temp.hits('needle');
@@ -154,7 +154,7 @@ BEGIN
   END IF;
   RESET ROLE;
   UPDATE context.users SET enabled=false WHERE id=uid;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF EXISTS (SELECT FROM context.search_records()) OR EXISTS (SELECT FROM context.record_pages) THEN
     RAISE EXCEPTION 'disabled account retained keyword access';
   END IF;
