@@ -1130,7 +1130,8 @@ async fn new_names_for_connected_accounts_keep_every_row() -> Result<()> {
             let all = format!(
                 "SELECT string_agg(r::text, chr(10) ORDER BY r) FROM (
                    SELECT replace(replace(r::text, '{name}_id', 'ID'), 'use_{name}s', 'USE')::jsonb FROM (
-                     SELECT to_jsonb(t) - 'assistant_access' - 'changes_explained_at' FROM ingest.{name}s t UNION ALL SELECT to_jsonb(t) FROM ingest.password_lists t
+                     SELECT to_jsonb(t) - 'assistant_access' - 'changes_explained_at'
+                     - 'requests_since' - 'account_changes_explained_at' FROM ingest.{name}s t UNION ALL SELECT to_jsonb(t) FROM ingest.password_lists t
                      UNION ALL SELECT to_jsonb(t) FROM ingest.password_sign_ins t UNION ALL SELECT to_jsonb(t) FROM mcp.setup_drafts t
                      {switch}) AS t (r)) AS t (r)"
             );
@@ -1176,12 +1177,40 @@ async fn an_old_account_waits_until_the_person_knows_about_changes() -> Result<(
 
         let owner = connect_owner(db).await?;
         sqlx::query(add).bind("New").execute(&owner).await?;
-        let explained: Vec<(String, bool)> = sqlx::query_as(
-            "SELECT name::text, changes_explained_at IS NOT NULL FROM ingest.connected_accounts ORDER BY name",
+        let explained: Vec<(String, bool, bool)> = sqlx::query_as(
+            "SELECT name::text, changes_explained_at IS NOT NULL, account_changes_explained_at IS NOT NULL FROM ingest.connected_accounts ORDER BY name",
         )
         .fetch_all(&owner)
         .await?;
-        assert_eq!(explained, [("New".to_owned(), true), ("Old".to_owned(), false)]);
+        assert_eq!(explained, [("New".to_owned(), true, true), ("Old".to_owned(), false, false)]);
+
+        let refuses_deletion = async || {
+            let refused = cmd_revert(&owner, &before).await.err().context("it was undone")?;
+            assert!(format!("{refused:#}").contains("mail deletion requests or actions"), "{refused:#}");
+            anyhow::Ok(())
+        };
+        sqlx::raw_sql(
+            "WITH assistant AS (
+               INSERT INTO context.agents (user_id, agent_id, default_name)
+               SELECT id, repeat('a', 64), 'Reader' FROM context.users RETURNING user_id, agent_id, access_revision)
+             INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, mail_list)
+             SELECT user_id, agent_id, access_revision, jsonb_build_object('do', 'delete_mail'), '{}',
+                    decode('02' || repeat('00', 48), 'hex') FROM assistant",
+        )
+        .execute(&owner)
+        .await?;
+        refuses_deletion().await?;
+        sqlx::raw_sql(
+            "DELETE FROM context.action_requests;
+             INSERT INTO context.audit_log (table_name, action, space, call_action)
+             VALUES ('ingest.mail_changes', 'INSERT', 'alice', 'delete_mail')",
+        )
+        .execute(&owner)
+        .await?;
+        refuses_deletion().await?;
+        sqlx::raw_sql("DELETE FROM context.audit_log WHERE call_action = 'delete_mail'")
+            .execute(&owner)
+            .await?;
 
         let refuses = async |action: &str, why: &str| {
             sqlx::query(
@@ -1196,6 +1225,7 @@ async fn an_old_account_waits_until_the_person_knows_about_changes() -> Result<(
             sqlx::raw_sql("DELETE FROM ingest.mail_changes").execute(&owner).await?;
             anyhow::Ok(())
         };
+        refuses("delete", "mail deletion requests or actions").await?;
         refuses("draft", "have saved drafts").await?;
         refuses("archive", "has moved mails").await?;
         cmd_revert(&owner, &before).await?;

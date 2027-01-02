@@ -77,14 +77,14 @@ CREATE DOMAIN context.call_action AS text CHECK (
   value IN (
     'create', 'update', 'restore_version', 'move', 'share', 'unshare', 'set_role', 'leave', 'add_member',
     'remove_member', 'mark_sensitive', 'mark_ordinary', 'archive', 'restore', 'delete', 'link', 'unlink',
-    'archive_mail', 'unarchive_mail', 'draft_mail'
+    'archive_mail', 'unarchive_mail', 'draft_mail', 'delete_mail'
   )
 );
 CREATE DOMAIN context.connector_kind AS text CHECK (value IN ('imap', 'paperless', 'bitwarden'));
 -- What assistants may do with a connected account: use it, ask the person first, or only know that it is there.
 CREATE DOMAIN context.account_access AS text CHECK (value IN ('allow', 'ask', 'deny'));
 -- What myctx did with a mail in a mailbox.
-CREATE DOMAIN context.mail_action AS text CHECK (value IN ('archive', 'unarchive', 'draft'));
+CREATE DOMAIN context.mail_action AS text CHECK (value IN ('archive', 'unarchive', 'draft', 'delete'));
 -- Unknown until the mail server has answered, and for good if it never does.
 CREATE DOMAIN context.mail_change_state AS text CHECK (value IN ('done', 'failed', 'unknown'));
 CREATE DOMAIN context.multipart_upload_status AS text CHECK (

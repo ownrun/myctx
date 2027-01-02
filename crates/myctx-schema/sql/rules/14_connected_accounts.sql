@@ -19,6 +19,8 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   WHERE q.user_id = uid AND q.action ->> 'connected_account_id' = account::text AND q.denied_at IS NULL
     AND CASE q.action ->> 'do'
       WHEN 'use_account' THEN q.done_at IS NULL AND context._account_access(uid, q.agent_id, account) IS DISTINCT FROM 'ask'
+      WHEN 'delete_mail' THEN q.done_at IS NULL
+        AND context._account_access(uid, q.agent_id, account) IS DISTINCT FROM 'allow'
       WHEN 'show_password' THEN context._account_access(uid, q.agent_id, account) IS DISTINCT FROM 'allow' END
 $$;
 
@@ -38,6 +40,8 @@ FOR EACH STATEMENT EXECUTE FUNCTION context.lock_to_delete_account();
 CREATE FUNCTION context.end_requests_of_deleted_account() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+  DELETE FROM context.action_requests q WHERE q.mail_list IS NOT NULL
+    AND q.user_id = OLD.owner_user_id AND q.action ->> 'connected_account_id' = OLD.id::text;
   PERFORM context._end_account_requests(OLD.owner_user_id,OLD.id);
   RETURN NULL;
 END;
@@ -455,6 +459,15 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     AND changes_explained_at IS NULL
 $$;
 
+-- Only the new page explains moving items to the trash. A click in an older client cannot grant this.
+CREATE FUNCTION context.explain_account_changes(account uuid) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  UPDATE ingest.connected_accounts SET changes_explained_at = coalesce(changes_explained_at, now()),
+    account_changes_explained_at = coalesce(account_changes_explained_at, now())
+  WHERE id = account AND owner_user_id = context._acting_enabled_user_id() AND context.is_console()
+    AND (changes_explained_at IS NULL OR account_changes_explained_at IS NULL)
+$$;
+
 -- Refuse somebody who may not change mails in this account now, or if it is paused. An assistant needs the level Edit
 -- and may do it only after the person knows about it. A worker of the server never does it.
 CREATE FUNCTION context.check_mail_change(account uuid) RETURNS void
@@ -474,11 +487,24 @@ BEGIN
 END;
 $$;
 
+-- The assistant checks this before looking in the mailbox. A previous notice covered only archive and drafts.
+CREATE FUNCTION context.check_mail_delete(account uuid) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM context.check_mail_change(account);
+  IF NOT EXISTS (SELECT FROM ingest.connected_accounts c WHERE c.id = account AND c.kind = 'imap') THEN
+    RAISE EXCEPTION 'mailbox not found' USING ERRCODE = 'P0002';
+  ELSIF EXISTS (SELECT FROM ingest.connected_accounts c WHERE c.id = account AND c.account_changes_explained_at IS NULL) THEN
+    RAISE EXCEPTION 'new account changes not explained' USING ERRCODE = '42501', DETAIL = 'account_changes_not_explained';
+  END IF;
+END;
+$$;
+
 -- Save what the server is about to do, before it asks the mail server. One entry in the log is for the whole call.
-CREATE FUNCTION context.begin_mail_changes(
+CREATE FUNCTION context._begin_mail_changes(
   account uuid, p_action text, p_ids uuid[], p_keys text[], p_undoes uuid[], p_sealed bytea[], p_seconds integer
 ) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   call uuid;
 BEGIN
@@ -490,7 +516,7 @@ BEGIN
     WHERE m.connected_account_id = account AND m.external_key = ANY(p_keys) AND m.runs_until > clock_timestamp()) THEN
     RAISE EXCEPTION 'another call moves one of these mails now' USING ERRCODE = '55P03';
   END IF;
-  IF context.is_assistant() THEN
+  IF context.is_assistant() OR p_action = 'delete' THEN
     INSERT INTO context.audit_log (table_name, action, space, changed_by, actor_app, change_reason, new_data)
     SELECT 'ingest.mail_changes', 'INSERT', context.acting_user(), context.acting_person(), context.acting_app(),
       nullif(btrim(current_setting('myctx.reason', true)), ''), jsonb_build_object('action', p_action, 'account', c.name)
@@ -503,6 +529,115 @@ BEGIN
 END;
 $$;
 
+-- Only the sealed snapshot reaches PostgreSQL. Each readable key is an opaque reference from this mailbox.
+CREATE FUNCTION context.ask_mail_delete(
+  account uuid, revision timestamptz, p_keys text[], p_why text, p_id uuid, p_list bytea, p_digest text
+) RETURNS TABLE (status text, ends_at timestamptz, request_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT context.is_assistant() OR account IS NULL OR p_digest IS NULL OR nullif(btrim(p_why), '') IS NULL
+    OR coalesce(cardinality(p_keys), 0) NOT BETWEEN 1 AND 100 OR EXISTS (
+      SELECT FROM unnest(p_keys) k (key) WHERE context._account_of_key(k.key) IS DISTINCT FROM account
+        OR k.key !~ '^email:[0-9a-f]{32}:[0-9a-f]{24}$') THEN
+    RAISE EXCEPTION 'invalid mailbox request' USING ERRCODE = '42501';
+  END IF;
+  PERFORM context.check_mail_delete(account);
+  RETURN QUERY SELECT * FROM context._ask_action(
+    jsonb_build_object('do', 'delete_mail', 'connected_account_id', account,
+      'keys', p_keys, 'digest', p_digest::context.sha256_hex),
+    '{}', NULL, p_why, true, p_id, p_list, revision);
+END;
+$$;
+
+-- Archive, move back or save a draft. Nobody may bypass the list and click to put mail in the trash.
+CREATE FUNCTION context.begin_mail_changes(
+  account uuid, p_action text, p_ids uuid[], p_keys text[], p_undoes uuid[], p_sealed bytea[], p_seconds integer
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF p_action = 'delete' THEN
+    RAISE EXCEPTION 'only the person can choose the mails' USING ERRCODE = '42501', DETAIL = 'person_required';
+  END IF;
+  PERFORM context._begin_mail_changes(account, p_action, p_ids, p_keys, p_undoes, p_sealed, p_seconds);
+END;
+$$;
+
+-- A null ID stands for a mail that stays. The sealed rows correspond to the selected mails, in list order.
+-- Claim, check and reserve in one transaction. No second click can ever start the same move.
+CREATE FUNCTION context.claim_mail_delete(
+  p_request uuid, p_ids uuid[], p_sealed bytea[], p_saved_keys text[], p_seconds integer, p_undoes uuid[] DEFAULT null
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  action jsonb;
+  account uuid;
+  ids uuid[];
+  keys text[];
+  asking_agent text;
+BEGIN
+  action := context._answer_request(p_request, true, true);
+  IF action IS NULL THEN RETURN false; END IF;
+  account := (action ->> 'connected_account_id')::uuid;
+  SELECT q.agent_id INTO asking_agent FROM context.action_requests q
+  JOIN context.agents a USING (user_id, agent_id)
+  JOIN ingest.connected_accounts c ON c.id = account AND c.owner_user_id = q.user_id
+  WHERE q.id = p_request AND c.enabled AND c.kind = 'imap' AND q.mail_revision >= c.requests_since
+    AND c.changes_explained_at IS NOT NULL AND c.account_changes_explained_at IS NOT NULL
+    AND a.access_revision = q.access_revision
+    AND a.level = 'edit' AND NOT a.selected_only AND a.client_id <> 'external-as'
+    AND context._account_access(q.user_id, q.agent_id, account) = 'allow'
+  FOR NO KEY UPDATE OF c;
+  IF NOT FOUND THEN RAISE EXCEPTION 'mailbox no longer available' USING ERRCODE = 'P0002'; END IF;
+  IF cardinality(p_ids) IS DISTINCT FROM jsonb_array_length(action -> 'keys')
+    OR array_ndims(p_ids) <> 1 OR array_lower(p_ids, 1) <> 1 THEN
+    RAISE EXCEPTION 'invalid selection of mails' USING ERRCODE = '22023';
+  END IF;
+  SELECT array_agg(x.id ORDER BY x.n), array_agg(action -> 'keys' ->> (x.n::integer - 1) ORDER BY x.n)
+  INTO ids, keys FROM unnest(p_ids) WITH ORDINALITY x (id, n) WHERE x.id IS NOT NULL;
+  IF ids IS NULL OR cardinality(ids) IS DISTINCT FROM cardinality(p_sealed)
+    OR array_position(p_sealed, NULL) IS NOT NULL THEN
+    RAISE EXCEPTION 'choose mails from the list' USING ERRCODE = '22023';
+  END IF;
+  -- Recheck the copies that the requesting assistant had to be allowed to open before asking.
+  IF EXISTS (SELECT FROM context.deleted_imports(keys || p_saved_keys)) OR EXISTS (
+    SELECT FROM context._sensitive_with_keys(keys || p_saved_keys, false) r
+    WHERE (r.purge_at IS NULL OR r.purge_at > clock_timestamp()) AND NOT EXISTS (
+      SELECT FROM context.record_grants g WHERE g.record_id = r.id AND g.agent_id = asking_agent
+        AND g.user_id = context.acting_user_id() AND g.level IS NOT NULL AND NOT context.grant_ended(g))) THEN
+    RAISE EXCEPTION 'the assistant cannot open the original any more'
+      USING ERRCODE = '42501', DETAIL = 'original_no_longer_available';
+  END IF;
+  IF p_undoes IS NOT NULL AND (cardinality(p_undoes) <> cardinality(ids) OR EXISTS (
+    SELECT FROM unnest(p_undoes, keys) x (id, key) WHERE x.id IS NOT NULL AND NOT EXISTS (
+      SELECT FROM ingest.mail_changes m WHERE m.id = x.id AND m.action = 'archive'
+        AND m.connected_account_id = account AND m.external_key = x.key))) THEN
+    RAISE EXCEPTION 'invalid archive reference' USING ERRCODE = '22023';
+  END IF;
+  PERFORM context._begin_mail_changes(account, 'delete', ids, keys, p_undoes, p_sealed, p_seconds);
+  UPDATE context.action_requests SET mail_changes = p_ids WHERE id = p_request;
+  RETURN true;
+END;
+$$;
+
+-- Only the assistant that asked, with the same access. Polling cannot start a move.
+CREATE FUNCTION context.mail_delete_answer(p_request uuid) RETURNS TABLE (
+  id uuid, connected_account_id uuid, ends_at timestamptz, denied boolean, mail_list bytea, mail_changes uuid[]
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT q.id, c.id, q.answer_until, q.denied_at IS NOT NULL, q.mail_list::bytea, q.mail_changes
+  FROM context.action_requests q JOIN context.agents a USING (user_id, agent_id)
+  JOIN ingest.connected_accounts c ON c.id = (q.action ->> 'connected_account_id')::uuid AND c.owner_user_id = q.user_id
+  WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id() AND q.mail_list IS NOT NULL
+    AND q.agent_id = nullif(current_setting('myctx.agent_id', true), '') AND a.access_revision = q.access_revision
+    AND q.answer_until > clock_timestamp()
+    AND (q.mail_changes IS NOT NULL OR q.denied_at IS NOT NULL OR context.request_open(q))
+    AND context.is_assistant() AND context.my_level('document') = 3 AND context.may_use_account(c.id)
+    AND c.enabled AND c.kind = 'imap' AND c.changes_explained_at IS NOT NULL AND c.account_changes_explained_at IS NOT NULL
+$$;
+GRANT EXECUTE ON FUNCTION context.ask_mail_delete(uuid, timestamptz, text[], text, uuid, bytea, text),
+context.claim_mail_delete(uuid, uuid[], bytea[], text[], integer, uuid[]),
+context.mail_delete_answer(uuid) TO myctx_request;
+
 -- Save the results. This counts also if the person has just taken the account away from the assistant, because it
 -- happened. A result never changes again.
 CREATE FUNCTION context.end_mail_changes(p_ids uuid[], p_states text[], p_sealed bytea[]) RETURNS void
@@ -510,9 +645,11 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   UPDATE ingest.mail_changes m SET state = r.state, sealed = r.sealed, runs_until = NULL
   FROM unnest(p_ids, p_states, p_sealed) r (id, state, sealed), ingest.connected_accounts c
   WHERE m.id = r.id AND m.runs_until IS NOT NULL AND c.id = m.connected_account_id
-    AND c.owner_user_id = context.acting_user_id()
+    AND c.owner_user_id = context.acting_user_id() AND (m.action <> 'delete' OR context.is_console())
 $$;
 GRANT EXECUTE ON FUNCTION context.explain_mail_changes(uuid),
+context.explain_account_changes(uuid),
+context.check_mail_delete(uuid),
 context.check_mail_change(uuid),
 context.begin_mail_changes(uuid, text, uuid[], text[], uuid[], bytea[], integer),
 context.end_mail_changes(uuid[], text[], bytea[]) TO myctx_request;
@@ -557,13 +694,19 @@ WITH CHECK (
 CREATE FUNCTION ingest.bump_connected_account_revision() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    NEW.updated_at := greatest(clock_timestamp(), OLD.updated_at + interval '1 microsecond');
+    NEW.requests_since := OLD.requests_since;
+    IF (NEW.config, NEW.login, NEW.owner_user_id, NEW.enabled, NEW.kind)
+        IS DISTINCT FROM (OLD.config, OLD.login, OLD.owner_user_id, OLD.enabled, OLD.kind) THEN
+        NEW.updated_at := greatest(clock_timestamp(), OLD.updated_at + interval '1 microsecond');
+        NEW.requests_since := NEW.updated_at;
+    ELSIF NEW.assistant_access = OLD.assistant_access THEN
+        NEW.updated_at := greatest(clock_timestamp(), OLD.updated_at + interval '1 microsecond');
+    END IF;
     RETURN NEW;
 END;
 $$;
 CREATE TRIGGER bump_connected_account_revision BEFORE UPDATE ON ingest.connected_accounts
-FOR EACH ROW WHEN (old.assistant_access = new.assistant_access)
-EXECUTE FUNCTION ingest.bump_connected_account_revision();
+FOR EACH ROW EXECUTE FUNCTION ingest.bump_connected_account_revision();
 
 -- A paused connected account opens no vault, also if the person approves afterwards. Another server, login or owner
 -- makes the list worthless too.

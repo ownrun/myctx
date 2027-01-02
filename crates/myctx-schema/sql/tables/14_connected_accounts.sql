@@ -22,7 +22,11 @@ CREATE TABLE ingest.connected_accounts (
   assistant_access context.account_access DEFAULT 'ask' NOT NULL,
   -- When the person saw that assistants can also change mails. Missing for an account from before that, until they open
   -- its page. For a new one the page for connecting says it.
-  changes_explained_at timestamptz DEFAULT now()
+  changes_explained_at timestamptz DEFAULT now(),
+  -- A request may use any revision since the last change of settings, login, owner or enabled flag.
+  requests_since timestamptz DEFAULT '-infinity' NOT NULL,
+  -- When the person saw that assistants may ask to move mails to the trash.
+  account_changes_explained_at timestamptz DEFAULT now()
 );
 CREATE INDEX idx_ingest_connected_accounts_due ON ingest.connected_accounts (next_sync_at NULLS FIRST) WHERE enabled;
 CREATE UNIQUE INDEX uq_ingest_connected_accounts_owner_name ON ingest.connected_accounts (owner_user_id, lower(name));

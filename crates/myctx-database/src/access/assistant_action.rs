@@ -1,7 +1,7 @@
 //! What an assistant can ask for. `requests` keeps it until the person answers, and `changes` makes the change.
 use myctx_types::{
-    AclRole, AgentId, CircleAccess, CircleName, ConnectedAccountUuid, RecordLevel, RecordUuid,
-    ShortDescription, SpaceName, Username,
+    AclRole, AgentId, CircleAccess, CircleName, ConnectedAccountUuid, ExternalKey, RecordLevel,
+    RecordUuid, Sha256Hex, ShortDescription, SpaceName, Username,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -105,6 +105,12 @@ pub enum AssistantAction {
     },
     /// Give the assistant one secret of a password manager, once. PostgreSQL never learns what the item is called.
     ShowPassword(AskedSecret),
+    /// The list that the person sees is sealed separately. These are account-bound keys.
+    DeleteMail {
+        connected_account_id: ConnectedAccountUuid,
+        keys: Vec<ExternalKey>,
+        digest: Sha256Hex,
+    },
 }
 
 /// Which secret of a password manager an assistant asks for.
@@ -150,6 +156,7 @@ impl AssistantAction {
             | Self::LeaveCircle { .. }
             | Self::SetAssistantAccess { .. }
             | Self::UseAccount { .. }
+            | Self::DeleteMail { .. }
             | Self::ShowPassword(_) => &[],
         }
     }
@@ -174,6 +181,7 @@ impl AssistantAction {
             | Self::Leave { .. }
             | Self::SetAssistantAccess { .. }
             | Self::UseAccount { .. }
+            | Self::DeleteMail { .. }
             | Self::ShowPassword(_) => None,
         }
     }
