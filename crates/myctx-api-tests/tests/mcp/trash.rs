@@ -249,12 +249,18 @@ pub async fn an_earlier_version_in_the_trash(env: &TestServer) -> Result<()> {
                 );
             }
         }
-        bob.post_status(
-            &format!("{first}/delete"),
-            seen.clone(),
-            StatusCode::FORBIDDEN,
-        )
-        .await?;
+        let delete = format!("{first}/delete");
+        alice
+            .expect_err(
+                Method::POST,
+                &delete,
+                Some(json!({ "expected_revision": 1 })),
+                StatusCode::CONFLICT,
+                "version_conflict",
+            )
+            .await?;
+        bob.post_status(&delete, seen.clone(), StatusCode::FORBIDDEN)
+            .await?;
         // The current version goes only with the record.
         alice
             .post_status(
@@ -263,9 +269,7 @@ pub async fn an_earlier_version_in_the_trash(env: &TestServer) -> Result<()> {
                 StatusCode::NOT_FOUND,
             )
             .await?;
-        alice
-            .change(Method::POST, &format!("{first}/delete"), seen)
-            .await?;
+        alice.change(Method::POST, &delete, seen).await?;
 
         alice
             .get_status(&format!("{path}?version=1"), StatusCode::NOT_FOUND)
