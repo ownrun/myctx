@@ -75,11 +75,12 @@ BEGIN
     ARRAY[
       'create', 'update', 'restore_version', 'move', 'share', 'unshare', 'set_role', 'leave', 'add_member', 'remove_member',
       'mark_sensitive', 'mark_ordinary', 'archive', 'restore', 'delete', 'link', 'unlink', 'archive_mail', 'unarchive_mail',
-      'draft_mail', 'delete_mail'
+      'draft_mail', 'delete_mail', 'save_connected_file', 'delete_connected_file'
     ],
     ARRAY['', 'Create', 'purge']
   ),
   ('mail_action', ARRAY['archive', 'unarchive', 'draft', 'delete'], ARRAY['', 'Archive', 'purge']),
+  ('file_change_state', ARRAY['done', 'failed', 'unknown'], ARRAY['', 'Done', 'kept']),
   ('mail_change_state', ARRAY['done', 'failed', 'unknown'], ARRAY['', 'Done', 'kept']),
   ('acl_role', ARRAY['read', 'write', 'owner'], ARRAY['', 'Read', 'admin']),
   ('circle_access', ARRAY['read', 'write'], ARRAY['', 'Read', 'owner']),

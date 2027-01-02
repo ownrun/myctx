@@ -1198,6 +1198,57 @@ async fn reverting_preserves_a_refused_login() -> Result<()> {
     .await
 }
 
+// A notice for mailbox changes did not cover uploads, even on a newly connected file account.
+#[tokio::test]
+async fn file_accounts_wait_for_their_own_notice() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect_owner(db).await?;
+        let previous = MIGRATOR
+            .iter()
+            .map(|migration| migration.version)
+            .filter(|version| *version < 20270130000001)
+            .max()
+            .context("previous migration")?;
+        let before = RevertArgs {
+            steps: None,
+            to: Some(previous),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &before).await?;
+        sqlx::raw_sql(
+            "INSERT INTO context.users (username) VALUES ('alice');
+             INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
+             SELECT id, kind, kind, '{}', decode('02' || repeat('00', 48), 'hex')
+             FROM context.users, (VALUES ('imap'), ('paperless')) x(kind)",
+        )
+        .execute(&owner)
+        .await?;
+        owner.close().await;
+        db.prepare().await?;
+
+        let owner = connect_owner(db).await?;
+        let explained: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT name::text, account_changes_explained_at IS NOT NULL FROM ingest.connected_accounts ORDER BY name",
+        )
+        .fetch_all(&owner)
+        .await?;
+        assert_eq!(explained, [("imap".to_owned(), true), ("paperless".to_owned(), false)]);
+        sqlx::raw_sql(
+            "INSERT INTO ingest.file_changes (id, connected_account_id, call_id, state)
+             SELECT uuidv7(), id, uuidv7(), 'done' FROM ingest.connected_accounts WHERE name = 'paperless'",
+        )
+        .execute(&owner)
+        .await?;
+        let refused = cmd_revert(&owner, &before).await.err().context("it was undone")?;
+        assert!(format!("{refused:#}").contains("connected file requests or actions"), "{refused:#}");
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
 // The person let assistants only read in the accounts from before. And only the rows know where a moved mail was.
 #[tokio::test]
 async fn an_old_account_waits_until_the_person_knows_about_changes() -> Result<()> {
@@ -1238,7 +1289,7 @@ async fn an_old_account_waits_until_the_person_knows_about_changes() -> Result<(
             "WITH assistant AS (
                INSERT INTO context.agents (user_id, agent_id, default_name)
                SELECT id, repeat('a', 64), 'Reader' FROM context.users RETURNING user_id, agent_id, access_revision)
-             INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, mail_list)
+             INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, item_list)
              SELECT user_id, agent_id, access_revision, jsonb_build_object('do', 'delete_mail'), '{}',
                     decode('02' || repeat('00', 48), 'hex') FROM assistant",
         )

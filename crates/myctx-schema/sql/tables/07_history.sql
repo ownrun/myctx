@@ -31,7 +31,7 @@ CREATE TABLE context.audit_log (
     (record_id IS NULL) = (
       table_name IN (
         'context.circles', 'context.circle_members', 'context.users', 'mcp.user_invites', 'mcp.user_identities',
-        'ingest.mail_changes'
+        'ingest.mail_changes', 'ingest.file_changes'
       )
     )
   ),
@@ -46,7 +46,7 @@ CREATE TABLE context.audit_log (
       'context.users',
       'mcp.user_invites',
       'mcp.user_identities',
-      'ingest.mail_changes',
+      'ingest.mail_changes', 'ingest.file_changes',
       -- Names in old entries.
       'context.documents',
       'context.document_members',

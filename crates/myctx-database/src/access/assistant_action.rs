@@ -106,6 +106,12 @@ pub enum AssistantAction {
     /// Give the assistant one secret of a password manager, once. PostgreSQL never learns what the item is called.
     ShowPassword(AskedSecret),
     /// The list that the person sees is sealed separately. These are account-bound keys.
+    DeleteConnectedFile {
+        connected_account_id: ConnectedAccountUuid,
+        keys: Vec<ExternalKey>,
+        digest: Sha256Hex,
+    },
+    /// The list that the person sees is sealed separately. These are account-bound keys.
     DeleteMail {
         connected_account_id: ConnectedAccountUuid,
         keys: Vec<ExternalKey>,
@@ -157,6 +163,7 @@ impl AssistantAction {
             | Self::SetAssistantAccess { .. }
             | Self::UseAccount { .. }
             | Self::DeleteMail { .. }
+            | Self::DeleteConnectedFile { .. }
             | Self::ShowPassword(_) => &[],
         }
     }
@@ -182,6 +189,7 @@ impl AssistantAction {
             | Self::SetAssistantAccess { .. }
             | Self::UseAccount { .. }
             | Self::DeleteMail { .. }
+            | Self::DeleteConnectedFile { .. }
             | Self::ShowPassword(_) => None,
         }
     }

@@ -57,6 +57,7 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::record_or_version_uuid(ValidationError::from(RecordOrVersionUuidError::NilUuid))]
 #[case::upload_uuid(ValidationError::from(UploadUuidError::NilUuid))]
 #[case::connected_account_uuid(ValidationError::from(ConnectedAccountUuidError::NilUuid))]
+#[case::file_change_uuid(ValidationError::from(FileChangeUuidError::NilUuid))]
 #[case::mail_change_uuid(ValidationError::from(MailChangeUuidError::NilUuid))]
 #[case::session_uuid(ValidationError::from(SessionUuidError::NilUuid))]
 #[case::question_uuid(ValidationError::from(QuestionUuidError::NilUuid))]

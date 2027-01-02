@@ -60,9 +60,9 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT num_nonnulls(q.denied_at, q.done_at) = 0 AND q.answer_until > clock_timestamp() AND EXISTS (
     SELECT FROM context.agents a
     WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id AND a.access_revision = q.access_revision)
-    AND (q.mail_list IS NULL OR EXISTS (
+    AND (q.item_list IS NULL OR EXISTS (
       SELECT FROM ingest.connected_accounts c WHERE c.id = (q.action ->> 'connected_account_id')::uuid
-        AND c.owner_user_id = q.user_id AND c.enabled AND q.mail_revision >= c.requests_since))
+        AND c.owner_user_id = q.user_id AND c.enabled AND q.account_revision >= c.requests_since))
     AND (q.action ->> 'do' NOT IN ('mark_ordinary', 'delete') OR NOT EXISTS (
       SELECT FROM unnest(q.records, q.revisions) x (id, revision) WHERE NOT EXISTS (
         SELECT FROM context.records r JOIN context.record_members m ON m.record_id = r.id
@@ -346,18 +346,20 @@ BEGIN
   END IF;
   -- What the assistant may never ask for, whoever it is: more than its scopes, level and selection allow with something
   -- ordinary. IF ends at the first THEN outside of parentheses.
-  IF what = 'delete_mail' THEN
+  IF what IN ('delete_mail', 'delete_connected_file') THEN
     IF p_list IS NULL OR p_id IS NULL OR context.my_level('document') < 3
       OR NOT context.may_use_account((p_action ->> 'connected_account_id')::uuid) THEN
-      RAISE EXCEPTION 'This assistant cannot ask to move mails to the trash' USING ERRCODE = '42501';
+      RAISE EXCEPTION 'This assistant cannot ask to move items to the trash' USING ERRCODE = '42501';
     END IF;
     PERFORM FROM ingest.connected_accounts c WHERE c.id = (p_action ->> 'connected_account_id')::uuid
-      AND c.kind = 'imap' AND c.enabled AND c.changes_explained_at IS NOT NULL AND c.account_changes_explained_at IS NOT NULL
+      AND c.enabled AND c.account_changes_explained_at IS NOT NULL
+      AND CASE WHEN what = 'delete_mail' THEN c.kind = 'imap' AND c.changes_explained_at IS NOT NULL
+        ELSE c.kind = 'paperless' END
       AND p_revision BETWEEN c.requests_since AND c.updated_at
     FOR NO KEY UPDATE;
-    IF NOT FOUND THEN RAISE EXCEPTION 'mailbox changed' USING ERRCODE = 'P0002'; END IF;
+    IF NOT FOUND THEN RAISE EXCEPTION 'connected account changed' USING ERRCODE = 'P0002'; END IF;
   END IF;
-  IF (CASE WHEN what = 'delete_mail' THEN false
+  IF (CASE WHEN what IN ('delete_mail', 'delete_connected_file') THEN false
       WHEN what = 'show_password' THEN NOT context.may_use_account((p_action ->> 'connected_account_id')::uuid)
       -- Not for one that is set to Deny, and it needs no question for one that it can use.
       WHEN what = 'use_account' THEN context.my_account_access((p_action ->> 'connected_account_id')::uuid) IS DISTINCT FROM 'ask'
@@ -406,7 +408,7 @@ BEGIN
       RAISE EXCEPTION 'Nobody has this name' USING ERRCODE = '23514', DETAIL = 'member_not_found';
     END IF;
     INSERT INTO context.action_requests (
-      id, mail_list, mail_revision, user_id, agent_id, access_revision, action, person,
+      id, item_list, account_revision, user_id, agent_id, access_revision, action, person,
       records, revisions, circle, why, reported_name)
       VALUES (coalesce(p_id, gen_random_uuid()), p_list, p_revision, uid, agent.agent_id, agent.access_revision,
         CASE WHEN named IS NULL THEN p_action ELSE context._name_person(p_action, 'null') END, named, p_records,
@@ -433,7 +435,7 @@ $$;
 -- The person answers a request once. Returns the change that the server makes now, in the same transaction, or
 -- NULL if there is no such open request. The history says who asked for the change. The assistant can get the result
 -- for a day.
-CREATE FUNCTION context._answer_request(p_request uuid, p_allow boolean, p_mail boolean) RETURNS jsonb
+CREATE FUNCTION context._answer_request(p_request uuid, p_allow boolean, p_kind text) RETURNS jsonb
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   uid uuid := context._acting_enabled_user_id();
@@ -457,7 +459,7 @@ BEGIN
     denied_at = CASE WHEN NOT p_allow THEN clock_timestamp() END,
     answer_until = clock_timestamp() + interval '1 day'
   WHERE q.id = p_request AND q.user_id = uid
-    AND (NOT p_allow OR (q.mail_list IS NOT NULL) = p_mail)
+    AND (NOT p_allow OR CASE WHEN q.item_list IS NULL THEN p_kind IS NULL ELSE q.action ->> 'do' = p_kind END)
     AND (context.request_open(q) OR NOT p_allow AND context.password_allowed(q))
   RETURNING * INTO request;
   IF NOT FOUND THEN RETURN NULL; END IF;
@@ -475,10 +477,10 @@ BEGIN
 END;
 $$;
 
--- Denial works for every action. Only the dedicated mailbox operation may claim a mail list.
+-- Denial works for every action. Only the matching operation may claim a sealed list.
 CREATE FUNCTION context.answer_request(p_request uuid, p_allow boolean) RETURNS jsonb
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT context._answer_request(p_request, p_allow, false)
+  SELECT context._answer_request(p_request, p_allow, NULL)
 $$;
 
 -- Keep the result of a change that the person just allowed, in the same transaction. It holds only IDs and revisions.
@@ -522,7 +524,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     ARRAY(SELECT k.id FROM unnest(q.kept) WITH ORDINALITY k (id, position)
       WHERE context.my_record_access(k.id) >= 1 ORDER BY k.position)
   FROM context.action_requests q
-  WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id() AND q.mail_list IS NULL
+  WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id() AND q.item_list IS NULL
     AND q.agent_id = nullif(current_setting('myctx.agent_id', true), '') AND q.answer_until > clock_timestamp()
     AND (context.has_scope('context:read') OR context.has_scope('vault:read') AND q.circle IS NULL)
     AND NOT EXISTS (SELECT FROM context.records r WHERE r.id = ANY(q.records)

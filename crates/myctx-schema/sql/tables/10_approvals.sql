@@ -71,11 +71,11 @@ CREATE TABLE context.action_requests (
   -- Of the records those where somebody keeps a higher role, and of the files those that the person could not change.
   kept uuid[] DEFAULT '{}' NOT NULL,
   files_stuck uuid[] DEFAULT '{}' NOT NULL,
-  -- The ordered list of mails for a click, sealed for this request, and the mailbox revision the assistant read.
-  mail_list context.sealed_value,
-  mail_revision timestamptz,
-  -- After the click, one change ID per mail in the same order. A null entry means the person kept that mail.
-  mail_changes uuid[],
+  -- The ordered list of items for a click, sealed for this request, and the account revision the assistant read.
+  item_list context.sealed_value,
+  account_revision timestamptz,
+  -- After the click, one change ID per item in the same order. A null entry means the person kept that item.
+  item_changes uuid[],
   CONSTRAINT action_requests_agent FOREIGN KEY (user_id, agent_id)
   REFERENCES context.agents (user_id, agent_id) ON UPDATE CASCADE ON DELETE CASCADE,
   CONSTRAINT action_requests_answer CHECK (num_nonnulls(denied_at, done_at) < 2)

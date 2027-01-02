@@ -30,10 +30,13 @@ pub async fn ask_action(
     action: &AssistantAction,
     why: &AuditReason,
 ) -> Result<AskedAction, ServiceError> {
-    if matches!(action, AssistantAction::DeleteMail { .. }) {
+    if matches!(
+        action,
+        AssistantAction::DeleteMail { .. } | AssistantAction::DeleteConnectedFile { .. }
+    ) {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            "Use the mailbox request with its list of mails.",
+            "Use the connected account request with its list of items.",
         ));
     }
     let pools = &database.pools;
@@ -121,7 +124,10 @@ pub async fn open_request(
         return Ok(None);
     };
     let Json(action): Json<AssistantAction> = row.try_get("action").map_err(from_sqlx)?;
-    let (change, problem) = if matches!(action, AssistantAction::DeleteMail { .. }) {
+    let (change, problem) = if matches!(
+        action,
+        AssistantAction::DeleteMail { .. } | AssistantAction::DeleteConnectedFile { .. }
+    ) {
         // The mailbox page opens the sealed list and checks the selection separately.
         (None, None)
     } else {

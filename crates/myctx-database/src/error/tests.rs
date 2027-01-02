@@ -25,6 +25,8 @@ const ANSWERS: &str = "\
 42501 | person_required | - | person_required | Only the person can do this, in the console.
 42501 | assistant_cannot_add | - | write_access_denied | The person does not let this assistant add records here, and an approval cannot allow it. They can change this in the console, on the page of the assistant.
 42501 | assistant_cannot_ask | - | write_access_denied | The person does not let this assistant do this, and it cannot ask for it. They can change this in the console, on the page of the assistant.
+42501 | assistant_cannot_change_files | - | write_access_denied | You need the level `edit` to change files in a connected account. Ask the person if they want to allow it.
+42501 | upload_original_changed | - | write_access_denied | The original changed or you cannot open it now. Check the record and its permissions before uploading.
 42501 | assistant_cannot_change_mail | - | write_access_denied | To change mails you need the level `edit`. Ask the person if they want to allow it.
 42501 | original_no_longer_available | - | write_access_denied | Nothing moved. A saved record is in the trash or the assistant needs approval to read it. Leave that item out or ask the assistant to request access again.
 42501 | account_changes_not_explained | - | account_not_allowed | Ask the person to open the page of this account in the console first. It explains what assistants can change there now.

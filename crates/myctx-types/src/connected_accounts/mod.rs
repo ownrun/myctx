@@ -114,7 +114,7 @@ impl AccountAccess {
                 "An assistant can search and read everything in this mailbox. It can import from it, move mails to the archive and back, and save drafts, only as far as its level and sign-in allow. Moving mail to the trash needs your click each time. Mail can hold login codes, and anybody can send you one."
             }
             ConnectorKind::Paperless => {
-                "An assistant can search and read everything on this Paperless server. It can import from it only as far as its level and sign-in allow."
+                "An assistant can search and read everything on this Paperless server. It can import from it and upload documents and files from myctx only as far as its level and sign-in allow. Moving a document and all its versions to the trash needs your click each time."
             }
             ConnectorKind::Bitwarden => {
                 "An assistant can find logins, cards, notes and personal details in the list of this password manager: names, web addresses, apps, usernames, folders, collections, the names of your own fields and which secrets there are. It can ask you for a secret, and you allow each one here and on your phone."
@@ -537,6 +537,33 @@ pub enum MailChangeState {
     /// Nothing changed.
     Failed,
     /// Nobody knows if the mail server did it.
+    Unknown,
+}
+
+/// What an assistant can change in a connected file account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectedFileAction {
+    Upload,
+    Delete,
+}
+
+impl ConnectedFileAction {
+    pub fn asks_first(self) -> bool {
+        match self {
+            Self::Upload => false,
+            Self::Delete => true,
+        }
+    }
+}
+
+/// The result of changing one file in another system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, AsRefStr, EnumString)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum FileChangeState {
+    Done,
+    Failed,
+    /// Includes an upload whose processing has not finished.
     Unknown,
 }
 

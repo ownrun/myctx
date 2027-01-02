@@ -264,6 +264,8 @@ pub enum CallAction {
     UnarchiveMail,
     DraftMail,
     DeleteMail,
+    SaveConnectedFile,
+    DeleteConnectedFile,
 }
 
 impl CallAction {

@@ -15,9 +15,9 @@ use crate::content::{
 };
 use crate::embeddings::EmbeddingProfileError;
 use crate::ids::{
-    AuthTxUuidError, CallUuidError, ConnectedAccountUuidError, MailChangeUuidError,
-    QuestionUuidError, RecordOrVersionUuidError, RecordUuidError, SessionUuidError,
-    UploadUuidError, UserIdError, VersionUuidError,
+    AuthTxUuidError, CallUuidError, ConnectedAccountUuidError, FileChangeUuidError,
+    MailChangeUuidError, QuestionUuidError, RecordOrVersionUuidError, RecordUuidError,
+    SessionUuidError, UploadUuidError, UserIdError, VersionUuidError,
 };
 use crate::mime::MimeTypeError;
 use crate::storage::{
@@ -40,6 +40,8 @@ pub enum ValidationError {
     UploadUuid(#[from] UploadUuidError),
     #[error(transparent)]
     ConnectedAccountUuid(#[from] ConnectedAccountUuidError),
+    #[error(transparent)]
+    FileChangeUuid(#[from] FileChangeUuidError),
     #[error(transparent)]
     MailChangeUuid(#[from] MailChangeUuidError),
     #[error(transparent)]

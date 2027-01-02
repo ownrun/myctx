@@ -22,6 +22,8 @@ pub enum BrokenRule {
     PersonRequired,
     AssistantCannotAdd,
     AssistantCannotAsk,
+    AssistantCannotChangeFiles,
+    UploadOriginalChanged,
     AssistantCannotChangeMail,
     MailChangesNotExplained,
     AccountChangesNotExplained,
@@ -86,6 +88,14 @@ impl BrokenRule {
             Self::AssistantCannotAdd => (
                 ErrorCode::WriteAccessDenied,
                 "The person does not let this assistant add records here, and an approval cannot allow it. They can change this in the console, on the page of the assistant.",
+            ),
+            Self::AssistantCannotChangeFiles => (
+                ErrorCode::WriteAccessDenied,
+                "You need the level `edit` to change files in a connected account. Ask the person if they want to allow it.",
+            ),
+            Self::UploadOriginalChanged => (
+                ErrorCode::WriteAccessDenied,
+                "The original changed or you cannot open it now. Check the record and its permissions before uploading.",
             ),
             Self::AssistantCannotChangeMail => (
                 ErrorCode::WriteAccessDenied,
