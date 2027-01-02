@@ -1438,6 +1438,22 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
     let reads = alice.get_json(&reads).await?;
     assert_eq!(reads.as_array().map(Vec::len), Some(2), "{reads}");
     assert!(reads[0]["reader"]["agent"].is_string(), "{reads}");
+    // After the person ended the approvals, nothing opens and nothing is logged.
+    let agent = agent(&alice).await?;
+    let ended = format!("/api/agents/{}/approvals", json_str(&agent, "id")?);
+    alice.delete_json(&ended, None, StatusCode::OK).await?;
+    let file = json!({ "id": records.alone, "file_as": "download" });
+    for args in [document.clone(), file] {
+        let withheld = env.tool_ok(&jwt, "get_record", args).await?;
+        assert_eq!(withheld["needs_approval"], true, "{withheld}");
+        ["text", "contents", "version", "raw_download_url"]
+            .into_iter()
+            .for_each(|key| {
+                assert!(withheld.get(key).is_none(), "{key} in {withheld}");
+            });
+    }
+    assert_eq!(read_times(records.document).await?, 2);
+    assert_eq!(read_times(records.alone).await?, 1);
     // Asked for as a file, a document does not open, so nobody read it.
     let third = env
         .add_document(env.alice_id, &env.alice_space, "Tax login", true)
