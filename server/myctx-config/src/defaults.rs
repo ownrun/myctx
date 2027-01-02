@@ -9,10 +9,11 @@ use crate::files::{
     DEFAULT_UPLOAD_CUTOFF_BYTES,
 };
 use crate::limits::{
-    BlobBytes, ChunksPerPart, ConcurrentTransfers, ConnectedAccountsPerUser, DirectUploadBytes,
-    DownloadTtl, EligibilityRecheckTtl, FreshAuthTtl, InitialMessages, MessageBytes,
-    MultipartSessionTtl, OpenUploads, PollInterval, PoolConnections, SessionAbsoluteTtl,
-    SessionIdleTtl, StatementTimeout, UploadCutoff, WorkerPollInterval, unwrap_in_const,
+    BlobBytes, ChunksPerPart, ConcurrentRequests, ConcurrentTransfers, ConnectedAccountsPerUser,
+    DirectUploadBytes, DownloadTtl, EligibilityRecheckTtl, FreshAuthTtl, InitialMessages,
+    MessageBytes, MultipartSessionTtl, OpenLinks, OpenUploads, PollInterval, PoolConnections,
+    RequestTimeout, SessionAbsoluteTtl, SessionIdleTtl, StatementTimeout, UploadCutoff, UploadTtl,
+    WorkerPollInterval, unwrap_in_const,
 };
 
 pub fn default_true() -> bool {
@@ -34,17 +35,17 @@ pub fn default_db_statement_timeout() -> StatementTimeout {
 pub fn default_db_file_statement_timeout() -> StatementTimeout {
     const { unwrap_in_const(&StatementTimeout::try_new(Duration::from_secs(30))) }
 }
-pub fn default_mcp_max_concurrent() -> usize {
-    16
+pub fn default_mcp_max_concurrent() -> ConcurrentRequests {
+    const { unwrap_in_const(&ConcurrentRequests::try_new(16)) }
 }
 pub fn default_mcp_max_request_body_bytes() -> usize {
     2 * 1024 * 1024
 }
-pub fn default_mcp_request_timeout() -> Duration {
-    Duration::from_secs(30)
+pub fn default_mcp_request_timeout() -> RequestTimeout {
+    const { unwrap_in_const(&RequestTimeout::try_new(Duration::from_secs(30))) }
 }
-pub fn default_file_request_timeout() -> Duration {
-    Duration::from_secs(120)
+pub fn default_file_request_timeout() -> RequestTimeout {
+    const { unwrap_in_const(&RequestTimeout::try_new(Duration::from_secs(120))) }
 }
 pub fn default_trash_days() -> u16 {
     30
@@ -92,8 +93,8 @@ pub fn default_max_direct_upload_bytes() -> DirectUploadBytes {
 pub fn default_download_ttl() -> DownloadTtl {
     const { unwrap_in_const(&DownloadTtl::try_new(Duration::from_secs(300))) }
 }
-pub fn default_upload_ttl() -> Duration {
-    Duration::from_secs(600)
+pub fn default_upload_ttl() -> UploadTtl {
+    const { unwrap_in_const(&UploadTtl::try_new(Duration::from_secs(600))) }
 }
 /// A phone photo. As base64 it is a third larger, and chat apps refuse images above 10 MB.
 pub fn default_max_inline_image_bytes() -> usize {
@@ -105,8 +106,8 @@ pub fn default_max_concurrent_transfers() -> ConcurrentTransfers {
 pub fn default_allow_inline_images() -> bool {
     true
 }
-pub fn default_max_capabilities() -> usize {
-    10_000
+pub fn default_max_capabilities() -> OpenLinks {
+    const { unwrap_in_const(&OpenLinks::try_new(10_000)) }
 }
 pub fn default_connectors_poll_interval() -> PollInterval {
     const { unwrap_in_const(&PollInterval::try_new(Duration::from_secs(300))) }

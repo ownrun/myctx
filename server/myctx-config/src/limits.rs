@@ -37,6 +37,22 @@ pub struct InitialMessages(u32);
 )]
 pub struct MessageBytes(usize);
 
+/// The MCP requests that run at once.
+#[nutype(
+    const_fn,
+    validate(with = usize_within::<1, NO_MAX>, error = NumberOutsideLimit),
+    derive(Debug, Clone, Copy, Deserialize)
+)]
+pub struct ConcurrentRequests(usize);
+
+/// The links to files that are open at once.
+#[nutype(
+    const_fn,
+    validate(with = usize_within::<1, NO_MAX>, error = NumberOutsideLimit),
+    derive(Debug, Clone, Copy, Deserialize)
+)]
+pub struct OpenLinks(usize);
+
 /// The largest file.
 #[nutype(
     const_fn,
@@ -141,6 +157,22 @@ pub struct FreshAuthTtl(#[serde(deserialize_with = "deserialize_duration")] Dura
     derive(Debug, Clone, Copy, Deserialize)
 )]
 pub struct DownloadTtl(#[serde(deserialize_with = "deserialize_duration")] Duration);
+
+/// The database counts it in whole seconds.
+#[nutype(
+    const_fn,
+    validate(with = seconds::<1, NO_MAX>, error = TimeOutsideLimit),
+    derive(Debug, Clone, Copy, Deserialize)
+)]
+pub struct UploadTtl(#[serde(deserialize_with = "deserialize_duration")] Duration);
+
+/// Without any time, each request would end before its answer.
+#[nutype(
+    const_fn,
+    validate(with = more_than_zero, error = TimeOutsideLimit),
+    derive(Debug, Clone, Copy, Deserialize)
+)]
+pub struct RequestTimeout(#[serde(deserialize_with = "deserialize_duration")] Duration);
 
 #[nutype(
     const_fn,
@@ -271,7 +303,7 @@ const fn zero_or_up_to_a_day(entered: &Duration) -> Result<(), TimeOutsideLimit>
 }
 
 /// `7d` instead of `168h`, but one day stays `24h`.
-fn readable(time: &Duration) -> String {
+pub(crate) fn readable(time: &Duration) -> String {
     let days = time.as_secs() / DAY;
     if days > 1 && *time == Duration::from_secs(days * DAY) {
         format!("{days}d")

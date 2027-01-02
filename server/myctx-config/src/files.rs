@@ -25,11 +25,11 @@ use crate::defaults::{
     default_s3_provider_max_part_bytes, default_true, default_upload_cutoff_bytes,
     default_upload_ttl,
 };
-use crate::duration::{deserialize_duration, parse_config_duration};
+use crate::duration::parse_config_duration;
 use crate::limits::{
     BlobBytes, ChunksPerPart, ConcurrentTransfers, DirectUploadBytes, DownloadTtl,
-    MultipartSessionTtl, OpenUploads, ProviderPartBytes, S3ConnectTimeout, S3RequestTimeout,
-    UploadCutoff, unwrap_in_const,
+    MultipartSessionTtl, OpenLinks, OpenUploads, ProviderPartBytes, S3ConnectTimeout,
+    S3RequestTimeout, UploadCutoff, UploadTtl, unwrap_in_const,
 };
 use crate::secrets::SecretSetting;
 
@@ -325,11 +325,8 @@ pub struct RawFilesConfig {
     max_direct_upload_bytes: DirectUploadBytes,
     #[serde(default = "default_download_ttl")]
     download_ttl: DownloadTtl,
-    #[serde(
-        default = "default_upload_ttl",
-        deserialize_with = "deserialize_duration"
-    )]
-    upload_ttl: Duration,
+    #[serde(default = "default_upload_ttl")]
+    upload_ttl: UploadTtl,
     #[serde(default = "default_max_inline_image_bytes")]
     max_inline_image_bytes: usize,
     #[serde(default = "default_max_concurrent_transfers")]
@@ -337,7 +334,7 @@ pub struct RawFilesConfig {
     #[serde(default = "default_allow_inline_images")]
     allow_inline_images: bool,
     #[serde(default = "default_max_capabilities")]
-    max_capabilities: usize,
+    max_capabilities: OpenLinks,
     #[serde(default = "default_upload_cutoff_bytes")]
     upload_cutoff_bytes: UploadCutoff,
     #[serde(default = "default_multipart_chunks_per_part")]
@@ -402,11 +399,11 @@ pub struct FilesConfig {
     pub max_blob_bytes: BlobBytes,
     pub max_direct_upload_bytes: DirectUploadBytes,
     pub download_ttl: DownloadTtl,
-    pub upload_ttl: Duration,
+    pub upload_ttl: UploadTtl,
     pub max_inline_image_bytes: usize,
     pub max_concurrent_transfers: ConcurrentTransfers,
     pub allow_inline_images: bool,
-    pub max_capabilities: usize,
+    pub max_capabilities: OpenLinks,
     pub upload_cutoff_bytes: UploadCutoff,
     pub multipart_chunks_per_part: ChunksPerPart,
     pub max_proxied_chunks_per_part: ChunksPerPart,

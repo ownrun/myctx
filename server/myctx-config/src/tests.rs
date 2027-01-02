@@ -2239,8 +2239,14 @@ poll_interval = "5s"
         cfg.server.db_file_statement_timeout.into_inner(),
         Duration::from_secs(45)
     );
-    assert_eq!(cfg.server.mcp_request_timeout, Duration::from_secs(45));
-    assert_eq!(cfg.server.file_request_timeout, Duration::from_secs(180));
+    assert_eq!(
+        cfg.server.mcp_request_timeout.into_inner(),
+        Duration::from_secs(45)
+    );
+    assert_eq!(
+        cfg.server.file_request_timeout.into_inner(),
+        Duration::from_secs(180)
+    );
     assert_eq!(cfg.server.trash_days, 7);
     assert_eq!(
         cfg.auth.sessions.idle_ttl.into_inner(),
@@ -2262,7 +2268,7 @@ poll_interval = "5s"
         cfg.files.download_ttl.into_inner(),
         Duration::from_secs(1_200)
     );
-    assert_eq!(cfg.files.upload_ttl, Duration::from_secs(900));
+    assert_eq!(cfg.files.upload_ttl.into_inner(), Duration::from_secs(900));
     assert_eq!(
         cfg.files.multipart_session_ttl.into_inner(),
         Duration::from_secs(172_800)
@@ -2291,6 +2297,26 @@ poll_interval = "5s"
         );
     });
 
+    Ok(())
+}
+
+/// Everything after the address would land behind it, as in `https://ctx.example.com/?a/mcp`.
+#[rstest]
+#[case("https://ctx.example.com/?a=DEMO")]
+#[case("https://ctx.example.com/?")]
+#[case("https://ctx.example.com/#DEMO")]
+#[case("https://DEMO@ctx.example.com")]
+#[case("https://:DEMO@ctx.example.com")]
+fn the_public_address_is_only_an_address(#[case] address: &str) -> Result<()> {
+    let toml = format!(
+        "[server]\npublic_base_url = \"{address}\"\n[auth.provider]\nissuer = \"https://id.example.com\"\nclient_id = \"myctx\"\n"
+    );
+    let refused = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default()).err();
+    let error = format!("{:#}", refused.context("accepted")?);
+    assert_eq!(
+        error,
+        "server.public_base_url must not have a login, a query or a fragment"
+    );
     Ok(())
 }
 
@@ -2500,6 +2526,8 @@ fn refusal(sections: &str) -> Result<String> {
 #[case("files", "multipart_chunks_per_part", &["5", "5119\nmax_proxied_chunks_per_part = 5119"], &[("4", "must be between 5 and 5119, not 4."), ("5120", "must be between 5 and 5119, not 5120.")])]
 #[case("files", "max_proxied_chunks_per_part", &["5\nmultipart_chunks_per_part = 5", "5119"], &[("4", "must be between 5 and 5119, not 4."), ("5120", "must be between 5 and 5119, not 5120.")])]
 #[case("files", "download_ttl", &["'1s'", "'1h'"], &[("'999ms'", "must be between 1s and 1h, not 999ms."), ("'1h 1s'", "must be between 1s and 1h, not 1h 1s.")])]
+#[case("files", "upload_ttl", &["'1s'", "'30d'"], &[("'0s'", "must be at least 1s, not 0s."), ("'999ms'", "must be at least 1s, not 999ms.")])]
+#[case("files", "max_capabilities", &["1"], &[("0", "must be at least 1, not 0.")])]
 #[case("files", "multipart_session_ttl", &["'1m'", "'7d'"], &[("'59s'", "must be between 1m and 7d, not 59s."), ("'7d 1s'", "must be between 1m and 7d, not 168h 1s.")])]
 #[case("auth.sessions", "idle_ttl", &["'1s'"], &[("'999ms'", "must be at least 1s, not 999ms.")])]
 #[case("auth.sessions", "fresh_auth_ttl", &["'1s'"], &[("'999ms'", "must be at least 1s, not 999ms.")])]
@@ -2533,7 +2561,10 @@ fn a_setting_has_a_limit(
 #[case("db_file_pool_connections", &["1", "12"], &[("0", "must be at least 1, not 0.")])]
 #[case("db_statement_timeout", &["'0s'", "'1ms'", "'24h'"], &[("'999us'", "must be between 1ms and 24h, or 0s for no limit, not 999µs."), ("'24h 1ms'", "must be between 1ms and 24h, or 0s for no limit, not 24h 1ms.")])]
 #[case("db_file_statement_timeout", &["'0s'", "'1ms'", "'24h'"], &[("'999us'", "must be between 1ms and 24h, or 0s for no limit, not 999µs."), ("'24h 1ms'", "must be between 1ms and 24h, or 0s for no limit, not 24h 1ms.")])]
-fn a_setting_of_the_database_has_a_limit(
+#[case("mcp_max_concurrent", &["1"], &[("0", "must be at least 1, not 0.")])]
+#[case("mcp_request_timeout", &["'1ms'"], &[("'0s'", "must be more than 0, not 0s.")])]
+#[case("file_request_timeout", &["'1ms'"], &[("'0s'", "must be more than 0, not 0s.")])]
+fn a_setting_of_the_server_has_a_limit(
     #[case] setting: &str,
     #[case] accepted: &[&str],
     #[case] refused: &[(&str, &str)],
