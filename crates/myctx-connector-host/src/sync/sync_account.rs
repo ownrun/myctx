@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_connector_api::{ConnectorError, Draft};
+use myctx_connector_api::{ConnectorError, Draft, Reason};
 use myctx_connector_imap::{FIND_NEW_TIMEOUT, Found};
 use myctx_database::auth::users::find_enabled_user;
 use myctx_database::connected_accounts::audit::ConnectedAccountAuditAction;
@@ -11,7 +11,7 @@ use myctx_database::connected_accounts::imports::{
     SyncStep, SyncedItem, add_synced_item, may_sync_files,
 };
 use myctx_database::connected_accounts::syncs::{
-    get_place, record_sync_error, record_sync_success, save_place,
+    SyncFailure, get_place, record_sync_error, record_sync_success, save_place,
 };
 use myctx_database::records::quotas::UploadTarget;
 use myctx_database::{AuthUser, Caller, ServiceError};
@@ -166,20 +166,29 @@ impl ConnectedAccountSyncEngine {
             // The connected account changed meanwhile. Do not overwrite its status.
             Err(err) if is_conflict(&err) => Err(err),
             Err(err) => {
-                let full_err = format!("{err:#}");
+                // Never repeat the server's login answer in the account, audit or worker log.
+                let full_err;
+                let (err, failure) = if login_refused(&err) {
+                    let failure = SyncFailure::LoginRefused;
+                    let safe = ConnectorError::unavailable(Reason::LoginRefused, failure.message());
+                    (safe.into(), failure)
+                } else {
+                    full_err = format!("{err:#}");
+                    (err, SyncFailure::Retry(&full_err))
+                };
                 if let Err(error) = record_sync_error(
                     &self.pools,
                     &caller,
                     connected_account.revision(),
                     connected_account.settings.sync_every,
                     connected_account.consecutive_errors,
-                    &full_err,
+                    failure,
                 )
                 .await
                 {
                     tracing::warn!(%error, "could not record sync failure");
                 }
-                let bounded_err: String = full_err.chars().take(200).collect();
+                let bounded_err: String = failure.message().chars().take(200).collect();
                 self.record_audit(
                     &caller,
                     owner_username.as_str(),
@@ -395,6 +404,15 @@ pub(super) fn turned_off() -> ConnectedAccountError {
     ConnectedAccountError::invalid("This account is turned off, or no longer there.")
 }
 
+/// Folder context can wrap the connector error. A refusal of a folder says nothing about the login.
+fn login_refused(error: &anyhow::Error) -> bool {
+    match error.downcast_ref::<ConnectorError>() {
+        Some(ConnectorError::Other(causes)) => login_refused(causes),
+        Some(ConnectorError::Unavailable(failure)) => failure.reason == Reason::LoginRefused,
+        _ => false,
+    }
+}
+
 /// For an answer, which needs the kind of an error and not where the sync was. What has no kind is an internal error.
 pub(super) fn of_sync(error: anyhow::Error) -> ConnectedAccountError {
     error
@@ -422,9 +440,23 @@ fn look_at_last_error() -> ConnectedAccountError {
 
 #[cfg(test)]
 mod tests {
-    use myctx_connector_api::Reason;
-
     use super::*;
+
+    #[test]
+    fn only_a_refused_login_stops_the_worker() {
+        let wrapped = |reason| {
+            let failure = ConnectorError::unavailable(reason, "login refused");
+            let folder = anyhow::Error::from(failure).context("fetching a folder");
+            anyhow::Error::from(ConnectorError::Other(folder)).context("sync")
+        };
+        assert!(login_refused(&wrapped(Reason::LoginRefused)));
+        [Reason::TimedOut, Reason::Tls, Reason::Other]
+            .into_iter()
+            .for_each(|reason| assert!(!login_refused(&wrapped(reason))));
+        let folder = ConnectorError::Refused("folder".into());
+        assert!(!login_refused(&folder.into()));
+        assert!(!login_refused(&anyhow::anyhow!("login refused")));
+    }
 
     #[test]
     fn a_change_of_the_account_is_found_in_each_error() {

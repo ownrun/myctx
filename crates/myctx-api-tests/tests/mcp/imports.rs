@@ -16,7 +16,8 @@ use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
 };
 use myctx_test_server::mocks::{
-    GROWING, GROWN, MAIL_WAITS, SLOW_MAIL_SERVER, STUCK, WAITING_MAIL, WAITING_MAIL_SERVER,
+    GROWING, GROWN, MAIL_WAITS, SLOW_MAIL_SERVER, STUCK, SYNC_WAITS, WAITING_MAIL,
+    WAITING_MAIL_SERVER, WAITING_SYNC,
 };
 use myctx_types::{
     ApprovalTime, ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, RecordUuid,
@@ -316,6 +317,107 @@ pub async fn a_failed_sync_points_to_the_last_error(env: &TestServer) -> Result<
         .fetch_one(&env.ephemeral_admin_pool)
         .await?;
     assert!(saved.contains("the folder is stuck"), "{saved}");
+
+    // A folder failure delays the next try. Make it due again without waiting for the timer.
+    let due = sqlx::query(
+        "UPDATE ingest.connected_accounts SET next_sync_at = NULL
+         WHERE NOT login_refused AND consecutive_errors = 1 AND next_sync_at > now()",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(due.rows_affected(), 1);
+    env.sync_engine.sync_due_connected_accounts().await?;
+    let retried: bool = sqlx::query_scalar(
+        "SELECT consecutive_errors = 2 AND next_sync_at >= last_sync_at + interval '10 minutes'
+         FROM ingest.connected_accounts",
+    )
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert!(retried);
+    Ok(())
+}
+
+pub async fn a_refused_login_stops_only_automatic_sync(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let mut mailbox = mail_payload("Home", "rejected", "auto");
+    mailbox["system"]["imap"]["settings"]["host"] = json!(WAITING_MAIL_SERVER);
+    let created = alice
+        .post_json(
+            "/api/connected-accounts",
+            mailbox.clone(),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let id = json_str(&created["connected_account"], "id")?;
+    let path = format!("/api/connected-accounts/{id}");
+    let pool = &env.ephemeral_admin_pool;
+    let sync = async || env.sync_engine.sync_due_connected_accounts().await;
+    let paused = async || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT last_error FROM ingest.connected_accounts WHERE login_refused AND enabled AND next_sync_at IS NULL",
+        )
+        .fetch_one(pool)
+        .await
+    };
+    assert!(sync().await?.is_empty());
+    let message = paused().await?;
+    assert!(message.contains("Change it in Settings"), "{message}");
+    assert!(!message.contains("unexpected mock"), "{message}");
+
+    // Neither a saved password nor typing the same one again changes the login.
+    mailbox["name"] = json!("Family");
+    for password in ["", "rejected"] {
+        mailbox["system"]["imap"]["login"]["password"] = json!(password);
+        alice
+            .put_json(&path, mailbox.clone(), StatusCode::OK)
+            .await?;
+        assert_eq!(paused().await?, message);
+    }
+    for enabled in [false, true] {
+        let saved = alice
+            .post_json(&format!("{path}/toggle"), json!({}), StatusCode::OK)
+            .await?;
+        assert_eq!(saved["enabled"], enabled);
+    }
+    let revision = async || {
+        sqlx::query_scalar::<_, String>("SELECT updated_at::text FROM ingest.connected_accounts")
+            .fetch_one(pool)
+            .await
+    };
+    let before = revision().await?;
+    assert!(sync().await?.is_empty());
+    assert_eq!(
+        revision().await?,
+        before,
+        "the worker claimed the account again"
+    );
+    assert_eq!(paused().await?, message);
+
+    // A requested sync can still reach the server. It answers only after the owner replaces the password.
+    SYNC_WAITS.store(true, Ordering::Relaxed);
+    let replace = async {
+        WAITING_SYNC.0.notified().await;
+        mailbox["system"]["imap"]["login"]["password"] = json!("super-secret-app-pw");
+        let saved = alice.put_json(&path, mailbox, StatusCode::OK).await;
+        WAITING_SYNC.1.notify_one();
+        saved
+    };
+    let account = ConnectedAccountUuid::parse(id)?;
+    let requested = Box::pin(env.sync_engine.sync_connected_account_by_id(account));
+    let (late, saved) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(requested, replace)
+    })
+    .await?;
+    saved?;
+    let late = late.err().context("the old login succeeded")?;
+    assert!(!format!("{late:#}").contains("unexpected mock"));
+    let ready: bool = sqlx::query_scalar(
+        "SELECT NOT login_refused AND last_error IS NULL AND next_sync_at IS NULL FROM ingest.connected_accounts",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert!(ready);
+    assert_eq!(sync().await?.len(), 1);
     Ok(())
 }
 
@@ -390,7 +492,7 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
         let sql = format!(
             "SELECT jsonb_build_array(
                (SELECT jsonb_agg(to_jsonb(p) - 'assistant_access' - 'changes_explained_at'
-                     - 'requests_since' - 'account_changes_explained_at') FROM ingest.{connected_account}s p),
+                     - 'requests_since' - 'account_changes_explained_at' - 'login_refused') FROM ingest.{connected_account}s p),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, part, place, updated_at)) FROM ingest.sync_places),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, external_key)) FROM ingest.email_triage),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, action, details) ORDER BY id) FROM ingest.audit_log),

@@ -12,6 +12,8 @@ use uuid::Uuid;
 use crate::db::DbPools;
 use crate::{Caller, Database, RowEntityUuid as _, RowTimestamp as _, ServiceError, from_sqlx};
 
+const REFUSED_LOGIN: &str =
+    "The mail server refused the login. Change it in Settings to resume automatic sync.";
 const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 
 /// A connected account as somebody has read it. A new claim of the sync and each change, except of what assistants may
@@ -217,10 +219,10 @@ pub async fn record_sync_success(
         "UPDATE ingest.connected_accounts
          SET last_sync_at = now(),
              last_success_at = now(),
-             next_sync_at = now() + make_interval(secs => $3),
+             next_sync_at = CASE WHEN NOT login_refused THEN now() + make_interval(secs => $3) END,
              last_sync_count = $2,
              consecutive_errors = 0,
-             last_error = NULL,
+             last_error = CASE WHEN login_refused THEN $5 END,
              updated_at = now()
          WHERE id = $1 AND enabled AND updated_at=$4",
     )
@@ -228,11 +230,28 @@ pub async fn record_sync_success(
     .bind(i32::try_from(imported_count).unwrap_or(i32::MAX))
     .bind(interval_secs)
     .bind(account.updated_at.to_sqlx())
+    .bind(REFUSED_LOGIN)
     .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
     tx.commit().await?;
     require_current_connected_account(updated.rows_affected() == 1)
+}
+
+/// A refused login stops the worker until the person changes it. Other failures only delay the next try.
+#[derive(Clone, Copy)]
+pub enum SyncFailure<'a> {
+    LoginRefused,
+    Retry(&'a str),
+}
+
+impl SyncFailure<'_> {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::LoginRefused => REFUSED_LOGIN,
+            Self::Retry(message) => message,
+        }
+    }
 }
 
 pub async fn record_sync_error(
@@ -241,17 +260,19 @@ pub async fn record_sync_error(
     account: AccountRevision,
     sync_every: Duration,
     consecutive_errors: i16,
-    error_message: &str,
+    failure: SyncFailure<'_>,
 ) -> Result<(), ServiceError> {
-    let bounded: String = error_message.chars().take(500).collect();
+    let bounded: String = failure.message().chars().take(500).collect();
     let backoff_secs = compute_error_backoff(sync_every, consecutive_errors).as_secs() as f64;
     let mut tx = pools.begin_write_tx(caller).await?;
     let updated = sqlx::query(
         "UPDATE ingest.connected_accounts
          SET last_sync_at = now(),
-             next_sync_at = now() + make_interval(secs => $3),
+             login_refused = login_refused OR $5,
+             next_sync_at = CASE WHEN NOT (login_refused OR $5) THEN now() + make_interval(secs => $3) END,
              consecutive_errors = LEAST(32767, consecutive_errors + 1)::smallint,
-             last_error = $2,
+             last_error = CASE WHEN login_refused AND NOT $5
+                               THEN left($6::text || ' Last try: ' || $2::text, 500) ELSE $2 END,
              updated_at = now()
          WHERE id = $1 AND enabled AND updated_at=$4",
     )
@@ -259,6 +280,8 @@ pub async fn record_sync_error(
     .bind(bounded)
     .bind(backoff_secs)
     .bind(account.updated_at.to_sqlx())
+    .bind(matches!(failure, SyncFailure::LoginRefused))
+    .bind(REFUSED_LOGIN)
     .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
