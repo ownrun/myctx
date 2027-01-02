@@ -80,8 +80,6 @@ pub struct DocumentListRow {
     pub file: Option<FileRow>,
 }
 
-pub const MAX_EXPIRING_FILTER_DAYS: i32 = 3_650;
-
 /// Shared retrieval window for console pagination and hybrid rank fusion.
 /// Matches the upper bound of context.search.
 pub const SEARCH_CANDIDATES: i32 = 100;
@@ -403,7 +401,9 @@ mod tests {
     use rstest::rstest;
     use sqlx::Executor as _;
 
-    use super::{SearchDocumentsQuery, lexical_with_timing, load_search_previews, split_matches};
+    use crate::search::documents::{
+        SearchDocumentsQuery, lexical_with_timing, load_search_previews, split_matches,
+    };
     use crate::search::lists::RecordFilter;
     use crate::workload::{StoreFixture, checks, with_many_records};
 
