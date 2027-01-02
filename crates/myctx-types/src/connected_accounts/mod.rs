@@ -464,7 +464,6 @@ pub enum MoveAction {
     // Back to where it was.
     Unarchive,
     // To the trash, after the person agrees.
-    #[serde(skip)]
     Delete,
 }
 

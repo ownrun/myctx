@@ -481,7 +481,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_mail",
-        description = "Move mail. `delete` asks before moving to trash. Use `request_id` only for results. After `unknown`, search first.",
+        description = "Move mail. `delete` asks before trashing. Repeat with `request_id` for results. After `unknown`, search first.",
         annotations(
             title = "Manage Mail",
             read_only_hint = false,
