@@ -1,6 +1,8 @@
 use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::circles as circles_domain;
-use myctx_database::access::circles::{CircleDetail, CircleDetailOptions, CircleSettings};
+use myctx_database::access::circles::{
+    CircleDetail, CircleDetailOptions, CircleSettings, CircleUpdate,
+};
 use myctx_database::{AuthUser, ServiceError};
 use myctx_types::{AuditReason, AuthScope, CircleName, ShortDescription};
 use rmcp::model::CallToolResult;
@@ -114,17 +116,17 @@ pub(crate) async fn manage_circle(
                 "`member` and `role` are not valid for `action: \"update\"`.",
             )?;
             let settings = CircleSettings::new(description, joint_ownership)?;
-            if let Some(action) = settings.to_confirm(&circle) {
-                change_circle(action).await?
-            } else {
-                circles_domain::update_circle(
-                    &deps.database,
-                    &caller(),
-                    circle,
-                    settings,
-                    CircleDetailOptions::ASSISTANT,
-                )
-                .await?
+            match circles_domain::update_circle(
+                &deps.database,
+                &caller(),
+                circle,
+                settings,
+                CircleDetailOptions::ASSISTANT,
+            )
+            .await?
+            {
+                CircleUpdate::Changed(circle) => circle,
+                CircleUpdate::Confirm(action) => change_circle(action).await?,
             }
         }
         ManageCircleAction::Archive | ManageCircleAction::Restore => {
