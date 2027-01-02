@@ -110,36 +110,59 @@ recipients = ["{recipient}"]
             dir.join("blobs").display()
         ),
     )?;
-    let run = |mode, command: &str, store: &str, variables: &[(&str, &str)]| {
+    let run = |mode, args: &[&str], variables: &[(&str, &str)]| {
         fs::set_permissions(&config, fs::Permissions::from_mode(mode))?;
         let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
             .env_clear()
             .env("MYCTX_CONFIG", &config)
             .envs(variables.iter().copied())
             .current_dir(dir.path())
-            .args([command, "--store", store])
+            .args(args)
             .output()?;
         anyhow::Ok((output.status.success(), format!("{output:?}")))
     };
     let old = [("MYCTX_S3_ACCESS_KEY_ID", "DEMO-key")];
+    let local = ["local-qualify", "--store", "local"];
     [
-        run(0o644, "local-qualify", "local", &[])?,
-        run(0o600, "local-qualify", "local", &old)?,
-        run(0o600, "local-qualify", "remote", &[])?,
-        run(0o600, "s3-qualify", "local", &[])?,
+        (
+            run(0o644, &local, &[])?,
+            "everybody on this machine can use the file (mode 0644)",
+        ),
+        (
+            run(0o600, &local, &old)?,
+            "MYCTX_S3_ACCESS_KEY_ID is no longer read",
+        ),
+        (
+            run(0o600, &["local-qualify", "--store", "remote"], &[])?,
+            "use `myctx s3-qualify --store remote` instead",
+        ),
+        (
+            run(0o600, &["s3-qualify", "--store", "local"], &[])?,
+            "use `myctx local-qualify --store local` instead",
+        ),
+        (
+            run(0o600, &["local-qualify", "--store", "DEMO-key"], &[])?,
+            "invalid --store",
+        ),
+        (
+            run(0o600, &["s3-qualify", "--store", "DEMO-key"], &[])?,
+            "invalid --store",
+        ),
+        (
+            run(
+                0o600,
+                &["s3-qualify", "--store", "remote", "--prefix", "DEMO?key"],
+                &[],
+            )?,
+            "invalid --prefix",
+        ),
     ]
-    .iter()
-    .zip([
-        "everybody on this machine can use the file (mode 0644)",
-        "MYCTX_S3_ACCESS_KEY_ID is no longer read",
-        "use `myctx s3-qualify --store remote` instead",
-        "use `myctx local-qualify --store local` instead",
-    ])
+    .into_iter()
     .for_each(|((passed, shown), reason)| {
         assert!(!passed && shown.contains(reason), "{shown}");
         assert!(!shown.contains("DEMO"), "{shown}");
     });
-    let (passed, shown) = run(0o600, "local-qualify", "local", &[])?;
+    let (passed, shown) = run(0o600, &local, &[])?;
     assert!(passed, "{shown}");
     Ok(())
 }
