@@ -16,7 +16,7 @@ use myctx_database::{Caller, Database, TokenHash};
 use myctx_sealing::Keys;
 use myctx_server::options::pool_options;
 use myctx_server::{ServerComponents, build_app};
-use myctx_test_server::fixtures::{TestServer, json_str};
+use myctx_test_server::fixtures::{TestServer, count_disk_blobs, json_str};
 use myctx_transfers::{
     AllowedTypes, FileStore, FileTransfers, NewUploadLink, UploadState, UploadToken,
 };
@@ -136,6 +136,12 @@ async fn only_a_wrong_upload_uses_up_a_try_of_the_link(
         })))
     };
 
+    let maximum = transfers.options().max_blob_bytes as usize;
+    let too_large = Body::from_stream(stream::iter([
+        Ok::<_, std::io::Error>(vec![b'a'; maximum]),
+        Ok(vec![b'a']),
+    ]));
+
     for (what, request, failed_attempts) in [
         ("raw, at once", raw().body(breaks_after("%PDF"))?, 0),
         (
@@ -155,13 +161,19 @@ async fn only_a_wrong_upload_uses_up_a_try_of_the_link(
             form().body(Body::from(START))?,
             2,
         ),
+        ("raw, too large", raw().body(too_large)?, 3),
     ] {
         let response = app.clone().oneshot(request).await?;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{what}");
+        let status = match what {
+            "raw, too large" => StatusCode::PAYLOAD_TOO_LARGE,
+            _ => StatusCode::BAD_REQUEST,
+        };
+        assert_eq!(response.status(), status, "{what}");
         let link = transfers.links().get_upload(&token).await?;
         let state = link.context("upload link")?.state;
         assert_eq!(state, UploadState::Idle { failed_attempts }, "{what}");
     }
+    assert_eq!(count_disk_blobs(&env.blob_dir), 0);
     Ok(())
 }
 
@@ -182,6 +194,15 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         .await?;
     let tok = upload_token(&link)?;
     let text = tok.as_ref().expose();
+    let jwt = env.alice_jwt()?;
+    let note = serde_json::json!({"space": env.alice_space, "title": "Trip", "text": "x", "reason": "test"});
+    let note = env.tool_ok(&jwt, "save_record", note).await?;
+    let on_note = serde_json::json!({"document_id": note["id"], "reason": "Upload"});
+    let on_archived = upload_token(&env.tool_ok(&jwt, "create_upload_link", on_note).await?)?;
+    sqlx::query("UPDATE context.records SET archived_at = now() WHERE id = $1::uuid")
+        .bind(json_str(&note, "id")?)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
 
     // 1. Any Origin header -> 403 Forbidden, zero CORS headers, token stays Idle
     let resp_origin = app
@@ -290,6 +311,17 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         UploadState::Idle { failed_attempts: 0 }
     );
 
+    // A link whose document is in the trash says so at once. It does not wait for a slot.
+    let gone = app
+        .clone()
+        .oneshot(
+            Request::put(format!("/u/{}/raw", on_archived.as_ref().expose()))
+                .header("x-filename", "scan.pdf")
+                .body(Body::from("hello"))?,
+        )
+        .await?;
+    assert_eq!(gone.status(), StatusCode::CONFLICT);
+
     // 6. Unknown token -> 404 Not Found, also while no slot is free. Only PostgreSQL can say that nobody made this one.
     let unknown = "a".repeat(text.len());
     let resp_unknown = app
@@ -303,10 +335,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     assert_eq!(resp_unknown.status(), StatusCode::NOT_FOUND);
     drop(held);
 
-    assert_eq!(
-        myctx_test_server::fixtures::count_disk_blobs(&env.blob_dir),
-        0
-    );
+    assert_eq!(count_disk_blobs(&env.blob_dir), 0);
     Ok(())
 }
 

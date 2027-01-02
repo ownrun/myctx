@@ -135,18 +135,9 @@ impl IncomingFile<'_> {
             let staged = self.store(start.chain(bytes), limit).await?;
             Ok((filename.into_inner(), mime_type, staged))
         };
-        let (filename, mime_type, staged) = received.await.map_err(|err| {
-            // The store counts too.
-            let too_large = matches!(
-                err,
-                TransferError::TooLarge(_) | TransferError::Store(BlobError::PayloadTooLarge(_))
-            );
-            if too_large && limit < maximum {
-                ServiceError::quota_exceeded(QuotaResource::FileBytes).into()
-            } else {
-                err
-            }
-        })?;
+        let (filename, mime_type, staged) = received
+            .await
+            .map_err(|err| quota_or_maximum(err, limit, maximum))?;
         Ok(ReceivedFile {
             filename,
             mime_type,
@@ -216,6 +207,18 @@ fn too_large(limit: u64) -> TransferError {
         "File exceeds maximum allowed size of {}.",
         format_bytes(limit)
     ))
+}
+
+/// A file that is too large, also if the store says so, is over the quota if that allows less than the server.
+fn quota_or_maximum(err: TransferError, limit: u64, maximum: u64) -> TransferError {
+    match err {
+        TransferError::TooLarge(_) | TransferError::Store(BlobError::PayloadTooLarge(_))
+            if limit < maximum =>
+        {
+            ServiceError::quota_exceeded(QuotaResource::FileBytes).into()
+        }
+        err => err,
+    }
 }
 
 /// Enough bytes to know the type, or the whole file if it is shorter.
@@ -344,6 +347,20 @@ mod tests {
         assert_eq!(file.staged().size_bytes(), 1024);
         assert_eq!(files.stored().await?, 1);
         Ok(())
+    }
+
+    #[test]
+    fn only_a_size_can_be_over_the_quota() {
+        let store = || TransferError::from(BlobError::PayloadTooLarge("store".into()));
+        let over = |err, limit| match quota_or_maximum(err, limit, 1024) {
+            TransferError::Database(err) => err.public_message() == "File storage quota exceeded.",
+            _ => false,
+        };
+        assert!(over(store(), 512));
+        assert!(over(too_large(512), 512));
+        assert!(!over(store(), 1024));
+        assert!(!over(too_large(1024), 1024));
+        assert!(!over(TransferError::Invalid("empty".into()), 512));
     }
 
     #[tokio::test]
