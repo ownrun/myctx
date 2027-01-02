@@ -2,6 +2,8 @@
 
 Why myctx is built as it is. [Contributing](../../CONTRIBUTING.md#propose-a-design) says how to propose a decision.
 
+**Proposed** &nbsp; [Erase secrets for good, and replace the key](0017-erase-and-replace-key.md)
+
 <a name="accepted-decisions"></a>
 
 | Number | Decision | Status |
