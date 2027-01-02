@@ -130,6 +130,7 @@ pub(super) fn MailDeleteForm(
                     {rows.get_value().into_iter().map(|(mail, on)| mail_row(mail, on, busy)).collect_view()}
                 </div>
                 <p aria-live="polite">{move || format!("{} selected", selected.get().len())}</p>
+                <p class="question-note">"If you deny this, this assistant cannot ask to move any mail from this mailbox to the trash for one day."</p>
                 {move || error.get().map(|message| view! { <FlashError message /> })}
                 <div class="question-actions">
                     <button type="button" class="btn btn-danger"
