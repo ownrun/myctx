@@ -71,7 +71,10 @@ fn connected_account_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> 
 }
 
 #[test]
-fn a_search_term_has_up_to_500_characters() -> Result<(), ValidationError> {
+fn a_search_term_has_up_to_500_characters() -> anyhow::Result<()> {
+    assert_eq!(SearchTerm::try_new(""), Err(SearchTermError::Empty));
+    assert_eq!(SearchTerm::try_new(" "), Err(SearchTermError::Empty));
+    assert_eq!(SearchTerm::try_new(" x ")?.as_str(), "x");
     let term = SearchTerm::of_field("query", Some("  lease "))?;
     assert_eq!(term.as_ref().map(SearchTerm::as_str), Some("lease"));
     assert_eq!(format!("{term:?}"), "Some([REDACTED])");

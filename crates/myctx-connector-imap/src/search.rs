@@ -172,7 +172,7 @@ mod tests {
         let req = ImapSearchRequest {
             folder: Some(ImapFolder::try_new("INBOX")?),
             query: Some(SearchTerm::try_new(r#"quote "here" \ slash"#)?),
-            from: Some(SearchTerm::try_new("billing@irs.gov")?),
+            from: Some(SearchTerm::try_new("billing@tax.example")?),
             since: Some(jiff::civil::date(2026, 1, 5)),
             before: Some(jiff::civil::date(2026, 12, 31)),
             before_uid: None,
@@ -180,7 +180,7 @@ mod tests {
         };
         assert_eq!(
             build_imap_search_query(&req, false)?,
-            r#"FROM "billing@irs.gov" TEXT "quote \"here\" \\ slash" SINCE 05-Jan-2026 BEFORE 31-Dec-2026"#
+            r#"FROM "billing@tax.example" TEXT "quote \"here\" \\ slash" SINCE 05-Jan-2026 BEFORE 31-Dec-2026"#
         );
 
         // 3. UTF-8 non-ASCII query uses CHARSET UTF-8 + LITERAL+ when supported, errors when not
