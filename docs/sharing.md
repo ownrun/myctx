@@ -177,7 +177,7 @@ This changes nothing for people. Everyone you shared the record with can open it
 
 Assistants still find it by title or filename, tags and prefix, and see with whom it is shared and what it is linked to. They do not see the text or description, and a search among your records does not show that the text matches. **Keep passwords, codes and numbers out of titles, filenames, tags and the notes on links.** Marking a record cannot take back copies or answers that someone has already.
 
-Files on a sensitive document are separate, so mark them too. A new file that an assistant uploads or imports to a sensitive document becomes sensitive. Attaching an existing file does not change it. Marking a record removes its [search aliases](using.md#find-a-source), and for good the saved text of PDFs and scans, also that of earlier versions.
+Files on a sensitive document are separate, so mark them too. A new file that an assistant uploads or imports to a sensitive document becomes sensitive. Attaching an existing file does not change it. Each record you mark loses its [search aliases](using.md#find-a-source) for good, and all assistant approvals for it end. The saved text of PDFs and scans is deleted for good, also that of earlier versions.
 
 If the record came from your mailbox or Paperless, an assistant also has to ask before it opens or imports the original there. A search there still finds it, also by a word in its text, and shows its sender, subject or title. This has [some limits](permissions.md#mail-and-paperless-sources). If the original must stay private, connect the mailbox or server only while you need it.
 
@@ -194,7 +194,7 @@ Ask your assistant to use the record. It returns a link with a question, such as
 
 Untick a record to deny it. After a denial the assistant cannot ask about that record again for one day, also not to share or change it, unless you choose **Let it ask again** on its page. That ends everything you did not allow it. Then tell the assistant to go on. An approval covers the whole record, also after it changes. If the assistant may edit it, it can also bring back an earlier version, which everybody with access can then read. An approval never lets the assistant share, move or delete the record.
 
-An approval ends when its time is over, when you end it, when you lose access to the record or limit the assistant to others, and when the record is deleted. It goes on while a record is archived. The [permissions reference](permissions.md#approvals) has every rule.
+An approval ends when its time is over, when you end it, when you lose access to the record or limit the assistant to others, or when the record is [marked as sensitive](#sensitive) or deleted. It goes on while a record is archived. The [permissions reference](permissions.md#approvals) has every rule.
 
 An assistant also asks this way for ordinary records if its [level](#agent-access) is too low.
 

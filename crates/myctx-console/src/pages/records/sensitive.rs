@@ -152,7 +152,7 @@ pub(crate) fn SensitiveDialog(
                 };
                 ConfirmDialogSpec {
                     title: format!("Mark {} as sensitive?", record.title),
-                    body: format!("Assistants then have to ask you before they read it. This permanently removes its search aliases and ends all assistant approvals for it. People it is shared with can still open it. The database keeps the text encrypted, so nobody finds it by its text any more, only by its title and tags. Whoever runs this server can read it.{lost}"),
+                    body: format!("Assistants then have to ask you before they read it. Each document or file you mark loses its search aliases for good. All assistant approvals for it end. People it is shared with can still open it. The database keeps the text encrypted, so nobody finds it by its text any more, only by its title and tags. Whoever runs this server can read it.{lost}"),
                     confirm_label: "Mark as sensitive".to_string(),
                     danger: false,
                 }

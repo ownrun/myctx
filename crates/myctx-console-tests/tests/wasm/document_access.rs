@@ -723,12 +723,10 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
         .get_by_text("Whoever runs this server can read it.")
         .wait_for()
         .await?;
-    dialog
-        .get_by_text(
-            "This permanently removes its search aliases and ends all assistant approvals for it.",
-        )
-        .wait_for()
-        .await?;
+    let consequences = dialog.get_by_text(
+        "Each document or file you mark loses its search aliases for good. All assistant approvals for it end.",
+    );
+    consequences.wait_for().await?;
     page.screenshots("access-sensitive").await?;
     // Only a file can lose text, so the warning comes with the tick.
     let lost = dialog.get_by_text(
@@ -769,6 +767,7 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
         .await?;
     dialog.get_by_label("policy.pdf").check().await?;
     lost.wait_for().await?;
+    consequences.wait_for().await?;
     page.eval_json(&format!(
         "['{DOC}', '{POLICY}', '{CODES}'].forEach(id => sessionStorage.setItem(`lc_doc_draft:{ALICE_USER_UUID}:${{id}}`, 'text'))"
     ))
