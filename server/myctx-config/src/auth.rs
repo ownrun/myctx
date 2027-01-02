@@ -740,18 +740,18 @@ pub fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
 
     let mut seen_ids = HashSet::with_capacity(providers.len());
     let mut seen_issuers = HashSet::with_capacity(providers.len());
-    providers.iter().try_for_each(|provider| {
-        if !seen_ids.insert(provider.id.clone()) {
-            anyhow::bail!("duplicate OIDC provider id: {}", provider.id);
-        }
-        if !seen_issuers.insert(provider.issuer_trimmed().to_string()) {
-            anyhow::bail!(
-                "duplicate OIDC provider issuer: {}",
-                provider.issuer_trimmed()
-            );
-        }
-        anyhow::Ok(())
-    })?;
+    providers
+        .iter()
+        .enumerate()
+        .try_for_each(|(index, provider)| {
+            if !seen_ids.insert(provider.id.clone()) {
+                anyhow::bail!("auth.providers[{index}] has the id of an earlier provider");
+            }
+            if !seen_issuers.insert(provider.issuer_trimmed().to_string()) {
+                anyhow::bail!("auth.providers[{index}] has the issuer of an earlier provider");
+            }
+            anyhow::Ok(())
+        })?;
 
     let external_as = validate_and_build_external_as(raw.external_as, &providers)?;
     let sessions = validate_sessions_config(raw.sessions)?;

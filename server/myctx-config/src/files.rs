@@ -675,16 +675,14 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
     // 1. Global store_id uniqueness across ALL encrypted stores (LocalEncrypted + S3Encrypted).
     let mut seen_store_ids: HashMap<StoreId, &StoreName> = HashMap::new();
     let mut s3_entries: Vec<(&StoreName, &S3StoreConfig, &str)> = Vec::new();
-    let mut local_entries: Vec<(&StoreName, &Path, PathBuf)> = Vec::new();
+    let mut local_entries: Vec<(&StoreName, PathBuf)> = Vec::new();
 
     stores.iter().try_for_each(|(name, cfg)| {
         if let Some(enc) = cfg.encryption()
             && let Some(store_id) = enc.store_id
             && let Some(prev) = seen_store_ids.insert(store_id, name)
         {
-            anyhow::bail!(
-                "duplicate encryption.store_id ({store_id}) shared by stores {prev:?} and {name:?}"
-            );
+            anyhow::bail!("duplicate encryption.store_id shared by stores {prev:?} and {name:?}");
         }
 
         match cfg {
@@ -693,11 +691,11 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
             }
             StoreConfig::LocalPlaintext(local) => {
                 let resolved = resolve_local_path_for_overlap(&local.blob_dir);
-                local_entries.push((name, local.blob_dir.as_path(), resolved));
+                local_entries.push((name, resolved));
             }
             StoreConfig::LocalEncrypted(local) => {
                 let resolved = resolve_local_path_for_overlap(&local.blob_dir);
-                local_entries.push((name, local.blob_dir.as_path(), resolved));
+                local_entries.push((name, resolved));
             }
         }
         anyhow::Ok(())
@@ -710,29 +708,17 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
                 && s3_a.bucket == s3_b.bucket
                 && prefixes_overlap(&s3_a.prefix, &s3_b.prefix)
             {
-                anyhow::bail!(
-                    "S3 stores {name_a:?} (prefix {:?}) and {name_b:?} (prefix {:?}) have overlapping physical namespaces on endpoint {} bucket {}",
-                    s3_a.prefix.as_str(),
-                    s3_b.prefix.as_str(),
-                    endpoint_a,
-                    s3_a.bucket
-                );
+                anyhow::bail!("the S3 stores {name_a:?} and {name_b:?} have the same endpoint and bucket, and equal or nested prefixes");
             }
             anyhow::Ok(())
         })
     })?;
 
     // 3. Local directory overlap check across all LocalPlaintext and LocalEncrypted stores.
-    local_entries.iter().enumerate().try_for_each(|(idx, (name_a, raw_a, resolved_a))| {
-        local_entries[idx + 1..].iter().try_for_each(|(name_b, raw_b, resolved_b)| {
+    local_entries.iter().enumerate().try_for_each(|(idx, (name_a, resolved_a))| {
+        local_entries[idx + 1..].iter().try_for_each(|(name_b, resolved_b)| {
             if local_paths_overlap(resolved_a, resolved_b) {
-                anyhow::bail!(
-                    "local stores {name_a:?} ({}) and {name_b:?} ({}) have equal or nested blob_dir paths (resolved: {} and {})",
-                    raw_a.display(),
-                    raw_b.display(),
-                    resolved_a.display(),
-                    resolved_b.display(),
-                );
+                anyhow::bail!("the local stores {name_a:?} and {name_b:?} have equal or nested blob_dir paths, after following symlinks");
             }
             anyhow::Ok(())
         })

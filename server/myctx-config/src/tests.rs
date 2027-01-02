@@ -1339,6 +1339,13 @@ default_store = "store_a"
     ));
     let res = Config::from_toml_and_secrets(&toml, store_test_secrets(&["store_a", "store_b"])?);
     assert_eq!(res.is_ok(), allowed, "unexpected result: {res:?}");
+    if let Err(error) = res {
+        let shown = format!("{error:#}");
+        assert!(
+            !shown.contains("example.com") && !shown.contains("bkt"),
+            "{shown}"
+        );
+    }
     Ok(())
 }
 
@@ -1974,6 +1981,10 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
         );
         anyhow::Ok(())
     })?;
+
+    let same = two_local_toml("/tmp/DEMO", &id_a, "/tmp/DEMO/child", &id_b);
+    let same = Config::from_toml_and_secrets(&same, store_test_secrets(&["enc_a", "enc_b"])?);
+    refused_without_the_secret(same, "equal or nested blob_dir")?;
 
     // 4. LocalPlaintext + LocalEncrypted overlap rejected (equal & nested)
     let cas_overlap = wrap_files_toml(&format!(
@@ -2634,6 +2645,42 @@ fn the_id_and_the_folder_of_an_encrypted_store_are_not_shown() -> Result<()> {
     )?;
     let folder = "files.stores.local_enc.blob_dir must be an absolute path";
     refused_without_the_secret(load("DEMO", &id), folder)
+}
+
+#[rstest]
+#[case(
+    "https://one.example.com",
+    "auth.providers[1] has the id of an earlier provider"
+)]
+#[case(
+    "https://two.example.com/DEMO",
+    "auth.providers[1] has the issuer of an earlier provider"
+)]
+fn two_equal_providers_are_named_by_their_place(
+    #[case] first: &str,
+    #[case] reason: &str,
+) -> Result<()> {
+    let id = if first.contains("one") {
+        "demo"
+    } else {
+        "other"
+    };
+    let toml = format!(
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[[auth.providers]]
+id = "{id}"
+issuer = "{first}"
+client_id = "myctx"
+[[auth.providers]]
+id = "demo"
+issuer = "https://two.example.com/DEMO"
+client_id = "myctx"
+"#
+    );
+    let loaded = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default());
+    refused_without_the_secret(loaded, reason)
 }
 
 /// What the administrator sees when the server does not start.
