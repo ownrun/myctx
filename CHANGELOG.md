@@ -5,7 +5,7 @@
 **Read [Upgrade from v0.2.0](#upgrade-from-v020) before starting the new version.** The database roles and several settings have new names. If your v0.2.0 stack uses `latest`, pin the image until you upgrade. In the standalone stack set `MYCTX_IMAGE=ghcr.io/ownrun/myctx:v0.2.0` in `.env`. In a template that names the image directly, replace `latest` with `v0.2.0`.
 
 - **Stop the old `gc` service or timer before starting the new worker.** The worker cleans up daily as `myctx_runtime`. `gc --daily` is retired. `gc --only trash` requires an explicit runtime URL. To defer daily collection set `clean_up = false` under `[worker]` on every worker.
-- **Pair your backup job after migration and before starting the worker.** Follow [the new procedure](docs/operations/backup-and-restore.md#back-up-the-instance). Maintenance, backups and file moves share one database claim. `myctx db maintenance status` shows unconfirmed deletions. Moves always verify the new copy. Remove `--no-verify` from scripts.
+- **If you use the restic script, pair it after migration and before starting the worker.** Follow [the new procedure](docs/operations/backup-and-restore.md#back-up-the-instance). Maintenance, backups and file moves share one database claim. `myctx db maintenance status` shows unconfirmed deletions. Moves always verify the new copy. Remove `--no-verify` from scripts.
 - **The [restic backup script](docs/operations/backup-and-restore.md#back-up-the-instance) now needs `jq`.** Restore and prune only snapshots tagged `myctx-complete`. A failed backup can leave a partial snapshot. Older backups stay outside automatic retention. See [how to select a backup](docs/operations/backup-and-restore.md#restore-a-backup).
 - **[Rename the database roles](#upgrade-from-v020) before migrating.** Keep the `context` database and schema. The runtime login must connect directly and may neither inherit nor grant the request role.
 - **Replace `DATABASE_URL`, `DATABASE_URL_FILE` and `--database-url`** with [`MYCTX_DATABASE_URL` or `MYCTX_DATABASE_URL_FILE`](docs/server-installation.md#database-connections). Set just one for each owner command. Services default to `server.db_url`. Keep that address in store settings so myctx can check the destination before using an override. Bootstrap keeps its own password settings.
@@ -268,9 +268,11 @@
 
 ### Upgrade from v0.2.0
 
-1. Plan the upgrade together for all databases that use the same roles. Read the steps below for your setup, quotas and archived files before stopping v0.2.0. Save the old settings and service units.
-2. Stop the server, workers and scheduled jobs. Wait for backups and deletions to finish. Stop all other clients and leave PostgreSQL running. With the old Compose file run `docker compose rm -sf gc`. On Railway remove the old `gc` job. On a host disable and stop `myctx-gc.timer` and remove it and `myctx-gc.service`.
-3. With v0.2.0 run `myctx db check` as `context`. Make and verify a [backup with v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/backup-and-restore.md#back-up-the-instance). Keep the services and clean-up stopped. With `docker-compose.yml` run `docker compose run --rm --no-deps -T myctx backup-manifest` in place of the guide's `docker compose exec -T myctx myctx backup-manifest`, which needs a running server container.
+1. Plan the upgrade together for all databases that use the same roles. Read the steps below for your setup, quotas and archived files before stopping v0.2.0. Save the old settings and service units. On Railway save the service variables separately and pin `myctx`, `bootstrap` and `gc` to `v0.2.0` before any redeploy.
+2. Stop the server, workers and scheduled jobs. Wait for backups and deletions to finish. Stop all other clients and leave PostgreSQL running. With the old Compose file run `docker compose rm -sf gc`. On Railway stop `myctx` and `gc`, then remove `gc`. Keep both volumes. On a host disable and stop `myctx-gc.timer` and remove it and `myctx-gc.service`.
+3. **On Railway**, use the [Backups tab](https://docs.railway.com/volumes/backups) of both `postgres` and `myctx` to back up their volumes. Check the backups in isolation. If you restore into new services, the copies inherit the original variables. Before starting a copy, check that it cannot reach the original database or other live services.
+
+   **With Compose or on a host**, use v0.2.0 to run `myctx db check` as `context`. Make and verify a [backup with v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/backup-and-restore.md#back-up-the-instance). Keep the services and clean-up stopped. With `docker-compose.yml` run `docker compose run --rm --no-deps -T myctx backup-manifest` in place of the guide's `docker compose exec -T myctx myctx backup-manifest`, which needs a running server container.
 4. Check that all three old roles exist and none of the new names are taken. As a separate cluster administrator, [rename the roles](docs/decisions/0026-clean-up-in-the-worker.md#62-rename-the-roles) in a maintenance database. With Compose, run this from the stack directory, even without a checkout.
 
    ```sh
@@ -282,6 +284,8 @@
    COMMIT;
    SQL
    ```
+
+   **On Railway**, open a [shell in the running `postgres` service](https://docs.railway.com/cli/ssh) in the right project and environment. In `psql` connect to the `postgres` database as the administrator and run just the SQL from `BEGIN` through `COMMIT`. You do not need a public database address.
 
    With another setup, run the same SQL in the administrator's session. Keep the database and schema named `context`.
 5. Install the new version without starting the services. Change the pinned image to the new version. Update the settings and keys below, the login names in jobs and authentication rules, and the system accounts or peer mappings. Reload changed rules. PostgreSQL clears MD5 passwords on rename, so replace those before connecting.
@@ -296,7 +300,9 @@
    ```
 
 6. Follow the [database steps of the upgrade](docs/operations.md#upgrade). For manual installations, apply the output of `myctx db setup-sql` as the administrator before migrating and checking as `myctx_owner`. For installations made with `db bootstrap`, the setup job migrates and checks the database.
-7. Run `myctx doctor` as `myctx_runtime`. After the checks pass, [pair the backup job](docs/operations/backup-and-restore.md#back-up-the-instance). Keep the owner credentials out of the server and worker.
+
+   On Railway update `bootstrap` and `myctx` to the same image. Change their [database settings](#database-address-in-the-config) and [keys](#new-names-of-the-keys). Update any references in `myctx` to renamed variables in `bootstrap`. Keep `CONTEXT_OWNER_PASSWORD` and `MYCTX_MCP_PASSWORD`. Wait for `bootstrap` to finish successfully before starting `myctx` with its worker.
+7. Run `myctx doctor` as `myctx_runtime`. Keep the owner credentials out of the server and worker. If you use the restic script, [pair the backup job](docs/operations/backup-and-restore.md#back-up-the-instance) after the checks pass. Pairing needs a config file on disk. Skip it for Railway volume backups.
 8. Start the server and worker. The first clean-up can start immediately.
 
 <a name="database-address-in-the-config"></a>
@@ -315,7 +321,7 @@
 
    - **Docker Compose:** copy the address from `secrets/db_url` with the new login. In `secrets/owner_url` change the login from `context` to `myctx_owner`. Use the new `docker-compose.yml` and remove `secrets/db_url`.
    - **Standalone stack, Coolify and Dokploy:** there is no file to protect. The settings are in the Compose file under `MYCTX_CONFIG_TOML`. Move the address from `MYCTX_DB_URL` there with the login `myctx_runtime`. Keep `${...}` and put the address in quotes. Use the new Compose file for the setup job too.
-   - **Railway:** the same, in the variable `MYCTX_CONFIG_TOML` of the service `myctx`.
+   - **Railway:** in the `myctx` service move the address from `MYCTX_DB_URL` into `[server]` as `db_url` in `MYCTX_CONFIG_TOML`. Use the login `myctx_runtime` and keep the [variable references](self-hosting/installer/providers/railway/inline.toml). Remove `MYCTX_DB_URL`.
    - **Host:** the address is in `myctx.service`, and in `myctx-worker.service` if you have a worker. A `%` has to be written twice there, so write each `%%` as one `%` in `config.toml`. Take the lines with `MYCTX_DB_URL` and `MYCTX_DB_URL_FILE` out of both units and out of `/etc/myctx/env`, delete the file if there was one, and run `sudo systemctl daemon-reload`.
 
 <a name="embeddings-in-the-config"></a>
