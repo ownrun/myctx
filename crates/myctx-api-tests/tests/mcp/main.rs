@@ -379,6 +379,24 @@ async fn a_whole_thread() -> Result<()> {
 }
 
 #[tokio::test]
+async fn only_the_selected_mails_move_once() -> Result<()> {
+    with_server(async |env| mail_changes::only_the_selected_mails_move_once(env).await).await
+}
+
+#[tokio::test]
+async fn a_denial_covers_the_mailbox() -> Result<()> {
+    with_server(async |env| mail_changes::a_denial_covers_the_mailbox(env).await).await
+}
+
+#[tokio::test]
+async fn a_mailbox_without_a_trash_folder_needs_a_manual_move() -> Result<()> {
+    with_server(async |env| {
+        mail_changes::a_mailbox_without_a_trash_folder_needs_a_manual_move(env).await
+    })
+    .await
+}
+
+#[tokio::test]
 async fn mails_go_to_the_archive_and_back() -> Result<()> {
     with_server(async |env| mail_changes::mails_go_to_the_archive_and_back(env).await).await
 }
