@@ -1,6 +1,6 @@
 # Give assistants one search, and say what is slow
 
-**Accepted.** The [first two steps](#building) are built.
+**Accepted.** The [six steps](#building) are built. Before release, `manage_mail` with `delete` still needs the [assistant check](0022-connected-accounts.md#building).
 
 [Decision](#decision) | [Risks](#risks) | [Alternatives](#alternatives) | [Building it](#building)
 
@@ -84,7 +84,7 @@ Each step is a pull request of its own:
 3. `get_connected_item` with `thread`. This is built.
 4. `manage_mail` with `archive` and `unarchive`. This is built.
 5. `save_mail_draft`. This is built. Until `create_upload_link` goes away there are 19 tools.
-6. `manage_mail` with `delete`. This is built.
+6. `manage_mail` with `delete`.
 
 Finding a card by its kind, and `upload_file` with the link, are pull requests apart, at any time.
 
