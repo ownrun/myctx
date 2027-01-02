@@ -1172,6 +1172,24 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
         env.tool_err(&jwt, "import_connected_items", wrong, "INVALID_INPUT")
             .await?;
     }
+    let of_console = |indices: Value| json!({ "items": [mail(&connected_account, 101)], "save_files": false, "attachment_indices": indices });
+    let refused = alice
+        .post_json(IMPORT, of_console(json!([0])), StatusCode::BAD_REQUEST)
+        .await?;
+    let message = json_str(&refused["error"], "message")?;
+    assert!(message.contains("`save_files: false`"), "{message}");
+    // The console sends this if the person chose none of the files.
+    let imported = alice
+        .post_json(IMPORT, of_console(json!([])), StatusCode::OK)
+        .await?;
+    assert_eq!(imported["outcome"], "created");
+    assert_eq!(imported["file_ids"], json!([]));
+    // Use a different mail with a PDF so the assistant has to create its own copy.
+    let mut none = import(208, json!([]));
+    none["save_files"] = json!(false);
+    let imported = env.tool_ok(&jwt, "import_connected_items", none).await?;
+    assert_eq!(imported["outcome"], "created");
+    assert_eq!(imported["file_ids"], json!([]));
     let imported = env
         .tool_ok(&jwt, "import_connected_items", import(202, json!([])))
         .await?;

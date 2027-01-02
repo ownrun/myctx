@@ -245,18 +245,11 @@ fn an_import_is_checked() -> anyhow::Result<()> {
     assert_eq!(options.tags, ["italy", "travel"]);
     assert_eq!(options.reason.as_str(), "Import flight ticket");
     assert_eq!(full.files, Some(false));
-    assert_eq!(full.only_files, Some(vec![0, 1, 2]));
+    assert_eq!(full.only_files, Some(vec![2, 0, 2, 1]));
     let link = options.link.as_ref().context("missing import link")?;
     assert_eq!(link.to_id, target);
     assert_eq!(link.relation.as_str(), "evidence_for");
     assert_eq!(link.note.as_str(), "Ticket PDF");
-
-    let indices = |indices: Vec<usize>| {
-        import(serde_json::json!({ "attachment_indices": indices })).map(|req| req.only_files)
-    };
-    assert_eq!(indices(vec![])?, Some(vec![]));
-    assert_eq!(indices((0..64).collect())?.map(|all| all.len()), Some(64));
-    assert!(indices(vec![0; 65]).is_err());
 
     [
         // A note or relation needs something to link to.

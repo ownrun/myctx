@@ -17,7 +17,6 @@ const MAX_EMAIL_FEED_LIMIT: usize = 100;
 const DEFAULT_EMAIL_PREVIEW_BODY_CHARS: usize = 20_000;
 const MIN_EMAIL_PREVIEW_BODY_CHARS: usize = 100;
 const MAX_EMAIL_PREVIEW_BODY_CHARS: usize = 50_000;
-const MAX_EMAIL_IMPORT_ATTACHMENT_INDICES: usize = 64;
 const DEFAULT_IMPORT_REASON: &str = "Import from a connected account in the console";
 
 pub fn parse_item_search(payload: ItemSearchPayload) -> Result<EmailFeedRequest, ServiceError> {
@@ -43,17 +42,6 @@ pub fn parse_item_search(payload: ItemSearchPayload) -> Result<EmailFeedRequest,
     })
 }
 
-fn normalize_attachment_indices(mut indices: Vec<usize>) -> Result<Vec<usize>, ServiceError> {
-    if indices.len() > MAX_EMAIL_IMPORT_ATTACHMENT_INDICES {
-        return Err(ServiceError::Invalid(format!(
-            "Too many `attachment_indices`: maximum is {MAX_EMAIL_IMPORT_ATTACHMENT_INDICES}."
-        )));
-    }
-    indices.sort_unstable();
-    indices.dedup();
-    Ok(indices)
-}
-
 pub fn parse_item_import(payload: ItemImportPayload) -> Result<ImportRequest, ServiceError> {
     Ok(ImportRequest {
         items: payload.items,
@@ -73,10 +61,7 @@ pub fn parse_item_import(payload: ItemImportPayload) -> Result<ImportRequest, Se
             },
         },
         files: payload.save_files,
-        only_files: payload
-            .attachment_indices
-            .map(normalize_attachment_indices)
-            .transpose()?,
+        only_files: payload.attachment_indices,
     })
 }
 
