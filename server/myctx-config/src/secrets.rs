@@ -229,3 +229,244 @@ pub(crate) fn find_all_store_identities(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use myctx_age_keys::new_identity;
+    use myctx_types::StoreId;
+    use rstest::rstest;
+
+    use super::*;
+    use crate::Config;
+    use crate::fixtures::{
+        encrypted_stores, local_enc_store_block, public_keys, secret_file, store_test_secrets,
+        wrap_files_toml,
+    };
+
+    #[test]
+    fn a_store_has_its_own_private_keys_before_the_shared_ones() -> anyhow::Result<()> {
+        let myb2 = StoreName::try_new("myb2")?;
+        let my_r2 = StoreName::try_new("my_r2")?;
+
+        let dir = tempfile::tempdir()?;
+        let (b2_private, b2_public) = new_identity()?;
+        let (shared_private, shared_public) = new_identity()?;
+        let b2_id = secret_file(&dir, "b2_id", b2_private.as_ref().expose())?;
+        let shared_id = secret_file(&dir, "shared_id", shared_private.as_ref().expose())?;
+        let env_map: HashMap<&str, &str> = HashMap::from([
+            ("MYCTX_STORE_MYB2_IDENTITIES_FILE", b2_id.as_str()),
+            ("MYCTX_STORE_MYB2_IDENTITIES", "inline-id-loses"),
+            ("MYCTX_BLOBS_IDENTITIES_FILE", shared_id.as_str()),
+        ]);
+        let lookup = |k: &str| env_map.get(k).map(|v| (*v).to_string());
+
+        let secrets = RuntimeSecrets {
+            store_identities: find_all_store_identities(
+                &encrypted_stores(&[&myb2, &my_r2]),
+                &lookup,
+            )?,
+            ..Default::default()
+        };
+        assert_eq!(public_keys(secrets.store_identities(&myb2))?, [b2_public]);
+        assert_eq!(
+            public_keys(secrets.store_identities(&my_r2))?,
+            [shared_public]
+        );
+
+        let shown = format!("{secrets:?}");
+        assert!(shown.contains("myb2"), "{shown}");
+        [&b2_private, &shared_private]
+            .into_iter()
+            .for_each(|private| assert!(!shown.contains(private.as_ref().expose()), "{shown}"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[rstest]
+    #[case::main_key("MYCTX_MAIN_KEY_FILE")]
+    #[case::store_keys("MYCTX_STORE_MYB2_IDENTITIES_FILE")]
+    #[case::shared_store_keys("MYCTX_BLOBS_IDENTITIES_FILE")]
+    fn a_secret_that_others_can_read_is_refused_at_the_start(#[case] variable: &str) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir()?;
+        let (private, _public) = new_identity()?;
+        let secret = private.as_ref().expose();
+        let path = secret_file(&dir, "secret", secret)?;
+        let encrypted = encrypted_stores(&[&StoreName::try_new("myb2")?]);
+        let load = || {
+            load_runtime_secrets_with(&encrypted, |name| (name == variable).then(|| path.clone()))
+        };
+        load()?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+        let error = load()
+            .err()
+            .context("a file that others can read was used")?;
+        let shown = format!("{error:#}");
+        assert!(
+            shown.contains(variable) && !shown.contains(&path),
+            "{shown}"
+        );
+        assert!(shown.contains("0444") && shown.contains("0600"), "{shown}");
+        assert!(!shown.contains(secret), "{shown}");
+        Ok(())
+    }
+
+    /// Without this, a server with the old setting would say that it has no key.
+    #[rstest]
+    #[case::key("MYCTX_SERVER_KEY", "MYCTX_MAIN_KEY")]
+    #[case::file("MYCTX_SERVER_KEY_FILE", "MYCTX_MAIN_KEY_FILE")]
+    fn the_old_name_of_the_main_key_is_refused(#[case] old: &str, #[case] new: &str) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ((old_key, _), (new_key, new_public)) = (new_identity()?, new_identity()?);
+        let value = |name: &str, key: &str| -> Result<String> {
+            if new.ends_with("_FILE") {
+                secret_file(&dir, name, key)
+            } else {
+                Ok(key.to_owned())
+            }
+        };
+        let old_value = value("old", old_key.as_ref().expose())?;
+        let new_value = value("new", new_key.as_ref().expose())?;
+        let load = |settings: &[(&str, &str)]| {
+            load_runtime_secrets_with(&BTreeMap::new(), |asked| {
+                settings
+                    .iter()
+                    .find(|(name, _)| *name == asked)
+                    .map(|(_, value)| (*value).to_owned())
+            })
+        };
+        let old = (old, old_value.as_str());
+        // Compose passes on a setting that is not in `.env` as an empty one.
+        [&[old][..], &[old, (new, "")]]
+            .into_iter()
+            .try_for_each(|settings| {
+                let error = load(settings).err().context("the old name was accepted")?;
+                let shown = format!("{error:#}");
+                assert!(
+                    shown.contains(&format!("{} has a new name: {new}.", old.0)),
+                    "{shown}"
+                );
+                assert!(!shown.contains(old_key.as_ref().expose()), "{shown}");
+                anyhow::Ok(())
+            })?;
+        let both = load(&[old, (new, &new_value)])?;
+        let main_key = both.main_key.context("no main key")?;
+        assert_eq!(main_key.recipients()?, [new_public]);
+        assert!(load(&[])?.main_key.is_none());
+        Ok(())
+    }
+
+    /// The container setups always name a file, also if the person has set a key.
+    #[test]
+    fn a_main_key_that_a_person_sets_counts_before_the_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ((in_file, file_public), (set, set_public)) = (new_identity()?, new_identity()?);
+        let file = secret_file(&dir, "main_key", in_file.as_ref().expose())?;
+        let missing = dir.path().join("missing").display().to_string();
+        let set = set.as_ref().expose();
+        let settings = |value: &str, file: &str| {
+            let (value, file) = (value.to_owned(), file.to_owned());
+            move |name: &str| match name {
+                "MYCTX_MAIN_KEY" => Some(value.clone()),
+                "MYCTX_MAIN_KEY_FILE" => Some(file.clone()),
+                _ => None,
+            }
+        };
+        // Compose passes on a setting that is not in `.env` as an empty one.
+        [
+            (set, &file, Some(&set_public), false),
+            (set, &missing, Some(&set_public), false),
+            ("", &file, Some(&file_public), false),
+            ("", &missing, None, true),
+            // Tests run in the folder of the crate. This file has no key, but the relative path to it is fine.
+            ("", &"Cargo.toml".to_owned(), None, false),
+        ]
+        .into_iter()
+        .try_for_each(|(value, file, public, is_missing)| {
+            let lookup = settings(value, file);
+            let found = missing_main_key_file_with(&lookup)?;
+            assert_eq!(found, is_missing.then(|| PathBuf::from(file)));
+            let key = find_main_key(&lookup);
+            match public {
+                Some(public) => {
+                    let key = key?.context("no main key")?;
+                    assert_eq!(key.recipients()?, std::slice::from_ref(public));
+                }
+                None => assert!(key.is_err()),
+            }
+            anyhow::Ok(())
+        })
+    }
+
+    /// `myctx db migrate` shows the path of a missing file or makes it, so it must not get the key itself.
+    #[test]
+    fn a_main_key_in_place_of_its_file_is_not_shown() -> Result<()> {
+        let (key, _) = new_identity()?;
+        let key = key.as_ref().expose();
+        let lookup = |name: &str| (name == "MYCTX_MAIN_KEY_FILE").then(|| key.to_owned());
+        let errors = [
+            missing_main_key_file_with(&lookup).err(),
+            find_main_key(&lookup).err(),
+        ];
+        errors.into_iter().try_for_each(|err| {
+            let err = format!("{:#}", err.context("it took the key for a path")?);
+            assert!(
+                err.contains("MYCTX_MAIN_KEY_FILE"),
+                "the setting is not named"
+            );
+            assert!(!err.contains(key), "the error shows the key");
+            anyhow::Ok(())
+        })
+    }
+
+    /// `takes_old` is whether a classical key is enough. No key takes a text that is not a key.
+    #[rstest]
+    #[case::main_key("MYCTX_MAIN_KEY", "legacy-read-only", false)]
+    #[case::new_store("MYCTX_STORE_LOCAL_ENC_IDENTITIES", "pq-required", false)]
+    #[case::all_stores("MYCTX_BLOBS_IDENTITIES", "pq-required", false)]
+    #[case::old_store("MYCTX_STORE_LOCAL_ENC_IDENTITIES", "legacy-read-only", true)]
+    fn a_wrong_private_key_is_refused_at_the_start(
+        #[case] variable: &str,
+        #[case] policy: &str,
+        #[case] takes_old: bool,
+    ) -> Result<()> {
+        let public = myctx_test_basics::test_pq_age_recipient(81)?;
+        let id = StoreId::now_v7().to_string();
+        // An old store cannot be the default one.
+        let toml = wrap_files_toml(&format!(
+            "[files]\ndefault_store = \"local\"\n[files.stores.local]\ntype = \"local\"\nblob_dir = \"/tmp/lc-plain\"\n{}",
+            local_enc_store_block("local_enc", "/tmp/lc-keys", &id, &public, policy),
+        ));
+        let config = Config::from_toml_and_secrets(&toml, store_test_secrets(&["local_enc"])?)?;
+        let load = |name: &str, value: &str| {
+            load_runtime_secrets_with(&config.files.encrypted_stores(), |asked| {
+                (asked == name).then(|| value.to_owned())
+            })
+        };
+        let dir = tempfile::tempdir()?;
+        let file_variable = format!("{variable}_FILE");
+        let refused = |key: &str| {
+            let file = secret_file(&dir, "key", key)?;
+            [(variable, key), (file_variable.as_str(), file.as_str())]
+                .into_iter()
+                .try_for_each(|(name, value)| {
+                    let error = load(name, value).err().context("a wrong key was used")?;
+                    let shown = format!("{error:#}");
+                    assert!(shown.contains(name) && !shown.contains(key), "{shown}");
+                    assert_eq!(shown.contains(&file), value == file, "{shown}");
+                    anyhow::Ok(())
+                })
+        };
+        refused("DEMO-not-a-key")?;
+        let old =
+            myctx_test_basics::test_encode_bech32("age-secret-key-", &[7; 32])?.to_uppercase();
+        if takes_old {
+            load(variable, &old)?;
+            return Ok(());
+        }
+        refused(&old)
+    }
+}

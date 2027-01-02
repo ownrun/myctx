@@ -797,3 +797,346 @@ pub fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
         sessions,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+    use crate::fixtures::texts;
+    use crate::{Config, RuntimeSecrets};
+
+    #[test]
+    fn registration_external_as_scopes_and_sessions_fail_closed() -> Result<()> {
+        let make = |issuer: &str, provider_extra: &str, extra: &str| -> String {
+            format!(
+                r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.provider]
+id = "idp"
+issuer = "{issuer}"
+client_id = "lc"
+{provider_extra}
+
+{extra}
+"#
+            )
+        };
+
+        // registration = "group" requires non-empty allowed_groups.
+        assert!(
+            Config::from_toml_and_secrets(
+                &make(
+                    "https://auth.example.com/auth/v1",
+                    r#"registration = "group""#,
+                    ""
+                ),
+                RuntimeSecrets::default()
+            )
+            .is_err()
+        );
+
+        // registration = "anyone" rejects all well-known public consumer issuers.
+        [
+            "https://accounts.google.com",
+            "https://appleid.apple.com",
+            "https://github.com",
+            "https://login.microsoftonline.com/common",
+            "https://login.microsoftonline.com/consumers/v2.0",
+            "https://login.microsoftonline.com/organizations/v2.0",
+            "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
+        ]
+        .into_iter()
+        .try_for_each(|bad_issuer| -> Result<()> {
+            let error = Config::from_toml_and_secrets(
+                &make(bad_issuer, r#"registration = "anyone""#, ""),
+                RuntimeSecrets::default(),
+            )
+            .err()
+            .context("accepted a public issuer with open registration")?;
+            assert_eq!(
+                format!("{error:#}"),
+                r#"auth.provider: registration = "anyone" is forbidden for an issuer where everybody can get an account; use registration = "invite_only" or "group""#
+            );
+            Ok(())
+        })?;
+        // A provider of your own, or one company at Microsoft.
+        [
+            "https://auth.example.com/auth/v1",
+            "https://login.microsoftonline.com/01234567-89ab-cdef-0123-456789abcdef/v2.0",
+        ]
+        .into_iter()
+        .flat_map(|issuer| [(issuer, ""), (issuer, "allowed_groups = []")])
+        .try_for_each(|(issuer, groups)| {
+            let provider = format!("registration = \"anyone\"\n{groups}");
+            let toml = make(issuer, &provider, "");
+            Config::from_toml_and_secrets(&toml, RuntimeSecrets::default()).map(drop)
+        })?;
+
+        // Everybody in is the opposite of only some groups.
+        let groups = "allowed_groups = [\"family\"]";
+        let load = |registration: &str| {
+            let provider = format!("registration = \"{registration}\"\n{groups}");
+            let toml = make("https://auth.example.com/auth/v1", &provider, "");
+            Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())
+        };
+        let error = format!("{:#}", load("anyone").err().context("accepted")?);
+        assert_eq!(
+            error,
+            "auth.provider has allowed_groups, but registration = \"anyone\" lets everybody in. Write registration = \"group\" to let in only these groups, or remove allowed_groups"
+        );
+        load("group")?;
+        load("invite_only")?;
+
+        // console:full forbidden in scopes_supported and required_scopes.
+        assert!(
+            Config::from_toml_and_secrets(
+                &make(
+                    "https://auth.example.com/auth/v1",
+                    "",
+                    r#"
+[auth.external_as]
+scopes_supported = ["context:read", "console:full"]
+required_scopes = ["context:read"]
+"#
+                ),
+                RuntimeSecrets::default()
+            )
+            .is_err()
+        );
+
+        // Legacy/unknown scope name rejected in external_as.
+        assert!(
+            Config::from_toml_and_secrets(
+                &make(
+                    "https://auth.example.com/auth/v1",
+                    "",
+                    r#"
+[auth.external_as]
+scopes_supported = ["myctx"]
+required_scopes = ["myctx"]
+"#
+                ),
+                RuntimeSecrets::default()
+            )
+            .is_err()
+        );
+
+        // Bare write-only required_scopes rejected.
+        assert!(
+            Config::from_toml_and_secrets(
+                &make(
+                    "https://auth.example.com/auth/v1",
+                    "",
+                    r#"
+[auth.external_as]
+scopes_supported = ["context:read", "context:write"]
+required_scopes = ["context:write"]
+"#
+                ),
+                RuntimeSecrets::default()
+            )
+            .is_err()
+        );
+
+        // required_scopes must be subset of scopes_supported.
+        assert!(
+            Config::from_toml_and_secrets(
+                &make(
+                    "https://auth.example.com/auth/v1",
+                    "",
+                    r#"
+[auth.external_as]
+scopes_supported = ["context:read"]
+required_scopes = ["context:read", "context:write"]
+"#
+                ),
+                RuntimeSecrets::default()
+            )
+            .is_err()
+        );
+
+        // Session TTL invariants fail closed.
+        [
+            "[auth.sessions]\nidle_ttl = \"0s\"",
+            "[auth.sessions]\nidle_ttl = \"100s\"\nabsolute_ttl = \"50s\"",
+            "[auth.sessions]\nfresh_auth_ttl = \"0s\"",
+            "[auth.sessions]\neligibility_recheck_ttl = \"120d\"",
+        ]
+        .into_iter()
+        .for_each(|bad_sessions| {
+            assert!(
+                Config::from_toml_and_secrets(
+                    &make("https://auth.example.com/auth/v1", "", bad_sessions),
+                    RuntimeSecrets::default()
+                )
+                .is_err(),
+                "expected {bad_sessions} to fail"
+            );
+        });
+
+        // Valid multi-provider selecting provider #2 as external_as.
+        let multi = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[[auth.providers]]
+id = "google"
+issuer = "https://accounts.google.com"
+client_id = "lc-google"
+registration = "invite_only"
+
+[[auth.providers]]
+id = "rauthy"
+issuer = "https://auth.example.com/auth/v1"
+client_id = "lc-rauthy"
+registration = "group"
+groups_claim = "realm_access.roles"
+allowed_groups = ["myctx"]
+backchannel_logout = true
+rp_initiated_logout = true
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["openid", "profile", "email", "groups", "context:read", "context:write", "vault:read", "vault:write", "offline_access"]
+required_scopes = ["context:read", "context:write"]
+"#;
+        let cfg = Config::from_toml_and_secrets(multi, RuntimeSecrets::default())?;
+        assert_eq!(cfg.auth.providers.len(), 2);
+        assert_eq!(cfg.auth.external_as_provider().id_str(), "rauthy");
+        assert!(cfg.auth.external_as_provider().backchannel_logout);
+        assert!(cfg.auth.external_as_provider().rp_initiated_logout);
+        Ok(())
+    }
+
+    #[test]
+    fn external_as_default_scopes_validation() -> Result<()> {
+        // Stock OIDC IdP mode: OIDC-only scopes_supported/required_scopes + canonical default_scopes.
+        let valid_toml = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com/auth/v1"
+client_id = "myctx-console"
+registration = "group"
+allowed_groups = ["family"]
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["openid", "email", "groups", "sources:read", "sources:write"]
+required_scopes = ["openid", "email", "groups", "sources:read"]
+default_scopes = [
+  "context:read",
+  "context:write",
+  "vault:read",
+  "vault:write",
+  "sharing:write",
+  "sources:read",
+  "sources:write",
+]
+"#;
+        let cfg = Config::from_toml_and_secrets(valid_toml, RuntimeSecrets::default())?;
+        assert_eq!(
+            texts(&cfg.auth.external_as.scopes_supported),
+            ["openid", "email", "groups", "sources:read", "sources:write"]
+        );
+        assert_eq!(
+            texts(&cfg.auth.external_as.required_scopes),
+            ["openid", "email", "groups", "sources:read"]
+        );
+        assert!(
+            cfg.auth
+                .external_as
+                .default_scopes
+                .has(AuthScope::ContextRead)
+        );
+        assert!(
+            cfg.auth
+                .external_as
+                .default_scopes
+                .has(AuthScope::VaultWrite)
+        );
+        // The old scopes for connected accounts are only names.
+        assert_eq!(cfg.auth.external_as.default_scopes.to_strings().len(), 5);
+        assert!(!cfg.auth.external_as.default_scopes.is_console_full());
+
+        // Reject console:full, OIDC protocol scopes, unknown scopes, and write-without-read.
+        [
+            r#"default_scopes = ["console:full"]"#,
+            r#"default_scopes = ["openid"]"#,
+            r#"default_scopes = ["unknown:scope"]"#,
+            r#"default_scopes = ["context:write"]"#,
+            r#"default_scopes = ["vault:write"]"#,
+            r#"default_scopes = ["sharing:write"]"#,
+        ]
+        .into_iter()
+        .for_each(|bad| {
+            let toml = format!(
+                r#"
+[server]
+public_base_url = "https://ctx.example.com"
+
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com/auth/v1"
+client_id = "myctx-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["openid", "email", "groups"]
+required_scopes = ["openid"]
+{bad}
+"#
+            );
+            assert!(
+                Config::from_toml_and_secrets(&toml, RuntimeSecrets::default()).is_err(),
+                "expected config error for {bad}"
+            );
+        });
+
+        Ok(())
+    }
+
+    #[rstest]
+    #[case(
+        "https://one.example.com",
+        "auth.providers[1] has the id of an earlier provider"
+    )]
+    #[case(
+        "https://two.example.com/DEMO",
+        "auth.providers[1] has the issuer of an earlier provider"
+    )]
+    fn two_equal_providers_are_named_by_their_place(
+        #[case] first: &str,
+        #[case] reason: &str,
+    ) -> Result<()> {
+        let id = if first.contains("one") {
+            "demo7341"
+        } else {
+            "other"
+        };
+        let toml = format!(
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[[auth.providers]]
+id = "{id}"
+issuer = "{first}"
+client_id = "myctx"
+[[auth.providers]]
+id = "demo7341"
+issuer = "https://two.example.com/DEMO"
+client_id = "myctx"
+"#
+        );
+        let error = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())
+            .err()
+            .context("accepted a repeated provider")?;
+        assert_eq!(format!("{error:#}"), reason);
+        Ok(())
+    }
+}

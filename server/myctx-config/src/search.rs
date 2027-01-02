@@ -19,7 +19,7 @@ mod tests {
 
     use super::*;
     use crate::RuntimeSecrets;
-    use crate::tests::test_config;
+    use crate::fixtures::test_config;
 
     fn secrets() -> RuntimeSecrets {
         RuntimeSecrets::default()
