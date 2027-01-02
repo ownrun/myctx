@@ -211,7 +211,9 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 
 **myctx never keeps the main key.** [The table of the three ways](#ways) says what that means after a crash.
 
-**The health check and `backup-manifest` need no main key.** They use only settings that are not encrypted.
+<a name="backup-without-main-key"></a>
+
+**The health check and `backup-manifest` need no main key.** They use only settings that are not encrypted. [0026](0026-clean-up-in-the-worker.md#53-a-backup-must-finish-before-it-can-be-selected) proposes how to coordinate an unattended backup when the database URL is encrypted.
 
 <a name="commands"></a>
 
@@ -221,16 +223,16 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 
 ```sh
 # The main key is on your own machine, and the server gets it only for this command
-ssh -T server sudo -u myctx myctx users list --key-file /dev/stdin < main.key
+ssh -T server sudo -u myctx_mcp myctx doctor --key-file /dev/stdin < main.key
 # With Docker
-ssh -T server docker compose run --rm -T myctx users list --key-file /dev/stdin < main.key
+ssh -T server docker compose run --rm -T myctx doctor --key-file /dev/stdin < main.key
 ```
 
 - **The option names a file, never the key itself,** because other users can see the options of a running program.
 - **`--key-file` means the main key everywhere.** `myctx recover-blob` has this name today for the key file of a store. There only `--gen-file` stays, which it knows already. The old use fails and names the new one, because people need this command in an emergency.
 - **The command forgets the key when it ends.**
-- **Which login to the database a command uses is not part of this decision.** Today it is the one of the owner, from `DATABASE_URL`.
-- **Updates need the key too.** In the third way, `myctx db migrate` waits for somebody who brings it.
+- **The main key opens the config.** [0026](0026-clean-up-in-the-worker.md#database-addresses) proposes how to override the database URL for a command. The examples here use today's role names.
+- **An upgrade that [encrypts older data](#move) needs the database key.** If it is in the encrypted config, the command needs the main key to open it.
 
 **The encryption protects, not the option.** Root can catch the key while a command runs. Somebody who took over the running myctx may be able to do that too. They have the secrets of the config already, but the key also opens older copies of it. So after such a case, replace it.
 
@@ -464,7 +466,7 @@ A new main key does not open older backups. So keep the old one as long as you k
 - **Sensitive records are off until a person proves that they can recover them.** They run one command with their copy of the main key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
 - **If the main key leaks together with a copy of the config,** all in the list has to change, and each encrypted store needs a new files key.
 - **In the third way, myctx stays down after a restart** until somebody sends the main key. Also after a crash.
-- **The daily clean-up moves to the worker,** because nobody is there each day to bring the key for a service of its own. 0019 refused that, and [0026](0026-clean-up-in-the-worker.md) proposes to change that. Until it is built, the third way has no clean-up.
+- **The daily clean-up moves to the worker,** because nobody is there each day to bring the key for a service of its own. 0019 refused that, and [0026](0026-clean-up-in-the-worker.md#4-worker-clean-up) proposes to change that. Until it is built, the third way has no clean-up.
 - **The key keeper and the page for the restore key,** which 0019 proposes, wait for a new proposal.
 
 <a name="building"></a>

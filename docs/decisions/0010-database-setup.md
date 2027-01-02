@@ -32,6 +32,8 @@ nothing.
 | Migrate, grant, check and restore | `context` | Every release |
 | Serve | `myctx_mcp` | Always |
 
+[0026](0026-clean-up-in-the-worker.md#2-database-roles) proposes to rename the application roles and keep the same two logins.
+
 - **One definition.** `setup.sql` holds the roles, extensions, database owner
   and search path for every kind of installation. Running it again corrects
   them. It pins its own `search_path` and calls nothing that `context` owns.

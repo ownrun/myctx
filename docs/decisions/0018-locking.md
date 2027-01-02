@@ -133,7 +133,7 @@ New keys and new stores need no lock. Their files are published only if none exi
   until someone adds an empty one.
 - Backups still must not run during maintenance. No lock ever covered that.
 
-**[0026](0026-clean-up-in-the-worker.md) proposes one claim in PostgreSQL** for the clean-up, the commands that move files and backups, so they do not run at the same time.
+**[0026](0026-clean-up-in-the-worker.md#51-one-claim-per-database) proposes one claim in PostgreSQL** for clean-up, upload expiry and draining, file moves, verification and backups. It also explains [when a pending deletion prevents takeover](0026-clean-up-in-the-worker.md#52-a-deletion-can-outlive-its-ticket).
 
 ## 5. What is left
 

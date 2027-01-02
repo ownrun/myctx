@@ -259,7 +259,7 @@ stateDiagram-v2
 2. Delete stored contents that nothing uses any more, with the same grace period as today. An upload
    always writes its contents again, so it never depends on an old copy that is about to go.
 
-**[0026](0026-clean-up-in-the-worker.md) proposes to change the next two paragraphs.** Then the worker cleans up.
+**[0026](0026-clean-up-in-the-worker.md#4-worker-clean-up) proposes to change the next two paragraphs.** Then the worker cleans up.
 
 Today's rules refuse to remove the last owner of a document, and move it when a circle is taken away.
 So the first step is one function for the database owner. It removes a record with everything that
