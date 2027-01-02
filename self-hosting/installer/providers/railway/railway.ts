@@ -27,8 +27,6 @@ export default defineRailway(() => {
       POSTGRES_PASSWORD: db.env.POSTGRES_PASSWORD,
       CONTEXT_OWNER_PASSWORD: password(),
       MYCTX_MCP_PASSWORD: password(),
-      MYCTX_MAIN_KEY: { description: "Private main key for sensitive records, from myctx db key new", isOptional: true },
-      MYCTX_RESTORE_RECIPIENT: { description: "Public part of the restore key for sensitive records", isOptional: true },
     },
   });
 
@@ -42,7 +40,6 @@ export default defineRailway(() => {
       RAILWAY_RUN_UID: "0",
       OIDC_ISSUER: { description: "Exact HTTPS issuer for your OIDC provider", isOptional: false },
       OIDC_CLIENT_ID: { description: "Public console client ID", isOptional: false },
-      MYCTX_MAIN_KEY: "${{bootstrap.MYCTX_MAIN_KEY}}",
       MYCTX_CONFIG_TOML: readFileSync(new URL("./inline.toml", import.meta.url), "utf8"),
     },
     volumeMounts: { "/var/lib/myctx": state },

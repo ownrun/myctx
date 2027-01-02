@@ -4,7 +4,7 @@
 
 [Operations hub](../operations.md) | [Sensitive notes and files](../sharing.md#vault-access-and-attachments) | [Upgrade](../operations.md#upgrade)
 
-The text of a [sensitive](../sharing.md#sensitive) record and the logins of connected accounts are encrypted in the database, and so are the subject, sender and place of mails that were [moved in a mailbox](../permissions.md#move-mails), and the subject and addresses of drafts. For the logins and these mails the server needs one key, the main key, which the container setups make themselves. For sensitive records it also needs a restore key, which you make once.
+The text of a [sensitive](../sharing.md#sensitive) record and the logins of connected accounts are encrypted in the database, and so are the subject, sender and place of mails that were [moved in a mailbox](../permissions.md#move-mails), and the subject and addresses of drafts. The database key protects these values. To enable sensitive records on a new database, prove that you have a copy of the key. A database that already has sensitive records keeps them enabled.
 
 <a name="what-is-encrypted"></a>
 <a name="1-what-is-encrypted"></a>
@@ -29,166 +29,145 @@ The same text always looks the same when it is encrypted for the same record. So
 
 ### 1.1 The keys
 
-| Key | What it does | Where to keep it |
+| Key | What it opens | What to save apart from the backup |
 | --- | --- | --- |
-| Main key | Opens the data key when myctx starts | On the server, outside the database and its backups |
-| Restore key | Opens the same key without the server | **Not on the server.** In a password manager and on paper |
-| Data key | Encrypts the texts and logins | In the database, sealed for the two keys above. myctx makes it |
+| Database key | Sensitive texts, connected accounts and their saved private data | A copy of the key file, or the main key if you encrypted this setting |
+| [Store key](storage.md#protect-store-credentials) | The generation keys of one encrypted store | Its private key, or the main key if you encrypted this setting |
+| Main key | The encrypted part of the settings | A copy of the private key. Keep the matching settings with the backup |
+| [Transport key](key-from-another-machine.md#transport) | A delivery of the main key at startup | Save its public part on the sending machine. After a restore make a new pair |
 
-If you lose the main key, the restore key replaces it. **If you lose both, nobody can open the sensitive texts and logins again.**
-
-| The server has | Connected accounts | Sensitive records |
-| --- | --- | --- |
-| No key | Off | Off |
-| Only the main key | Work | Off, and the message says why |
-| Both keys | Work | Work |
-
-**Why nothing can be sensitive without a restore key:** if you lose the main key, people can enter a login again, but nothing brings back a text. Everything else works without any key.
+With plain settings you need no main key. With encrypted settings **you need both the saved settings and the matching main key** to recover what you encrypted there. Keep the two in different places. Keep older keys while backups still need them. The database stores an ID to check the database key. The ID cannot replace the key.
 
 <a name="turn-on-encryption"></a>
 
 ## 2. Make the keys
 
-**Containers:** the setup makes the main key in a volume of its own, `keys` in the standalone stack and `myctx_keys` in `docker-compose.yml`. So you only do steps 1, 3 and 4. A key in `.env` as `MYCTX_MAIN_KEY` counts before the one in the volume. **On a host or on Railway**, you also make the main key, in step 2.
+**Upgrading a database with a key already?** [Move that key](#move-database-key). A new one cannot open existing data.
 
-1. Make the restore key **on your own computer**, not on the server. Use the [Linux binary](../../SECURITY.md#verify-a-linux-binary) or the image:
+### 2.1 Give the server a database key
 
-   ```sh
-   docker run --rm --network none ghcr.io/ownrun/myctx:latest db key new
-   ```
+For a new database, choose one way to make the key. Keep a private offline copy before you rely on it. Use the same key for the server and every worker.
 
-   It prints a public key (`age1pq1...`) and a private key (`AGE-SECRET-KEY-PQ-1...`). Save both in your password manager and print them. The server gets only the public one: in the container setups, put `MYCTX_RESTORE_RECIPIENT=age1pq1...` into `.env`. The terminal still shows the private key, so close it.
+- **Host:** on a trusted machine with the [verified binary](../../SECURITY.md#verify-a-linux-binary), save the output in a new private file.
 
-2. **Skip this step if your server has a main key already.** The saved logins and texts open only with that one.
+  ```sh
+  (umask 077 && set -C && myctx db key new-data-key > database_key)
+  ```
 
-   **Host:** make the main key and give it to myctx. The command does not replace a file.
+  Transfer a copy securely to the host. Install it as `/etc/myctx/database_key`, mode `0600`, owner `myctx_runtime`. Under `[server]` set `database_key = { file = "/etc/myctx/database_key" }`. Keep it outside the stores.
+- **Compose with a fresh database:** the [checkout setup](../server-installation.md#start-postgresql-and-myctx) and the [standalone installer](../../self-hosting/installer/README.md) request a new key on the private volume. The setup job uses `--create-database-key-file /var/lib/myctx-keys/database_key`. This creates the file only on an empty database and never overwrites one. The server and worker mount the volume read-only. If you set your own `server.database_key`, leave out the setup option and keep the file or encrypted setting you chose.
 
-   ```sh
-   sudo sh -c 'set -C; umask 077; /usr/local/bin/myctx db key new > /etc/myctx/main_key'
-   sudo chown myctx_runtime: /etc/myctx/main_key
-   # Put MYCTX_MAIN_KEY_FILE=/etc/myctx/main_key into /etc/myctx/env.
-   ```
+  After starting the server, copy the file to a private directory on a trusted machine. Run this example from the deployment directory.
 
-   **Railway:** run the command of step 1 again. Set the private key as the secret variable `MYCTX_MAIN_KEY`, and the public part of the restore key as `MYCTX_RESTORE_RECIPIENT`.
+  ```sh
+  copy=$(mktemp -d) &&
+    docker compose cp myctx:/var/lib/myctx-keys/database_key "$copy/database_key" &&
+    chmod 600 "$copy/database_key"
+  ```
 
-3. Run `myctx db migrate`. It makes the data key and seals it for both. If the database has a data key from before you had a restore key, it seals the same one for the restore key too.
+  Move that copy to offline storage. Keep the volume out of backups of the application.
+- **An existing installation without a database key:** leave it unchanged to keep running without a key. To add one, check the database and backups first. If it ever had a key, [recover that key](#main-key-is-missing). Otherwise use `myctx db key new-data-key` as for a host. Mount the private file where the server and worker can read it. Use its absolute path in `database_key = { file = "..." }`. The option for a fresh database does not recover a missing key.
+- **Railway or another platform without key files:** make the key as for a host. Only in `MYCTX_CONFIG_TOML` can you set `database_key` directly to the quoted output under `[server]`. Give it to the app through private deployment settings. Anyone who can read that variable can read the key.
 
-   ```sh
-   # Docker Compose
-   docker compose run --rm admin db migrate
-   docker compose up -d
-   docker compose restart myctx worker
+Start myctx with the setting. The first start registers the ID when the database has no key and no encrypted data. The key lets myctx save logins of [connected accounts](../operations.md#enable-imap-or-paperless-ngx). To enable sensitive records, [prove your copy](#test-the-recovery-key) and restart.
 
-   # Standalone stack, also with Coolify or Dokploy: deploy again, then restart myctx
-   docker compose up -d
-   docker compose restart myctx
+<a name="encrypted-settings"></a>
 
-   # Host. The database owner may not read the main key, so root passes it on.
-   sudo sh -c 'MYCTX_MAIN_KEY=$(cat /etc/myctx/main_key) \
-     MYCTX_DATABASE_URL="postgresql:///context?host=/run/postgresql" \
-     runuser -u myctx_owner -- /usr/local/bin/myctx db migrate --restore-recipient age1pq1...'
-   sudo systemctl restart myctx myctx-worker
-   ```
+### 2.2 Encrypt settings
 
-   **The restart matters.** The server reads the keys only when it starts, and `docker compose up -d` leaves it running if only the restore key is new. If you have no restore key yet, leave it out. You can add it later in the same way.
+This is optional. The database key stays the same. On a trusted machine use [the list format and commands](../decisions/0025-key-from-outside.md#config). Mark each value you move with `{ encrypted = true }`, including `server.database_key` and each `store_key` that you want to protect. Test that the saved copy of the main key opens the new list before deploying. Keep the old key files until the new configuration passes all checks.
 
-   Look for a line that starts with `Warning:`. It says if the restore key was not added.
+Choose one startup method for each service.
 
-4. [Test the restore key](#test-the-recovery-key) before you rely on it.
+- **Key on the machine:** add `--key-file PATH` to the server and worker commands. Give each service a private read-only file. For example, in the [systemd unit](../../self-hosting/systemd/myctx.service) use the following drop-in for the server. Give the worker the same credential and keep its own command.
+
+  ```ini
+  [Service]
+  LoadCredential=main.key:/etc/myctx/private/main.key
+  ExecStart=
+  ExecStart=/usr/local/bin/myctx serve --key-file ${CREDENTIALS_DIRECTORY}/main.key
+  ```
+
+  Protect the source file as root. A copy on the same disk does not protect against theft of that disk. Where the host supports TPM-bound systemd credentials, you can use `LoadCredentialEncrypted=` with a credential prepared for that host. Test recovery after a reboot with your offline copy available.
+- **Key off the machine:** follow [Start myctx with a key from a second machine](key-from-another-machine.md). After a crash or restart each process waits for another delivery.
+
+For a command that needs the encrypted settings, give the same main key with `--key-file`. Run this example from the trusted machine.
+
+```sh
+ssh -T server sudo -u myctx_runtime myctx doctor --key-file /dev/stdin < main.key
+```
+
+Pass only the path as an argument. `healthcheck` and `backup-manifest` do not need the main key. Keep swap disabled or encrypted and restrict access to the running service. A running process has the opened settings in memory.
 
 <a name="test-the-recovery-key"></a>
 
 ## 3. Look after the keys
 
-These commands need the [connection of the database owner](../operations.md#run-administration-commands). `show`, `reseal` and `replace-data-key` also need the main key, and so does `myctx users merge` when people have connected accounts.
+Run the following database commands with the [owner connection](../operations.md#run-administration-commands). A command that reads settings needs access to the matching config and any file it opens. For host permissions see [the owner command example](../operations.md#store-commands-on-a-host).
 
-| Command | What it does |
-| --- | --- |
-| `myctx db key show` | Shows which keys open the data key |
-| `myctx db key test --restore-key-file FILE` | Checks that your saved restore key works |
-| `myctx db key reseal` | Seals the data key again after you replaced one of the two |
-| `myctx db key replace-data-key` | Makes a new data key and encrypts everything again, after [somebody else had a key](#leaked-key) |
+**Prove a copy.** Start the server once to register the database key. On a trusted machine with the owner connection and the matching settings, run one of the following.
 
-An encrypted file store has sealed keys of its own, also if it uses the same two keys. These commands do not change them. Do the steps for a [lost](storage.md#recover-a-lost-server-identity) or [leaked](storage.md#respond-to-a-key-compromise) key there too.
+```sh
+# Plain setting. Give a separate copy, not another name for the live file.
+myctx db key prove --database-key-file /private/copy/database_key
 
-**Test the restore key** after you made it and once a year. Restore a backup on your own computer and run the test there, so that the restore key never gets to the server. This also tests the backup. The file must belong to the user that runs the command and have mode `0600`.
+# Database key in the encrypted part. Give the offline copy of the main key.
+myctx db key prove --key-file /private/copy/main.key
+```
+
+If other settings are encrypted but `server.database_key` is plain, pass **both** `--key-file` for the main key and `--database-key-file` for the separate copy of the database key.
+
+For the plain Compose volume above, run this in the deployment directory with the copy on standard input. The owner service mounts the volume but does not inherit the app settings. Give it just the path of the live key for this command. In the standalone stack replace `admin` with `bootstrap` and keep the `-e` option.
+
+```sh
+docker compose run --rm -T -e 'MYCTX_CONFIG_TOML=[server]
+database_key = { file = "/var/lib/myctx-keys/database_key" }' \
+  admin db key prove --database-key-file /dev/stdin < /private/copy/database_key
+```
+
+With encrypted settings, use the offline copy of the main key. The command cannot tell where you kept it. Check `myctx db key show` for the ID and proof status. Give it `--key-file` too if the settings are encrypted. Restart the server and workers. Test a restore in isolation too. Proof checks the database key. A restore drill also checks stored files and the rest of the backup.
+
+<a name="move-database-key"></a>
+
+### 3.1 Move an existing sealed database key
+
+Use the new binary during [the upgrade](../operations.md#upgrade). Omit `--create-database-key-file` for this move. Leave `MYCTX_CREATE_DATABASE_KEY` unset in a standalone stack. Keep the old private keys, the old settings and a verified backup. If the old database has no sealed key, skip this move. To add a key later, follow [the steps for an existing installation](#turn-on-encryption).
+
+In v0.2.0 the server key was in `MYCTX_SERVER_KEY` or the file named by `MYCTX_SERVER_KEY_FILE`. A later build may call it `MYCTX_MAIN_KEY` or `MYCTX_MAIN_KEY_FILE`. If you have the value itself, save it in a private file for the export. The other way to open the sealed copy is the private recovery key. The public recipient in `MYCTX_RECOVERY_RECIPIENT` or `MYCTX_RESTORE_RECIPIENT` cannot open it. Remove the old variables and their file variants from the service settings.
+
+- **Plain settings with the old main key in a private file:** give `MYCTX_MAIN_KEY_FILE` to `db migrate` or `db bootstrap` for this move only. Use an absolute path. The job must own the file and be able to write beside it. It writes `database_key` there and checks its contents. With an existing key volume, pass `-e MYCTX_MAIN_KEY_FILE=/var/lib/myctx-keys/main_key` to `docker compose run` before the service name if that is where the old key lives. Set `server.database_key` to the new file and remove the old variable before starting the services.
+- **Other installations:** use the owner connection to export the existing database key into a new private file. With only the old recovery key, use `--restore-key-file` instead of `--old-main-key-file` for both commands.
+
+  ```sh
+  (umask 077 && set -C && myctx db key export --old-main-key-file /private/old.key > database_key)
+  ```
+
+  Set `server.database_key` to this file, or put its value into [encrypted settings](#encrypted-settings) or the inline config. Give the setup command the same settings and the same old key option so it can check the match. In Compose, `admin` and `bootstrap` do not inherit the app settings. Give the job its own copy of the settings and mount the files it needs. For example, run `myctx db migrate --old-main-key-file /private/old.key`. With encrypted settings also pass `--key-file` for the new main key.
+
+**Keep the backup from before the upgrade.** You cannot undo the key migration with `myctx db revert` after proving a copy, registering a new key, replacing the key or removing the old sealed copy. To go back then, [restore the backup](backup-and-restore.md#go-back-to-a-backup) with its original keys.
+
+Save a separate copy and prove it, even if sensitive records already work. Check a restore before running `myctx db key remove-sealed` to remove the legacy sealed copy. Keep the old keys for backups and [move each encrypted store](storage.md#change-recipients) that still needs them.
 
 <a name="replace-the-server-key"></a>
 
-**Replace the main key.** Keep the old one until the end, because it opens the data key.
+### 3.2 Replace a key
 
-1. Make a new one.
-
-   - **Containers:** run the command of step 1 [above](#turn-on-encryption), and put the private key into `.env` as `MYCTX_MAIN_KEY`. If there is one already, save it in a file `old_main_key` first.
-   - **Host:** move the old key aside with `sudo mv /etc/myctx/main_key /etc/myctx/main_key.old`. Then do step 2 above.
-
-2. Seal the data key for the new one.
-
-   ```sh
-   # Containers. In the standalone stack: bootstrap instead of admin
-   docker compose run --rm admin db key reseal --old-main-key-file /var/lib/myctx-keys/main_key
-   # The same, if the old key was in .env
-   docker compose run --rm -T admin db key reseal --old-main-key-file /dev/stdin < old_main_key
-
-   # Host. The database owner gets a copy of the old key for this command only.
-   sudo install -o myctx_owner -m 0600 /etc/myctx/main_key.old /run/myctx_old_key
-   sudo sh -c 'MYCTX_MAIN_KEY=$(cat /etc/myctx/main_key) MYCTX_DATABASE_URL="postgresql:///context?host=/run/postgresql" \
-     runuser -u myctx_owner -- /usr/local/bin/myctx db key reseal --restore-recipient age1pq1... --old-main-key-file /run/myctx_old_key'
-   sudo rm /run/myctx_old_key
-   ```
-
-3. Restart the server, with `docker compose up -d` in the container setups. When it runs, delete the old key. The one in the volume opens nothing any more, so it can stay.
+- **Main key:** encrypt the same list for a new main key. Test it, save its copy separately, install the new settings and restart with the new key. Run `myctx doctor` and prove your new copy.
+- **Database key:** back up and stop all clients, including workers. Make a new key with `myctx db key new-data-key`. Set `server.database_key` to two lines, new key first and old key second, in its file or encrypted value. Run `myctx db key replace-data-key` as owner. This ends all upload and download links. If the connection breaks, use `myctx db key show` with those same settings to see which key is active. Do not guess. After success keep only the new key in the active setting. Prove a copy of the new key, restart and make a new backup.
+- **Store key:** [change the recipients](storage.md#change-recipients) and verify recovery of the files.
 
 <a name="lost-server-key"></a>
+<a name="main-key-is-missing"></a>
 
-**The main key is lost,** for example after a restore on a new server. In the standalone stack, the setup job has made a new one already if `.env` had none. Otherwise make one as above. Then run the same command, but with the file of the restore key and `--restore-key-file` instead of `--old-main-key-file`. On a host, that file needs the same owner and mode as the old key above. The restore key opens everything, so use a computer that you trust, and delete the file afterwards. If you never had a restore key, [remove the logins](#main-key-is-missing).
+### 3.3 A key is missing
 
-```sh
-# Docker Compose. In the standalone stack: bootstrap instead of admin
-docker compose run --rm -T admin db key reseal --restore-key-file /dev/stdin < restore_key
-```
-
-**The restore key is lost.** Make a new one and set its public part as `MYCTX_RESTORE_RECIPIENT`. Then [replace the main key](#replace-the-server-key) too, with the new public part, and make a new backup. With the old main key, somebody who can write to the database could put back the row for the old restore key, and the server would not notice. Older backups open only with the main key of their time.
+Stop and find the matching offline copy. Check its path and permissions. For encrypted settings recover the settings of the same period as well as the main key. For an older database that still has a sealed copy, [export the key](#move-database-key) with the old main or recovery key. A newly generated key cannot recover lost data.
 
 <a name="leaked-key"></a>
 
-**Somebody else has one of the keys.** Making a new one is not enough. Whoever opened the data key once can open every copy of the database, also a later one. So replace the data key too:
+### 3.4 Somebody else has a key
 
-1. [Make a backup](backup-and-restore.md#back-up-the-instance).
-2. If it was the restore key, make a new one and set its public part as `MYCTX_RESTORE_RECIPIENT`.
-3. Make a new main key in any case, as in step 1 of [replace the main key](#replace-the-server-key). Keep the old one.
-4. Stop everything that uses the database: the server, the worker and backups. In Docker Compose, that is `docker compose stop myctx worker`, and in the standalone stack `docker compose stop myctx`. The command refuses to start while something is connected. A program with the old key that you forgot cannot save texts or logins afterwards, until you restart it with the new one.
-5. Run the command of step 2 of [replace the main key](#replace-the-server-key) with `replace-data-key` instead of `reseal`. It encrypts all sensitive texts, logins, descriptions of uploads and details of moved mails and drafts again, and opens each of them with the new key before it saves. If it stops before the end, nothing has changed and the old keys still work. At the end it shows which keys open the new data key. If a key that leaked is there, start again at step 2. The database needs free space for a second copy of these texts.
-
-   **If the connection is lost while it saves,** the error says so. Then either main key can be the right one. Keep both, and ask `myctx db key show` with each of them.
-
-6. Start only the server and the worker, with the new main key. In Docker Compose, that is `docker compose up -d myctx worker`, and in the standalone stack `docker compose up -d myctx`. Open a sensitive document. Open upload and download links have ended. A password manager that was waiting for your phone asks again.
-7. If you have an encrypted file store, [replace its keys too](storage.md#respond-to-a-key-compromise), but do its last step, which deletes old backups, only after step 9 here. The server can run in between. Then restart your backups.
-8. Change the passwords that are in sensitive notes and connected accounts. The other person may have read them already.
-9. Make a new backup, test it, and delete the old ones. **Old backups still open with the old keys.** If you restore one, replace the data key again.
-
-PostgreSQL keeps the old encrypted rows for a while in unused space of its files. To remove them, run `VACUUM FULL` as the [database owner](../operations.md#run-administration-commands) while myctx is stopped. It needs as much free space as the largest table. WAL archives keep the old rows until you delete those.
-
-<a name="main-key-is-missing"></a>
-
-**The setup says that the main key is missing.** The database has a key, but the volume or the file with the main key is empty or gone. The setup makes no new main key then, because that would hide the loss.
-
-- If you have the main key, put it back or set it as `MYCTX_MAIN_KEY`. With Docker Compose from v0.2.0, it is in `secrets/server_key` or in `.env` as `MYCTX_SERVER_KEY`.
-- If you have the restore key, do the steps for a lost main key above.
-- **If you never had a restore key,** only the logins of connected accounts and the details of moved mails and drafts are lost. Remove them together with the data key, as the [database owner](../operations.md#run-administration-commands) in `psql` while myctx is stopped. Imported documents and files stay. The next `myctx db migrate` makes new keys, and people connect their accounts again. The commands refuse to do this if something in the database is sensitive. After a restore, do the same if there is a new main key already.
-
-  ```sql
-  BEGIN;
-  DO $$ BEGIN
-    IF EXISTS (SELECT FROM context.record_versions WHERE sealed IS NOT NULL)
-      OR EXISTS (SELECT FROM mcp.blob_uploads WHERE sealed_description IS NOT NULL) THEN
-      RAISE EXCEPTION 'There are sensitive records or uploads. Look for the restore key';
-    END IF;
-  END $$;
-  DELETE FROM ingest.connected_accounts;
-  DELETE FROM mcp.database_key;
-  COMMIT;
-  ```
+Isolate the affected machines. Work from a trusted system. If somebody could open the encrypted settings, replace the passwords and tokens inside, the main key and the database key. Follow the [store compromise procedure](storage.md#respond-to-a-key-compromise) for every affected store. Changing only a wrapping key leaves copied data readable with old keys. Make a new backup and test it before you retire any copy needed for recovery.
 
 <a name="secret-fields"></a>
 

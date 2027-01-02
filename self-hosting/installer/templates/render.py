@@ -24,7 +24,10 @@ def render():
         '"https://${{RAILWAY_PUBLIC_DOMAIN}}"', '"${{OIDC_ISSUER}}"', '"${{OIDC_CLIENT_ID}}"',
     ) + "\n"
 
-    settings = config % (
+    # Only a fresh installation gets the switch in .env. The Railway app has no shared key volume.
+    settings = config.replace(
+        "[server]", '[server]\n${MYCTX_CREATE_DATABASE_KEY:+database_key.file = "/var/lib/myctx-keys/database_key"}'
+    ) % (
         '"postgresql://myctx_runtime:${MYCTX_MCP_PASSWORD:?required}@postgres:5432/context"',
         '"${PUBLIC_URL:?required}"', '"${OIDC_ISSUER:?required}"', '"${OIDC_CLIENT_ID:?required}"',
     )

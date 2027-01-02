@@ -8,8 +8,9 @@ Server-side `LCB2` file encryption for local and S3-compatible stores. To limit 
 
 ## 1. Protect store credentials
 
-- Generate separate server and offline restore identities (`age-keygen -pq -o blobs-pq.key`); put both public recipients in `config.toml`. Never keep private keys in `blob_dir` or beside encrypted backups.
-- Deliver identities as owner-only (`0400`/`0600`) `*_FILE` paths. The S3 key is in `config.toml`, so [protect that file](../server-installation.md#protect-config) and keep it read-only.
+- Give each encrypted store its own private key. Run `age-keygen -pq -o blobs-pq.key` on a trusted machine. Put its public recipient in `recipients` under `[files.stores.NAME.encryption]`. A second offline recipient is optional. Keep private keys out of `blob_dir` and apart from encrypted backups.
+- In the same table set `store_key = { file = "/etc/myctx/blobs-pq.key" }` with an absolute path to a private file (mode `0400` or `0600`). Alternatively, [encrypt the setting](secrets.md#encrypted-settings) and use `--key-file` for commands that open it. Only inline `MYCTX_CONFIG_TOML` accepts the private key itself. [Protect the config](../server-installation.md#protect-config) too.
+- When upgrading, transfer the identities from `MYCTX_STORE_<NAME>_IDENTITIES` or `MYCTX_BLOBS_IDENTITIES`, or point `store_key` at the file from the corresponding `_FILE` variable. Remove those variables from services and commands. For a shared identity, [change the recipients](#change-recipients) of each store separately. Keep old keys for old backups.
 - The memory of a running myctx holds keys. myctx turns off its own core dumps, and the [systemd unit](../../self-hosting/systemd/myctx.service) keeps the service out of swap. Compose does not, so turn off swap on a Docker host or encrypt it.
 - Set `default_store` to an encrypted store; check with `myctx doctor`. If older versions kept small files in the database, [move them](#migrate-verify-and-collect-blobs) into the store.
 - `default_store` only directs new uploads; keep old stores configured until you [migrate and verify](#migrate-verify-and-collect-blobs).
@@ -22,14 +23,14 @@ Server-side `LCB2` file encryption for local and S3-compatible stores. To limit 
 
 Give each store its own absolute directory on a persistent local filesystem, never a network share, FUSE mount, or the plaintext directory (`/var/lib/myctx/blobs/sha256` in the [container image](../../self-hosting/docker/Dockerfile)).
 
-Uncomment `local_enc` in [`self-hosting/config.toml`](../../self-hosting/config.toml), set its directory and both public recipients, then:
+Uncomment `local_enc` in [`self-hosting/config.toml`](../../self-hosting/config.toml), set its directory and the public recipients, then:
 
 ```sh
 myctx local-qualify --store local_enc
 myctx keys --store local_enc init
 ```
 
-Replace the bootstrap `[files.stores.local_enc.encryption]` block with the printed snippet, archive a copy with your recovery material, run `myctx doctor`, and start the service.
+Replace the bootstrap `[files.stores.local_enc.encryption]` block with the printed snippet, keep your `store_key` setting, archive a copy with your recovery material, run `myctx doctor`, and start the service.
 
 After an interrupted `init` or a lost snippet:
 
@@ -42,9 +43,9 @@ After an interrupted `init` or a lost snippet:
 
 ## 3. S3 stores
 
-1. Uncomment `myb2` in [`self-hosting/config.toml`](../../self-hosting/config.toml); set `default_store = "myb2"`, the connection fields, `access_key_id` and `secret_access_key`, a dedicated prefix, and both public recipients. Leave generated key metadata commented. The login must have the right to list the bucket (`s3:ListBucket` on AWS): without it, S3 does not say that a key is missing, and `keys init` stops.
+1. Uncomment `myb2` in [`self-hosting/config.toml`](../../self-hosting/config.toml); set `default_store = "myb2"`, the connection fields, `access_key_id` and `secret_access_key`, a dedicated prefix, and the public recipients. Leave generated key metadata commented. The login must have the right to list the bucket (`s3:ListBucket` on AWS): without it, S3 does not say that a key is missing, and `keys init` stops.
 2. **Docker Compose:** add [`compose.s3.yaml`](../../self-hosting/docker/compose.s3.yaml) to `COMPOSE_FILE` in `self-hosting/docker/.env`. Keep `secrets/blobs-pq.key` readable only by UID `65532`, checked on the actual mounts (Compose secrets can retain host permissions).
-3. **systemd:** set `MYCTX_STORE_MYB2_IDENTITIES_FILE` in `/etc/myctx/env`, including for offline commands.
+3. **Host:** set `store_key` to the path of the private file as [above](#protect-store-credentials).
 4. Before first start (stop if qualification fails):
 
    ```sh
@@ -53,7 +54,7 @@ After an interrupted `init` or a lost snippet:
    ```
 
    Docker Compose (from `self-hosting/docker/`): run `docker compose config -q`, then prefix both with `docker compose run --rm --no-deps`.
-5. Replace the bootstrap encryption block with the printed snippet; archive a copy.
+5. Keep `store_key` when pasting the printed encryption block. Archive a copy.
 6. Apply [`lifecycle-versioned.json`](../../self-hosting/s3/lifecycle-versioned.json) (versioned buckets) or [`lifecycle-r2.json`](../../self-hosting/s3/lifecycle-r2.json) (unversioned). Match `Prefix` to your store and keep `DaysAfterInitiation` strictly longer than `files.multipart_session_ttl`.
 7. Run `myctx doctor`, start the service, and test an upload and offline recovery before storing irreplaceable files.
 
@@ -67,23 +68,17 @@ PostgreSQL coordinates file moves, verification, upload expiry, [backups](backup
 
 ### 4.1 Change recipients
 
-Routine rotation, no suspected leak:
+For a planned change, stop writers and make a verified backup. For a `legacy-read-only` store, [move its contents](#migrate-verify-and-collect-blobs) to a new store instead.
 
-1. Add the new public recipient to `config.toml`, keep the old identity mounted, and run:
-
-   ```sh
-   myctx keys --store STORE rewrap --all --verify-identity /path/to/new-server.key
-   ```
-
-   `--verify-identity` must hold only the new identity. If interrupted, retry with the original.
-2. Switch the service to the new identity alone, run `myctx doctor`, restart, and download an attachment.
-3. Remove the retired recipient, re-run `rewrap` and `doctor`, restart. Keep recovery access for older backups.
+1. Replace the old public recipient with the new one. Keep any separate recovery recipient you still trust. Give `store_key` both private identities, one per line.
+2. Run `myctx keys --store STORE rewrap --all`. With separate files use `--identity /private/old.key --verify-identity /private/new.key`. The verification file must contain only the new identity. Keep both keys available through retries.
+3. Keep only the new identity in `store_key`. Run `myctx doctor`, restart and verify a download. Keep older identities for backups that still need them.
 
 <a name="respond-to-a-key-compromise"></a>
 
 ### 4.2 Key compromise
 
-Rewrapping cannot revoke a copied key. If the same key also opens the database, [replace the data key](secrets.md#leaked-key) first, and delete old backups only when a new one is made and tested. In every affected store:
+Rewrapping cannot revoke a copied key. If the database key was also exposed, [replace it](secrets.md#leaked-key) first, and delete old backups only when a new one is made and tested. In every affected store:
 
 1. Identify affected generations (a leaked identity exposes all it could decrypt). On a trusted host, replace the compromised recipient, keeping old keys readable and a working restore recipient.
 2. Run `myctx keys --store STORE rotate-gen --init-only`. Add the new generation and commitment to `config.toml` as `active_gen`, advance `min_next_gen` past it, and record that high-water mark outside the backup. Keep prior generations for reads. Run `doctor`; restart every writer.
@@ -105,7 +100,7 @@ Rewrapping cannot revoke a copied key. If the same key also opens the database, 
 
 ### 4.3 Lost identity
 
-Lost, with no evidence of disclosure:
+Restore the matching private key or encrypted settings from your copies. If you lost the identity but still have a separate offline recipient for the generation keys, and there is no evidence of disclosure, use it as follows.
 
 1. Generate a server identity; add its public recipient to `config.toml`.
 2. Temporarily mount the offline restore identity and rewrap:
@@ -131,6 +126,6 @@ Run moves and verification as the [database owner](../operations.md#run-administ
   ```
 
 - `myctx verify-blobs --all-stores` reads the contents in all encrypted stores and checks them. It does not check unencrypted stores. If a store does not have the contents of a file, `context.audit_log` also gets an entry with the action `MISSING` for each version that uses them. Each run adds them again until the contents are back.
-- `myctx recover-blob --help`: decrypt one blob without PostgreSQL. With `--gen-file`, also pass `--commitment` with the `commitment` of that generation, from a `config.toml` that is not from the same backup. Otherwise nobody checks that the key file is the real one, and somebody who can write to your storage or backup could have replaced it together with the blob.
+- `myctx recover-blob --help`: decrypt one blob without PostgreSQL. With `--gen-file` for a generation key file, also pass `--commitment` with the `commitment` of that generation, from a `config.toml` that is not from the same backup. Otherwise nobody checks that the key file is the real one, and somebody who can write to your storage or backup could have replaced it together with the blob.
 - `myctx gc-blobs` deletes stored contents that no file uses. Archived files, earlier versions and files in the trash still use theirs. Keep the grace period while uploads may be active.
 - `myctx gc` does the same after it has removed what is overdue in the trash. It runs [once a day](../operations.md#background-jobs) and does not check the contents first. After a migration to another store, or an upgrade that names it, run `verify-blobs` before the next `gc`: an unused copy may be the only good one left, because files with the same contents [share one](../decisions/0015-shared-contents.md).

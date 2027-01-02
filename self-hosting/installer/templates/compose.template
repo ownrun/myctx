@@ -7,10 +7,7 @@ services:
         condition: service_completed_successfully
 @PORTS@
     environment:
-@DOMAIN@      # The setup makes the main key in the file. A key that you set counts before it.
-      MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
-      MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
-      MYCTX_CONFIG_TOML: |
+@DOMAIN@      MYCTX_CONFIG_TOML: |
         @CONFIG@
     volumes:
       - state:/var/lib/myctx
@@ -40,7 +37,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    command: ["db", "bootstrap"]
+    command: db bootstrap ${MYCTX_CREATE_DATABASE_KEY:+--create-database-key-file /var/lib/myctx-keys/database_key}
     healthcheck:
       disable: true
     environment:
@@ -50,18 +47,14 @@ services:
       MYCTX_MCP_PASSWORD: ${MYCTX_MCP_PASSWORD:?required}
       # For other commands of the database owner, such as: docker compose run --rm bootstrap db key show
       MYCTX_DATABASE_URL: postgresql://myctx_owner:${CONTEXT_OWNER_PASSWORD:?required}@postgres:5432/context
-      MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
-      MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
-      # Turns on sensitive records.
-      MYCTX_RESTORE_RECIPIENT: ${MYCTX_RESTORE_RECIPIENT:-}
     volumes:
       - keys:/var/lib/myctx-keys
-    # Without the volume, a new main key would be gone with the container. So making one must fail then.
+    # The setup job can write a database key only on the persistent volume.
     read_only: true
     tmpfs: [/tmp]
 
 volumes:
   pgdata:
   state:
-  # Only the main key. Never put it into the backup of the others.
+  # Keep copies of private keys apart from backups of pgdata and state.
   keys:

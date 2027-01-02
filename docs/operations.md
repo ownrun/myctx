@@ -23,7 +23,7 @@ Host ([systemd unit](../self-hosting/systemd/myctx.service)):
 sudo systemctl status myctx myctx-worker
 sudo -u myctx_runtime /usr/local/bin/myctx healthcheck
 sudo systemd-run --quiet --pipe --wait \
-  -p User=myctx_runtime -p EnvironmentFile=-/etc/myctx/env \
+  -p User=myctx_runtime \
   -E MYCTX_CONFIG=/etc/myctx/config.toml \
   /usr/local/bin/myctx doctor
 ```
@@ -64,7 +64,7 @@ sudo -u myctx_owner env MYCTX_DATABASE_URL='postgresql:///context?host=/run/post
 
   ```sh
   sudo systemd-run --quiet --pipe --wait --collect \
-    -p User=myctx_owner -p EnvironmentFile=-/etc/myctx/env \
+    -p User=myctx_owner \
     -p AmbientCapabilities=CAP_DAC_OVERRIDE -p CapabilityBoundingSet=CAP_DAC_OVERRIDE \
     -E MYCTX_CONFIG=/etc/myctx/config.toml \
     -E MYCTX_DATABASE_URL='postgresql:///context?host=/run/postgresql' \
@@ -161,7 +161,7 @@ More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../self-ho
 
 Mailboxes, Paperless servers and [password managers](using.md#password-manager) are connected accounts. They are on as soon as the database has a key. To turn them off, set `enabled = false` under `[connectors]` in `config.toml`.
 
-1. The container setups make the key that encrypts the passwords of the connected accounts. On a host or on Railway, [make the main key](operations/secrets.md#turn-on-encryption), unless your server has it already.
+1. [Set the database key](operations/secrets.md#turn-on-encryption) unless your server already has one. For encrypted settings see [how to supply the main key](operations/secrets.md#encrypted-settings).
 2. If one of these servers has a private address, for example on your local network or Tailscale, add its host to `allowed_private_hosts` under `[connectors]`, as users enter it. An IPv6 address matches in every spelling, but an IP address does not allow a name that leads to it. Every user can then connect to any port on that host. Paperless and password managers need `https`, except on these hosts.
 3. Restart, run `doctor`, and [verify one import](using.md#import) before automatic sync.
 
@@ -190,10 +190,10 @@ sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 | `the access rules in the database are not the ones of this myctx version` | Run `myctx db migrate` of the version that you want to start. |
 | `the database has migration ..., which this myctx version does not know` | Start the newer version, or use it to [undo the upgrade](#undo-an-upgrade). |
 | `the database is from a version before v0.2.0` | [Upgrade it to v0.2.0 first](operations/secrets.md#secret-fields). |
-| `MYCTX_MAIN_KEY_FILE and MYCTX_MAIN_KEY are missing` | Give the server its [key](operations/secrets.md#keys). If it is lost, use the [restore key](operations/secrets.md#lost-server-key). |
-| `the main key is missing: there is no file ...` | The database has a key that only this main key opens, so the setup makes no new one. [What to do](operations/secrets.md#main-key-is-missing). |
+| `waiting_for_key` | [Send the main key](operations/key-from-another-machine.md#transport) to the private listener. |
+| The database key is missing or has a different ID | [Restore the matching key](operations/secrets.md#main-key-is-missing). |
 | `its mode is ..., so others can use it` | Make the user that runs myctx the owner of the named file, and set mode `0600`. |
-| `the data key was not sealed by a server with this main key` | This is another main key, or somebody changed the key in the database. Find the right one, or use the [restore key](operations/secrets.md#lost-server-key). |
+| The database still has a sealed key | [Move the existing key](operations/secrets.md#move-database-key) during migration. |
 
 `docker compose exec` does not work while the container restarts. Run `docker compose run --rm myctx doctor` instead.
 
@@ -229,6 +229,9 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
    ```
 
    `git stash show -p` lists your edits. Make them again in the new files. Then set `MYCTX_IMAGE` in `.env` to the new version.
+
+   If the old database has a sealed key, [prepare the key move](operations/secrets.md#move-database-key) before running `db bootstrap` or `db migrate`. Give that command the key options for your installation. [Update encrypted stores](operations/storage.md#protect-store-credentials) before starting the services.
+
 3. For an [image-only installation initialized by bootstrap](server-installation.md#database-bootstrap), run the same setup job with the new image and the saved secrets. It checks the installation and applies pending migrations. Get the new Compose file first, because it can have new services. Keep the app stopped until the job succeeds, then continue at step 5. Bootstrap does not pause existing clients or reset roles. Follow any release-specific role changes first.
 
    For manual installations, re-apply roles as PostgreSQL superuser, or as the [administrator that ran the setup](server-installation.md#prepare-postgresql).
@@ -258,6 +261,9 @@ A single recorded reconciliation prevents undoing this migration. Keep the evide
 
 1. Find the last migration that `myctx db status` showed as applied before the upgrade. If the upgrade added none, continue at step 4.
 2. As the database owner, run `myctx db revert --to VERSION --dry-run` with the new version, because the old one cannot undo newer migrations. Without `--to`, only the newest migration is reverted.
+
+   If the list includes the [database key migration](operations/secrets.md#move-database-key) and the database has a key, check the proof status with `myctx db key show`. After proving a copy, registering a new key, replacing the key or removing the sealed copy, you must [restore the pre-upgrade backup](operations/backup-and-restore.md#go-back-to-a-backup) with its original keys instead.
+
 3. Repeat it with `--yes` instead of `--dry-run`.
 4. If the old version uses `context`, `myctx_mcp` and `myctx_user`, [reverse the role rename](decisions/0026-clean-up-in-the-worker.md#63-roll-back-the-rename) now, while the new SQL scripts are available. Coordinate all databases on the cluster. Restore the old authentication rules and credentials.
 5. Install the old version and restore its `config.toml`, Compose file or systemd units and other settings.

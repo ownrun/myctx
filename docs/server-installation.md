@@ -155,7 +155,9 @@ python3 prepare.py ctx.example.com https://id.example.com myctx-console
 sudo chgrp 65532 config.toml && sudo chmod 640 config.toml
 ```
 
-[`prepare.py`](../self-hosting/docker/prepare.py) writes `config.toml`, a private `.env`, `secrets/` and a sample `Caddyfile` without overwriting. `config.toml` has the password of the server for the database, so only you can read it until the last line gives it to the group of myctx. With rootless Docker or Podman the group [has another number](#protect-config). Ignore the sample if you use another proxy. Review `registration`, `groups_claim`, `allowed_groups`, and `[auth.external_as]` scopes before first start. [`init-db.sh`](../self-hosting/docker/init-db.sh) sets role passwords only on an empty database.
+[`prepare.py`](../self-hosting/docker/prepare.py) writes `config.toml`, a private `.env`, `secrets/` and a sample `Caddyfile` without overwriting. The new project name in `.env` keeps its volumes separate from earlier installations. Keep that name when you restart. To supply your own key or run without one, pass `--no-database-key` to `prepare.py` and omit the key option in [step 3.3](#start-postgresql-and-myctx).
+
+`config.toml` has the password of the server for the database, so only you can read it until the last line gives it to the group of myctx. With rootless Docker or Podman the group [has another number](#protect-config). Ignore the sample if you use another proxy. Review `registration`, `groups_claim`, `allowed_groups`, and `[auth.external_as]` scopes before first start. [`init-db.sh`](../self-hosting/docker/init-db.sh) sets role passwords only on an empty database.
 
 <a name="choose-an-image"></a>
 
@@ -218,16 +220,20 @@ Keep it across upgrades and run `docker compose config -q` after edits.
 
 ### 3.3 Start PostgreSQL and myctx
 
+**For a fresh installation only.** The generated config names a file on the private key volume. The first migration below creates the key for connected accounts. If you used `--no-database-key` or [supply your own key](operations/secrets.md#turn-on-encryption), run `docker compose run --rm admin db migrate` without the file option. For an [upgrade](operations.md#upgrade) or [restore](operations/backup-and-restore.md#restore-a-backup), follow that procedure instead.
+
 With encrypted S3, complete [qualification and key initialization](operations/storage.md#operate-encrypted-s3-blob-stores) before starting `myctx`. Run these commands in order and stop if a check fails.
 
 ```sh
 docker compose config -q
 docker compose up -d --wait postgres
-docker compose run --rm admin db migrate
+docker compose run --rm admin db migrate --create-database-key-file /var/lib/myctx-keys/database_key
 docker compose run --rm admin db check
 docker compose up -d --wait myctx worker
 curl -fsS http://127.0.0.1:8090/readyz
 ```
+
+After setup [save an offline copy of the database key](operations/secrets.md#turn-on-encryption). To enable sensitive records, [prove your copy](operations/secrets.md#test-the-recovery-key) and restart.
 
 Only the one-off `admin` container mounts `secrets/owner_url`. Both services use `myctx_runtime`. The worker runs the [background jobs](operations.md#background-jobs), including daily clean-up.
 
@@ -354,7 +360,7 @@ sudo -u myctx_owner env MYCTX_DATABASE_URL="$owner_url" /usr/local/bin/myctx db 
 
 Install [`self-hosting/config.toml`](../self-hosting/config.toml) and the [systemd unit](../self-hosting/systemd/myctx.service). Set `server.public_base_url`, `[auth.provider]` (or `[[auth.providers]]`), and `[auth.external_as]`; confidential clients add `client_auth` and `client_secret`.
 
-`config.toml` has the address of the database in `server.db_url`, the secrets of sign-in, the tokens of embeddings and the keys of S3 stores, so only its group may read it. The address in the template fits the login without a password from above. Put the private keys in `/etc/myctx/env` (mode `0600`) as variables or `*_FILE` paths, and uncomment `EnvironmentFile=-/etc/myctx/env` in the unit.
+`config.toml` has the address of the database in `server.db_url`, the secrets of sign-in, the tokens of embeddings and the keys of S3 stores, so only its group may read it. The address in the template fits the login without a password from above. For connected accounts or sensitive records, [set a database key](operations/secrets.md#turn-on-encryption). For encrypted settings, [give the service its main key](operations/secrets.md#encrypted-settings).
 
 ```sh
 sudo install -D -m 0640 -g myctx_runtime self-hosting/config.toml /etc/myctx/config.toml

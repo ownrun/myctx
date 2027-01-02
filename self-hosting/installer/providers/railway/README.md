@@ -10,6 +10,8 @@ The services can start in any order on first installation. The private [bootstra
 
 The setup job should exit successfully. Check its logs if the app times out. For upgrades, [back up first and pause writes](../../../../docs/operations.md#upgrade). Update all myctx image references together and run the bootstrap job before starting the new server.
 
+For connected accounts, set `database_key` in the app's inline `[server]` settings. Use the [database key instructions](../../../../docs/operations/secrets.md#turn-on-encryption). Save an offline copy outside Railway. A redeployment must use the same key. Do not put its value in the template or Git.
+
 **Deleted records.** The worker runs in the app and can reach its volume. It empties overdue trash and collects unused files daily with the runtime login. Remove the old `gc` service before upgrading. Keep owner credentials out of the app.
 
 ## 2. Verify locally

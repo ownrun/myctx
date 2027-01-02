@@ -1,8 +1,8 @@
 # Start myctx with a key from a second machine
 
-**Not built yet.** This guide uses what [decision 0025](../decisions/0025-key-from-outside.md) describes: the encrypted config, the main key and [the two endpoints](../decisions/0025-key-from-outside.md#endpoints) that take it.
+This guide uses the [encrypted settings](secrets.md#encrypted-settings) and the [private listener](../decisions/0025-key-from-outside.md#endpoints).
 
-**This protects copies of the disk. It does not protect a running server.**
+**This protects the settings you encrypt when somebody copies the disk.** Move secrets out of plain text and keep the main key and offline copies off the server. A running server has the opened values in memory.
 
 On a rented server, the provider has the disk and its snapshots. So the main key is not on that server. A second machine has it, and sends it at each start. The best one is a small computer at home:
 
@@ -25,7 +25,7 @@ flowchart LR
 
 | Somebody has | What they can open |
 | --- | --- |
-| The disk or a snapshot of the server | No secret of the config |
+| The disk or a snapshot of the server | Plain settings and any keys left in files |
 | The second machine | Nothing. It has the main key, but no config |
 | Both | All secrets |
 | The memory of the running server, as its provider can have | All secrets |
@@ -41,7 +41,7 @@ flowchart LR
 
 ## 1. Let myctx wait for the key
 
-Add the address to `config.toml`, and restart myctx:
+Set the address in the existing `[secrets]` table of `config.toml`. Leave `--key-file` off the service command. Start myctx and let it wait.
 
 ```toml
 [secrets]
@@ -50,26 +50,30 @@ unlock_listen = "127.0.0.1:8091"
 
 - **Never give the reverse proxy this address.** Nobody on the internet may reach it.
 - **In containers** it is `0.0.0.0:8091`. Publish it only on the server itself: `127.0.0.1:8091:8091`.
-- **A separate worker** has an address of its own, such as `127.0.0.1:8092`.
+- **A separate worker** needs its own address. On a host use `myctx worker --unlock-listen 127.0.0.1:8092`. For a worker in Compose use `--unlock-listen 0.0.0.0:8092` and publish `127.0.0.1:8092:8092`. Send the key to both processes. With `serve --with-worker` send it once.
 - **Give myctx a user of its own.** Another program of the same user can read what myctx can read.
 
 <a name="transport"></a>
 
 ## 2. Save the transport key
 
-The second machine encrypts the main key with the [transport key](../decisions/0025-key-from-outside.md#transport) of this server, so that no other program can open it. Show its public half on the server, and save it on the second machine as `server.pub`:
+At the first start in waiting mode, myctx creates `/var/lib/myctx/transport.key`. To change the path set `transport_key_file` in `[secrets]`. The service needs a private writable directory. Keep this file out of backups. Processes sharing the file use the same public key. With separate files, save and use the right public key for each process.
+
+The second machine encrypts the main key with the [transport key](../decisions/0025-key-from-outside.md#transport) of this server. Keep its private half readable only by the service. Show its public half on the server, and save it on the second machine as `server.pub`:
 
 ```sh
-sudo -u myctx myctx transport-key
+sudo -u myctx_runtime myctx transport-key
 # With Docker
-docker compose exec myctx myctx transport-key
+docker compose exec -T myctx myctx transport-key
 ```
 
 By hand, this is enough at each start:
 
 ```sh
-age -a -R server.pub main.key | ssh server curl -sS --data-binary @- http://127.0.0.1:8091/unlock
+age -a -R server.pub main.key | ssh -T server curl -sS --fail-with-body --max-time 30 --data-binary @- http://127.0.0.1:8091/unlock
 ```
+
+Read `GET /status` at the private address for `waiting` or `running`. A successful `POST /unlock` means the settings opened. It does not tell you whether the database and stores passed their checks. While waiting, the server answers `/healthz` but its local `/readyz` answers 503 with `waiting_for_key`. Check readiness again after sending the key.
 
 ## 3. Make a login that can do only this
 

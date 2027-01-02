@@ -80,15 +80,13 @@
 - **If older versions kept small files in your database, move them to a file store by hand.** They still open, but are not encrypted there, and no upgrade moves them. [Find and move them](docs/operations/storage.md#move-files-out-of-the-database).
 - **If a Compose file or script of your own uses `database/sql/setup.sql`** from a copy of this repository, change the path to `crates/myctx-schema/sql/setup.sql`. Our own Compose file has the new path. `myctx db setup-sql` prints the same file.
 - **Database backups now leave out `UNLOGGED` table data** (`--no-unlogged-table-data`), so pending password-manager sign-ins stay out of logical backups as well as the write-ahead log. The tables are restored empty. If you run your own `pg_dump` command, add `--no-unlogged-table-data` as shown in [backup and restore](docs/operations/backup-and-restore.md#back-up-the-instance).
-- **`myctx backup-manifest` now also refuses a backup with the main key in it,** for example because its file is in the folder `keys/` of a file store. Otherwise the key would be beside what it opens. The command reads the path from `MYCTX_MAIN_KEY_FILE`, so [set this variable for your backup job too](docs/operations/backup-and-restore.md#back-up-the-instance). **If it is set there already, a backup that worked can stop now:** the path must be absolute and without `.` or `..`, and the user of the backup must be able to reach its folder.
-- **Mail, Paperless and password managers work right after the installation, without keys that you make by hand.** The container setups make the main key themselves, in a volume of its own. On a host and on Railway you still make it. Only sensitive records also need a [restore key](docs/operations/secrets.md#keys), and until you have one, the message says so. You can add it at any time: set `MYCTX_RESTORE_RECIPIENT`, run `myctx db migrate` and restart the server. See [the steps](docs/operations/secrets.md#turn-on-encryption).
+- **Back up the settings with the data and save your key copies separately.** The backup job can read store paths and exclusions without the main key. Keep key files outside the stores. See [backup and restore](docs/operations/backup-and-restore.md#back-up-the-instance).
+- **Fresh Compose installations can create the database key during setup.** The installers request a key on the private volume unless you pass `--no-database-key`. Existing installations keep their settings. For connected accounts on a host or Railway, [set `server.database_key`](docs/operations/secrets.md#turn-on-encryption). To enable sensitive records on a new server, [prove a separate copy](docs/operations/secrets.md#test-the-recovery-key) and restart. If the old database holds a sealed key, [move it](#new-names-of-the-keys) during the upgrade.
 - An address of a password manager that nobody can look up, such as `https://vault..example.com`, is now refused when you save it. Before, it was saved, and only the connection failed.
 - If the address of a password manager is refused, the message now says what is wrong with it, as it does for Paperless. An address with a space in it is refused too.
-- **If a setting such as `MYCTX_MAIN_KEY_FILE` names a file that cannot be read, the error no longer shows the value of the setting.** It names the setting, or for the embedding token the profile. If `MYCTX_MAIN_KEY_FILE` is not an absolute path and there is no such file, `myctx db migrate` now refuses. Before, it made the key there.
 - **If the settings of a store change during an upload, the person reads that in plain words,** and the log of the server says what changed.
 - **If S3 has lost an upload in parts, it no longer counts as open.** Before, it took one of your places for open uploads until it expired.
-- **`myctx db key reseal` refuses another restore key if the main key stays the same.** With the old main key, somebody who can write to the database could put the old restore key back. Make a [new main key](docs/operations/secrets.md#replace-the-server-key) too, as the guide already said.
-- **If somebody else had one of your keys, you can lock them out now.** `myctx db key replace-data-key` makes a new data key and encrypts all sensitive texts and logins again. Before, a thief with the old one could open every later copy of the database too. See [the steps](docs/operations/secrets.md#leaked-key).
+- **To replace a database key, supply the new key and the old one to `myctx db key replace-data-key`.** Stop the server and workers first. The command encrypts the data again and ends all upload and download links. See [the steps](docs/operations/secrets.md#replace-the-server-key).
 - **If the server cannot save the entry in the log for a sign-in or sign-out, it does not happen, and you can try again.** Before, it went on and only wrote a warning to the log of the server. The console also said "Signed out." if the sign-out itself failed. Now it shows the error, and you stay signed in.
 - **If the server cannot reach the database, you stay signed in, and your assistants stay connected.** The server now answers with 503. Before, the console sent you to the sign-in, a sign-out said that it worked, and an app could ask you to connect it again.
 - **If the connection to the database breaks while something is saved, the error says that it may have been saved.** Before, it asked you to try again, and a new document could be there twice.
@@ -102,7 +100,6 @@
   - Assistants hear the right name of a wrong field in `manage_assistant`, the right action for `sensitive: false` in `save_record`, and what to do if a record changed before `restore_version`.
 - **Errors about sharing say the same for documents and files.** An import that attaches a file says if the right for files is missing. An invite that cannot be looked up right now asks you to open it again in a moment.
 - **A sign-out also ends the session if your groups have to be checked again.** Before, it only removed the cookie, and had no entry in the log.
-- **If the main key is missing, the setup says so and makes no new one** while the database has a key. See [what to do](docs/operations/secrets.md#main-key-is-missing).
 - **A file now has the same versions as a document.** Every saved change of its name, description, tags, dates or contents makes a version. Going back to a version brings all of them back, and the console shows what each version changed. A version with the same contents stores, reads and embeds nothing again. See [replace or restore a file](docs/using.md#replace-or-restore-a-file).
 - **A new file takes a title, description, tags, dates and search aliases right away**, in the console and in `upload_file`, also with a link. The description can be long and have several lines, as it could when you edited it.
 - **Files count in the limits like documents.** `documents` in `[quotas]` counts both, and `content_bytes` also counts the names and descriptions of files. The same contents in several versions of a file count only once in `file_bytes`, so going back to an earlier version needs no more of `file_bytes`. The name and description that are current then count in `content_bytes`. [Check your limits](#upgrade-from-v020) before you upgrade.
@@ -187,13 +184,8 @@
 - **A description that is too long is no longer cut when you upload a file.** The upload is refused and says how long it may be. Programs that send `X-Description` get an error too. An upload through a link that is refused this way no longer leaves its file in an encrypted store.
 - **Delete now** in the trash is only for what no other owner can restore. The rest stays until its days are over.
 - **`myctx doctor` now checks all settings and secrets that the server checks when it starts.** Before, it could pass although the server did not start, for example with `mode = "hybrid"` under `[embeddings]` and no provider.
-- **All commands now refuse a file with a key, password or token that other users can read or write,** as the server did before. The error names the variable or option and the file. If you see it, make the user that runs myctx the owner of the file and run `chmod 600` on it. Files with the address or a password of the database may still be readable for others, because the setup with Docker needs it.
-  - New is this for `MYCTX_MAIN_KEY_FILE` in the commands of the database owner: `myctx db bootstrap`, `myctx db migrate`, `myctx db key` and `myctx users merge`.
-  - The commands that load all settings, such as `myctx doctor`, now stop at such a file. `doctor` then shows only this error, and no longer the mode of each file.
-  - The server, the worker, `myctx sync-connected-accounts` and `myctx upsert-connected-account` no longer start if they cannot read the file with the token for embeddings, or if it is empty. Before, only the embeddings failed.
-  - Each of these files can have at most 64 KiB.
-- **A public `age` key that cannot work is now refused when the settings are read,** in `recipients` of a store, and when a command uses it as the restore key. Before, only encrypting with it failed. Keys that `age-keygen` made are not affected.
-- **A private `age` key that is not valid now stops the server and every command that reads it,** and the error names the variable and the file. This counts for `MYCTX_MAIN_KEY`, `MYCTX_BLOBS_IDENTITIES` and `MYCTX_STORE_<NAME>_IDENTITIES`, also with `_FILE`. A command that reads all settings now stops at such a key even if it does not need it, for example `myctx upsert-connected-account`. Before, the error came only when a store or the database was opened, and the server started with a wrong main key while the database had no key. `myctx doctor` then shows only this error.
+- **Check permissions on private key files.** Give each file to the account that runs the command and use mode `0600` or `0400`. For systemd credentials see [how to give the service a key](docs/operations/secrets.md#encrypted-settings).
+- **Invalid public `age` recipients of a store now fail when the settings are read.** Before, only encrypting with them failed.
 - **`myctx keys inspect` prints the `recipient_policy` that the store has.** Before, it always printed `pq-required`. For a store with old classical keys, the server refused these settings. For any other store with `legacy-read-only`, they would have allowed writing again. This also fixes `myctx keys init --recover-existing`.
 - **A broken connection or a failing disk no longer looks like a damaged file.** `myctx verify-blobs`, `myctx recover-blob` and the log of the server said that a record of the file is truncated. Now they say that reading it failed, and why.
 - **If a proxy in front of S3 answers with 503, `myctx keys` does not send a key file again.** S3 could have saved it already, and then the command said that somebody else had written the key. Now it shows the 503. It still tries again if S3 itself asks for fewer requests.
@@ -380,38 +372,18 @@ Then remove the variable, the one with `_FILE` after it and its file, and [prote
 
 - Write the key itself, also if you had the variable with `_FILE` after it. Then remove the variable and its file, and [protect `config.toml`](docs/server-installation.md#protect-config) as for a token.
 - **Docker Compose:** `compose.s3.yaml` no longer reads `secrets/s3_access_key_id` and `secrets/s3_secret_access_key`. Use the new file, because the old one still sets the variables.
-- The private keys of encrypted stores stay where they are, in `MYCTX_STORE_<NAME>_IDENTITIES_FILE` or `MYCTX_BLOBS_IDENTITIES_FILE`.
+- For an encrypted store, [set `store_key`](docs/operations/storage.md#protect-store-credentials) in its encryption table. Remove `MYCTX_STORE_<NAME>_IDENTITIES`, `MYCTX_BLOBS_IDENTITIES` and their `_FILE` forms. Keep the old keys until the store and its backups no longer need them.
 
 Follow the [upgrade guide](docs/operations.md#upgrade). The migration saves the present name, description, tags and dates of each file in its newest version. If the name or description changed after the last upload, it adds a version with them. It does not copy contents. Earlier versions of files stay as they are, without tags and dates.
 
-**`myctx db migrate` needs the main key if you have sensitive mails or conversations,** because it reads once from the texts which mails they came from. It takes it from `MYCTX_MAIN_KEY_FILE` or `MYCTX_MAIN_KEY`, as the server does. Without it, it says so and changes nothing. With Docker Compose, the `admin` service has the key since you [turned on encryption](docs/operations/secrets.md#turn-on-encryption). With the recommended host permissions, `myctx_owner` cannot read the key file. So run the command for a host in step 3 of [make the keys](docs/operations/secrets.md#turn-on-encryption), with the path of your file.
-
 <a name="new-names-of-the-keys"></a>
 
-**If your server has a server key and a recovery key, rename their settings.** They are called the main key and the restore key now. The keys stay the same, and you do not have to seal or encrypt anything again.
+**If the old database has a sealed key, [move the existing key](docs/operations/secrets.md#move-database-key) during migration.** Do this before starting the new server. The database now stores the ID of the key. A new key cannot open the sensitive texts and logins that you already have.
 
-| Before | Now |
-| --- | --- |
-| `MYCTX_SERVER_KEY`, `MYCTX_SERVER_KEY_FILE` | `MYCTX_MAIN_KEY`, `MYCTX_MAIN_KEY_FILE` |
-| `MYCTX_RECOVERY_RECIPIENT`, `--recovery-recipient` | `MYCTX_RESTORE_RECIPIENT`, `--restore-recipient` |
-| `--recovery-key-file`, `--old-server-key-file` | `--restore-key-file`, `--old-main-key-file` |
-
-- With only the old name of a key, the server and the commands that need the key stop and say the new name. If both names are set, the new one counts, so you can keep the old one until you are sure that you do not go back to v0.2.0. With Compose, going back also needs the old Compose file, because the new one does not pass on the old names.
-- **Docker Compose and the standalone stack:** the new Compose files pass on only the new names, so rename them in `.env` too. See the next paragraph for the file with the key.
-- **Host:** rename the setting in `/etc/myctx/env`. The file with the key can stay where it is.
-
-**If you use `docker-compose.yml` with a key in `secrets/server_key`,** give the key to the new file before the upgrade. It has a volume for the main key and no longer reads this secret:
-
-```sh
-# From self-hosting/docker/
-printf '\nMYCTX_MAIN_KEY=%s\n' "$(sudo grep -m1 '^AGE-SECRET-KEY-' secrets/server_key)" >> .env
-```
-
-If you forget it, `myctx db migrate` says that the main key is missing and changes nothing.
-
-**Connected accounts can turn on with this upgrade.** With the new Compose files, a server that never had a key gets a main key and a data key from `myctx db migrate` or the setup job. On a host or on Railway, this is so if you set a main key and no restore key until now. Then mail, Paperless and password managers are on afterwards. To keep them off, set `enabled = false` under `[connectors]`.
-
-**If both `MYCTX_MAIN_KEY` and `MYCTX_MAIN_KEY_FILE` are set,** `MYCTX_MAIN_KEY` counts now. Before, the file did.
+- With plain settings and a private file, give `MYCTX_MAIN_KEY_FILE` to the migration job for the move. The job writes `database_key` beside the old key. It needs to own the old file and be able to write in that directory. Set `database_key = { file = "/absolute/path/to/database_key" }` under `[server]` and remove the variable.
+- Otherwise, use `myctx db key export` with `--old-main-key-file` for the v0.2.0 server key or `--restore-key-file` for its recovery key. Save the output securely, set `server.database_key` and give the same option to the migration job. With Compose, use the old `secrets/server_key` only for the move. Keep it out of `.env`.
+- The old `MYCTX_SERVER_KEY`, `MYCTX_RECOVERY_RECIPIENT` and their file settings no longer configure the service. Remove them from the service environments. Keep the old private keys for older backups. Use `myctx db key prove` before removing the old sealed copy with `myctx db key remove-sealed`. Use `db key export` in place of `db key reseal` for the move. In scripts, `--old-server-key-file` becomes `--old-main-key-file` and `--recovery-key-file` becomes `--restore-key-file`.
+- After proving a copy, registering a new key, replacing the key or removing the sealed copy, `myctx db revert` refuses to undo the key migration. To go back, [restore the backup from before the upgrade](docs/operations/backup-and-restore.md#go-back-to-a-backup) with its original keys.
 
 **If the address of your database has a `@` in a setting or in the name of the database,** such as in `?user=alice@example.com`, write `%40` for it before the upgrade. In the password, write `%2F` for `/`, `%3F` for `?` and `%23` for `#`. If the password is in a setting, such as in `postgresql:///context?user=alice&password=horse&host=/run/postgresql`, move the name and the password before the `@`: `postgresql://alice:horse@/context?host=/run/postgresql`. A host that is not a folder goes after the `@`: `postgresql://alice:horse@db.example.com/context`. A `+` that stood for a space there is now `%20`. Otherwise the server and commands such as `myctx db migrate` refuse the address.
 

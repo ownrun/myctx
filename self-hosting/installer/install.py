@@ -69,7 +69,8 @@ def prepare(args):
         env.update(OIDC_ISSUER=args.issuer, OIDC_CLIENT_ID=args.client)
     env.update({name: secrets.token_hex(32) for name in PASSWORDS})
     env["COMPOSE_FILE"] = ":".join(files)
-    if (set(env) | {"COMPOSE_PROJECT_NAME", "MYCTX_IMAGE", "RAUTHY_HOST"}) & os.environ.keys():
+    reserved = {"COMPOSE_PROJECT_NAME", "MYCTX_IMAGE", "RAUTHY_HOST", "MYCTX_CREATE_DATABASE_KEY"}
+    if (set(env) | reserved) & os.environ.keys():
         raise ValueError("unset exported stack variables before running the installer")
 
     directory = args.directory.absolute()
@@ -89,6 +90,9 @@ def prepare(args):
                 url = f"{BASE}/{args.ref}/self-hosting/installer/{name}"
                 with urlopen(url, timeout=30) as response:
                     data = response.read()
+            # Leave older release files and operator-provided settings alone.
+            if name == "compose.yaml" and not args.no_database_key and b"MYCTX_CREATE_DATABASE_KEY:+" in data:
+                env["MYCTX_CREATE_DATABASE_KEY"] = "1"
             (Path(tmp) / name).write_bytes(data)
         (Path(tmp) / ".env").write_text("".join(f"{key}={value}\n" for key, value in env.items()))
         Path(tmp).rename(directory)
@@ -107,6 +111,7 @@ if __name__ == "__main__":
     parser.add_argument("--client", help="existing OIDC public client ID")
     parser.add_argument("--directory", type=Path, default=Path("myctx"))
     parser.add_argument("--external-proxy", action="store_true", help="omit Caddy with existing OIDC")
+    parser.add_argument("--no-database-key", action="store_true", help="leave the database key to the operator")
     parser.add_argument("--prepare-only", action="store_true", help="write files without starting Docker")
     parser.add_argument("--ref", default=RELEASE, help="Git ref for missing sibling Compose files (default: %(default)s)")
     try:

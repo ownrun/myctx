@@ -63,6 +63,7 @@ class Installer(unittest.TestCase):
             self.assertEqual({p.name for p in target.iterdir()},
                              {".env", "compose.yaml", "https.yaml", "compose.rauthy.yaml"})
             env = dict(line.split("=", 1) for line in (target / ".env").read_text().splitlines())
+            self.assertEqual(env["MYCTX_CREATE_DATABASE_KEY"], "1")
             self.assertEqual(env["OIDC_ISSUER"], "https://auth.example.com/auth/v1")
             self.assertEqual(len({env[name] for name in env if name.endswith("_PASSWORD")}), 4)
             repeated = subprocess.run([sys.executable, *args], capture_output=True, text=True)
@@ -92,6 +93,51 @@ class Installer(unittest.TestCase):
                     self.assertIn(f"/{'review' if ref else tag}/", load.call_args.args[0])
                     image = f"MYCTX_IMAGE=ghcr.io/ownrun/myctx:{tag}\n"
                     self.assertEqual(image in (target / ".env").read_text(), pinned)
+                    self.assertNotIn("MYCTX_CREATE_DATABASE_KEY", (target / ".env").read_text())
+
+    def test_operator_supplies_the_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "stack"
+            command = [sys.executable, str(STACK / "install.py"), "ctx.example.com",
+                       "--issuer", "https://id.example.com", "--client", "myctx", "--external-proxy",
+                       "--no-database-key", "--prepare-only", "--directory", str(target)]
+            subprocess.run(command, env={}, check=True, capture_output=True)
+            self.assertNotIn("MYCTX_CREATE_DATABASE_KEY", (target / ".env").read_text())
+
+    def test_checkout_setup_keeps_existing_settings(self):
+        root = STACK.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            docker = folder / "docker"
+            docker.mkdir()
+            script = docker / "prepare.py"
+            script.write_bytes((root / "docker/prepare.py").read_bytes())
+            (folder / "caddy").mkdir()
+            (folder / "caddy/Caddyfile").write_bytes((root / "caddy/Caddyfile").read_bytes())
+            template = folder / "config.toml"
+            template.write_bytes((root / "config.toml").read_bytes())
+            command = [sys.executable, str(script), "ctx.example.com", "https://id.example.com", "myctx"]
+            subprocess.run(command, env={}, check=True, capture_output=True)
+            config = docker / "config.toml"
+            original = config.read_text()
+            self.assertEqual(tomllib.loads(original)["server"]["database_key"],
+                             {"file": "/var/lib/myctx-keys/database_key"})
+            self.assertIn("COMPOSE_PROJECT_NAME=myctx-", (docker / ".env").read_text())
+            self.assertNotEqual(subprocess.run(command, env={}, capture_output=True).returncode, 0)
+            self.assertEqual(config.read_text(), original)
+
+            # A new installation with a key supplied by the operator.
+            docker.rename(folder / "first")
+            docker.mkdir()
+            script.write_bytes((root / "docker/prepare.py").read_bytes())
+            template.write_text(template.read_text().replace(
+                "\n[server]\n", '\n[server]\ndatabase_key = { file = "/private/custom" }\n', 1
+            ))
+            self.assertNotEqual(subprocess.run(command, env={}, capture_output=True).returncode, 0)
+            self.assertFalse(config.exists())
+            subprocess.run([*command, "--no-database-key"], env={}, check=True, capture_output=True)
+            self.assertEqual(tomllib.loads(config.read_text())["server"]["database_key"],
+                             {"file": "/private/custom"})
 
     def test_catalog(self):
         folder = STACK / "providers/dokploy/blueprints/myctx"

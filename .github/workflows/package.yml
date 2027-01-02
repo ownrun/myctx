@@ -153,13 +153,23 @@ jobs:
         run: |
           docker load --input dist/myctx-image-linux-amd64.tar.gz
           echo "MYCTX_IMAGE=myctx:$(python3 .github/release/release.py version)" >> "$GITHUB_ENV"
+      - name: Check fresh and existing standalone settings
+        working-directory: self-hosting/installer
+        run: |
+          env -u MYCTX_IMAGE python3 install.py ctx.example.com --issuer https://id.example.com \
+            --client myctx-console --external-proxy --prepare-only --directory "$RUNNER_TEMP/stack"
+          cd "$RUNNER_TEMP/stack"
+          docker compose config --format json | jq -e '
+            .services.bootstrap.command == ["db", "bootstrap", "--create-database-key-file", "/var/lib/myctx-keys/database_key"]
+            and (.services.myctx.environment.MYCTX_CONFIG_TOML | contains("database_key.file = \"/var/lib/myctx-keys/database_key\""))'
+          MYCTX_CREATE_DATABASE_KEY='' docker compose config --format json | jq -e '
+            .services.bootstrap.command == ["db", "bootstrap"]
+            and (.services.myctx.environment.MYCTX_CONFIG_TOML | contains("database_key") | not)'
       # The only check that reads config.toml from a file in a container. It needs no sign-in provider.
       - name: Follow section 3 of docs/server-installation.md
         working-directory: self-hosting/docker
         run: |
           python3 prepare.py ctx.example.com https://id.example.com myctx-console
-          # Opt in to a database key for this fresh installation.
-          sed -i '/^\[server\]$/a database_key = { file = "/var/lib/myctx-keys/database_key" }' config.toml
           sudo chgrp 65532 config.toml && sudo chmod 640 config.toml
           docker compose config -q
           docker compose up -d --wait postgres
