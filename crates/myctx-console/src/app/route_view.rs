@@ -320,7 +320,7 @@ pub(super) fn SignedInRouteView(
                         on_mutated=on_circles_mutated
                         on_unsaved=app_on_unsaved
                         on_flash=app_on_flash
-                        on_auth_err=move |err| state.handle_auth_error(err)
+                        on_auth_err
                     />
                 }
                 .into_any(),
