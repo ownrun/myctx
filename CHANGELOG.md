@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The server and worker must log in directly as `myctx_mcp`.** If you use another login that switches to this role, change `server.db_url` to connect as `myctx_mcp` and remove the role override. Startup and `myctx db check` also refuse a server login that can grant `myctx_user` or inherits its rights. Run [the database setup](docs/server-installation.md#prepare-postgresql) again as the original administrator to correct the membership.
 - **From a version before v0.2.0, upgrade to v0.2.0 first, then to this version.** `myctx db migrate` and the setup job refuse an older database and change nothing. An empty database and one of v0.2.0 work as before. See [how to go through v0.2.0](docs/operations/secrets.md#secret-fields).
 
   **An older backup goes through v0.2.0 too, with its two old keys.** So do not delete `MYCTX_SECRETS_KEY` and `MYCTX_SOURCES_KEY` while you keep a backup from before v0.2.0. This version does not read them any more, and `--secrets-key-file` and `--sources-key-file` are gone.

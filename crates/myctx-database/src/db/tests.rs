@@ -34,6 +34,33 @@ async fn connect(db: &TestDatabase) -> Result<DbPools> {
     Ok(DbPools::from_pools(pool.clone(), pool, timeout, timeout))
 }
 
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn only_the_server_reads_sessions_and_only_a_caller_reads_records() -> Result<()> {
+    isolated(async |db| {
+        let pools = connect(db).await?;
+        let alice = in_console(UserId::from_non_nil(db.create_user("alice").await?)?);
+        let sessions = "SELECT 1 FROM mcp.web_sessions LIMIT 1";
+        let records = "SELECT 1 FROM context.records LIMIT 1";
+        let mut server = pools.begin_system_tx().await?;
+        let mut person = pools.begin_read_tx(&alice).await?;
+        for (tx, allowed, denied) in [
+            (&mut *server, sessions, records),
+            (&mut *person, records, sessions),
+        ] {
+            tx.execute(allowed).await?;
+            let error = tx.execute(denied).await.err().context(denied)?;
+            assert_eq!(
+                error.as_database_error().and_then(|e| e.code()).as_deref(),
+                Some("42501"),
+                "{denied}: {error}"
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Who asks, as the access rules and the history see it.
 async fn seen(tx: &mut UserTx) -> Result<Vec<String>> {
     Ok(sqlx::query_scalar(

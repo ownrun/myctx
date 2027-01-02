@@ -175,13 +175,17 @@ flowchart TD
 
 ### 3.1 Which role a request uses
 
-The server logs in to PostgreSQL as one role. For documents, files and connected accounts it switches to `myctx_user` in each transaction. When the connection returns to the pool, the role and all settings are reset.
+The server and worker log in as `myctx_mcp`. Despite its name this login also serves the console and background jobs. It can look up a browser session or claim a job before it knows whose records it needs.
+
+For work on behalf of a person, [one statement](../crates/myctx-database/src/db.rs) checks that the account is enabled, switches to `myctx_user` and sets the person's UUID (`myctx.user_id`) and scopes (`myctx.scopes`). PostgreSQL uses these to check each row. The role and settings last only for the transaction. The pool also resets the connection before it is used again.
+
+The two roles keep mistakes local. A query as `myctx_mcp` cannot read `context.records` directly. A query as `myctx_user` cannot read `mcp.web_sessions`, even for someone with full console access.
 
 ```mermaid
 flowchart LR
     accTitle: Database roles
-    accDescr: The server logs in as myctx_mcp, which cannot reach documents or files. For each transaction it switches to myctx_user, whose rows depend on the person and the scopes. The owner role context is used only for maintenance.
-    M["myctx_mcp<br/>server login"] -->|"every request"| U["myctx_user"]
+    accDescr: The server and worker log in as myctx_mcp. For work on behalf of a person they switch to myctx_user for one transaction. The owner role context is used for migrations and maintenance.
+    M["myctx_mcp<br/>server and worker"] -->|"work for a person"| U["myctx_user"]
     U --> N["Schema context:<br/>documents, files, circles,<br/>sharing, approvals"]
     U --> I["Schema ingest:<br/>connected accounts"]
     M --> S["Schema mcp:<br/>sign-ins, sessions"]
@@ -200,7 +204,8 @@ flowchart LR
 - No server role can delete a document, a file or a version for good. [The trash](#trash) says how that works. Circles can only be archived.
 - A transaction without a person or without scopes finds no documents, files, circles or connected accounts and cannot write. A few helper functions still answer, for example whether a username exists.
 - A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or connected account. Registering an assistant at sign-in is the exception, because that creates its ID.
-- At startup the server checks the roles and rights in the database and refuses to run if they are wrong. `myctx db check` does [the same check](../crates/myctx-schema/sql/check.sql). The server also [tries](../crates/myctx-database/src/self_check.rs) to read and write without a person.
+- At startup the server and worker require both the login and the active role to be `myctx_mcp`. They also [try](../crates/myctx-database/src/self_check.rs) to read and write as `myctx_user` without a person.
+- Startup and `myctx db check` [check the database roles and rights](../crates/myctx-schema/sql/check.sql). The server login must be able to switch to `myctx_user` but must have neither its rights by default nor permission to grant it.
 
 Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and connected accounts, including sensitive ones. Sensitive texts and the logins of connected accounts are [encrypted](operations/secrets.md#what-is-encrypted), so they also need the main key to read those. The database owner can read everything else too. Protect both passwords like the data itself.
 

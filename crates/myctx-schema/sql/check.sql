@@ -111,10 +111,18 @@ SELECT rolname || ' must not have ' || attributes
 FROM wrong_role
 WHERE attributes <> ''
 
+-- Check the membership itself. NOINHERIT on the role is only a default for new grants.
 UNION ALL
-SELECT 'myctx_mcp cannot switch to myctx_user'
+SELECT membership.problem
 FROM request_role login JOIN request_role target ON target.rolname = 'myctx_user'
-WHERE login.rolname = 'myctx_mcp' AND NOT pg_has_role(login.oid, target.oid, 'SET')
+CROSS JOIN
+  LATERAL (
+    VALUES
+      (NOT pg_has_role(login.oid, target.oid, 'SET'), 'myctx_mcp cannot switch to myctx_user'),
+      (pg_has_role(login.oid, target.oid, 'USAGE'), 'myctx_mcp must not inherit myctx_user'),
+      (pg_has_role(login.oid, target.oid, 'MEMBER WITH ADMIN OPTION'), 'myctx_mcp must not grant myctx_user')
+  ) AS membership (wrong, problem)
+WHERE login.rolname = 'myctx_mcp' AND membership.wrong
 
 -- `myctx_vault` is left over from versions up to v0.1.10. It can do no more than `myctx_user`.
 UNION ALL
