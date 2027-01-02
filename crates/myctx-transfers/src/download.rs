@@ -81,6 +81,23 @@ impl StoredFile {
             .await?)
     }
 
+    /// The first bytes of the `total`, at most `limit` of them.
+    pub async fn read_start(&self, total: u64, limit: usize) -> Result<Vec<u8>, TransferError> {
+        let len = total.min(limit as u64);
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let stream = self.open_range(0, len - 1).await?;
+        let mut bytes = Vec::with_capacity(len as usize);
+        stream
+            .reader
+            .take(len)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(BlobError::from)?;
+        Ok(bytes)
+    }
+
     /// Read all of it, or `None` if it is larger than `max_bytes`.
     pub async fn read_all(&self, max_bytes: u64) -> Result<Option<Vec<u8>>, TransferError> {
         if self.known_size().is_some_and(|size| size > max_bytes) {

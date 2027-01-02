@@ -80,30 +80,6 @@ impl<'a> ManagedBlob<'a> {
         }
     }
 
-    /// Read at most the requested prefix for a text preview, with the full length for truncation.
-    pub async fn preview(&self, limit: usize) -> Result<Option<Vec<u8>>, TransferError> {
-        let Some(total) = self.0.total_size().await? else {
-            return Ok(None);
-        };
-        self.prefix(total, limit).await.map(Some)
-    }
-
-    async fn prefix(&self, total: u64, limit: usize) -> Result<Vec<u8>, TransferError> {
-        let len = total.min(limit as u64);
-        if len == 0 {
-            return Ok(Vec::new());
-        }
-        let stream = self.0.open_range(0, len - 1).await?;
-        let mut bytes = Vec::with_capacity(len as usize);
-        stream
-            .reader
-            .take(len)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(BlobError::from)?;
-        Ok(bytes)
-    }
-
     /// HEAD and unsatisfiable ranges never open the payload. The caller supplies
     /// browser policy for successful responses and can inspect the optional MIME prefix.
     pub async fn serve(
@@ -140,7 +116,7 @@ impl<'a> ManagedBlob<'a> {
         let separate = sniff
             && range.is_some_and(|(start, _, _)| start != 0 || len < total.min(SNIFF_BYTES as u64));
         let mut prefix = if separate {
-            Some(self.prefix(total, SNIFF_BYTES).await?)
+            Some(self.0.read_start(total, SNIFF_BYTES).await?)
         } else {
             None
         };

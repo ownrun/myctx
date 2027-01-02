@@ -6,7 +6,7 @@ use myctx_database::records::documents::{
     DocumentLookup, GetDocumentParams, VersionOrigin, history,
 };
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
-use myctx_transfers::text::{NoText, read_text};
+use myctx_transfers::text::{NoText, OfLargeText, TextToShow, text_to_show};
 use myctx_types::{AuthScope, ExternalKey, FileStorageKind, RecordKind, SpaceName, TextOf};
 use rmcp::model::CallToolResult;
 
@@ -121,31 +121,31 @@ pub async fn get_record(
     let mut next_step = None;
     let (mut download, mut picture) = (None, None);
     if let (Some(file), Some(text)) = (&file, &mut rec.text) {
-        text_of = Some(TextOf::Description);
-        if input.text_of != text_of {
-            match read_text(&deps.transfers, caller, file)
-                .await
-                .map_err(of_transfer)?
-            {
-                Ok(contents) => {
-                    text.show(&contents, page);
-                    text_of = Some(TextOf::Contents);
-                }
-                Err(reason) => {
-                    text_skipped_reason = Some(reason);
-                    // A description that somebody wrote must not be replaced, also not by one of an earlier version.
-                    let undescribed = file.is_current
-                        && file
-                            .description
-                            .as_ref()
-                            .is_some_and(|text| text.as_ref().expose().is_empty())
-                        && file.storage() == FileStorageKind::Blob;
-                    next_step = (reason == NoText::NoText && undescribed).then_some(
-                        "Read the file yourself, with `file_as`. Then save what it says as its `text` with `save_record`, so that a search finds it, or ask the person if they want that. If you cannot open it, tell them.",
-                    );
-                }
+        let shown = text_to_show(
+            &deps.transfers,
+            caller,
+            file,
+            input.text_of,
+            OfLargeText::Nothing,
+        );
+        (text_of, text_skipped_reason) = match shown.await.map_err(of_transfer)? {
+            TextToShow::Contents(contents) => {
+                text.show(&contents.text, page);
+                (Some(TextOf::Contents), None)
             }
-        }
+            TextToShow::Description(reason) => (Some(TextOf::Description), reason),
+            TextToShow::Nothing(reason) => (None, Some(reason)),
+        };
+        // A description that somebody wrote must not be replaced, also not by one of an earlier version.
+        let undescribed = file.is_current
+            && file
+                .description
+                .as_ref()
+                .is_some_and(|text| text.as_ref().expose().is_empty())
+            && file.storage() == FileStorageKind::Blob;
+        next_step = (text_skipped_reason == Some(NoText::NoText) && undescribed).then_some(
+            "Read the file yourself, with `file_as`. Then save what it says as its `text` with `save_record`, so that a search finds it, or ask the person if they want that. If you cannot open it, tell them.",
+        );
         match input.file_as {
             Some(FileAs::Download) => {
                 download = download_links(deps, auth, rec.id, requested_version, file).await?
@@ -203,8 +203,8 @@ pub async fn get_record(
     let (version, text) = rec
         .text
         .map(|text| {
-            // The description must not look like the contents that somebody asked for.
-            let missing = input.text_of == Some(TextOf::Contents) && text_skipped_reason.is_some();
+            // A file without `text_of` shows nothing. A document has only one text, and no reason.
+            let missing = text_of.is_none() && text_skipped_reason.is_some();
             let next_text_offset = text.next_offset(body_offset);
             let page = (!missing).then_some(TextPage {
                 next_text_offset,
