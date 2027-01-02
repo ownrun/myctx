@@ -118,6 +118,7 @@ pub async fn clean(
         .await;
         match result {
             Ok(()) => Ok(report),
+            Err(cause) if report.trash.is_none() && report.contents.is_none() => Err(cause),
             Err(cause) => Err(IncompleteSweep { report, cause }.into()),
         }
     };
