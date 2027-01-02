@@ -673,6 +673,10 @@ pub async fn an_assistant_asks_to_delete_a_version(env: &TestServer) -> Result<(
         .await?;
     let shown = alice.get_json(&question(&refused)?).await?["change"].clone();
     assert_eq!(shown["title"], "Delete version 1 of \"Boiler\"", "{shown}");
+    alice
+        .get_status(&format!("{path}?version=1"), StatusCode::OK)
+        .await?;
+    assert!(trash(&alice).await?.is_empty());
     alice.answer_change(&refused, true).await?;
     alice.get_status(&path, StatusCode::OK).await?;
     alice
@@ -683,6 +687,11 @@ pub async fn an_assistant_asks_to_delete_a_version(env: &TestServer) -> Result<(
     let done = result_of(env, &jwt, "manage_record", &refused).await?;
     assert_eq!(done["purge_at"], found[0]["purge_at"]);
     assert_eq!(done["records"][0]["title"], "Boiler");
+    assert_eq!(done["records"][0]["changed"], true);
+    assert_eq!(
+        done["records"][0]["revision"],
+        alice.get_json(&path).await?["revision"]
+    );
     let logged: Vec<Option<i32>> = sqlx::query_scalar(
         "SELECT (details ->> 'version')::integer FROM mcp.auth_audit_log WHERE action LIKE 'request.%'",
     )

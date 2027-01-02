@@ -4,7 +4,6 @@ use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::records::documents::archive::archive_records;
 use myctx_database::records::documents::history::restore_version;
 use myctx_database::records::sensitive::set_sensitive;
-use myctx_database::records::trash::check_ask_to_delete;
 use myctx_database::{AuthUser, ServiceError};
 use myctx_types::{AuditReason, AuthScope, ExpectedRevision};
 use rmcp::model::CallToolResult;
@@ -12,26 +11,10 @@ use rmcp::model::CallToolResult;
 use crate::schema::access::sharing::ChangeOutput;
 use crate::schema::records::manage::{ManageRecordAction, ManageRecordInput};
 use crate::schema::{parse_ids, parse_uuid};
-use crate::tools::requests::{or_ask, request_result};
+use crate::tools::requests::{change, request_result};
 use crate::tools::{
     RELOAD, ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes,
 };
-
-/// What to ask the person for if only they can do it. Input that is not valid is refused before that.
-fn to_ask(input: &ManageRecordInput) -> Option<AssistantAction> {
-    let ids = parse_ids(input.ids.as_deref()?).ok()?.ids();
-    match input.action {
-        ManageRecordAction::MarkOrdinary => Some(AssistantAction::MarkOrdinary { ids }),
-        ManageRecordAction::Delete => Some(AssistantAction::Delete {
-            ids,
-            version: input.version,
-        }),
-        ManageRecordAction::RestoreVersion
-        | ManageRecordAction::Archive
-        | ManageRecordAction::Restore
-        | ManageRecordAction::MarkSensitive => None,
-    }
-}
 
 /// What the person must hear when records become sensitive.
 const MARKED_SENSITIVE: [&str; 3] = [
@@ -48,16 +31,6 @@ pub(crate) async fn manage_record(
     if let Some(id) = &input.request_id {
         return request_result(deps, auth, id).await;
     }
-    let (action, reason) = (to_ask(&input), input.reason.clone());
-    let result = change_record(deps, auth, input).await;
-    or_ask(deps, auth, &reason, action, result).await
-}
-
-async fn change_record(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    input: ManageRecordInput,
-) -> Result<CallToolResult, ServiceError> {
     // The change itself asks for the right of the kind. Without the one for documents, only files are left.
     let has = |scope| auth.caller.scopes().has(scope);
     let only_files = !has(AuthScope::ContextWrite)
@@ -69,9 +42,8 @@ async fn change_record(
         &[AuthScope::ContextRead, AuthScope::ContextWrite]
     };
     require_scopes(auth, scopes)?;
-    let caller = auth
-        .caller
-        .with_reason(AuditReason::try_new(&input.reason)?.into_inner());
+    let why = AuditReason::try_new(&input.reason)?;
+    let caller = || auth.caller.with_reason(why.as_str());
 
     if input.action == ManageRecordAction::RestoreVersion {
         let (None, Some(id), Some(expected_revision), Some(version)) =
@@ -83,7 +55,7 @@ async fn change_record(
         };
         let expected_revision = ExpectedRevision::try_new(expected_revision)?;
         let id = parse_uuid(&id, "id")?;
-        let restored = restore_version(&deps.database, &caller, id, expected_revision, version)
+        let restored = restore_version(&deps.database, &caller(), id, expected_revision, version)
             .await
             .map_err(|err| err.advise_after_conflict(RELOAD))?;
         return json_success(&ChangeOutput::new(vec![restored.into()], Vec::new()));
@@ -104,17 +76,25 @@ async fn change_record(
     // The assistant names no revision, because these actions change no content.
     let records = parse_ids(&ids)?;
     let done = match input.action {
-        ManageRecordAction::MarkSensitive | ManageRecordAction::MarkOrdinary => {
-            let sensitive = input.action == ManageRecordAction::MarkSensitive;
-            set_sensitive(&deps.database, &caller, &records, sensitive).await?
+        ManageRecordAction::MarkOrdinary | ManageRecordAction::Delete => {
+            let ids = records.ids();
+            let action = if deleting {
+                AssistantAction::Delete {
+                    ids,
+                    version: input.version,
+                }
+            } else {
+                AssistantAction::MarkOrdinary { ids }
+            };
+            let done = change(deps, auth, &action, &why).await?;
+            return json_success(&ChangeOutput::from(done));
         }
-        ManageRecordAction::Delete => {
-            check_ask_to_delete(&deps.database, &caller, &records).await?;
-            return Err(ServiceError::person_required());
+        ManageRecordAction::MarkSensitive => {
+            set_sensitive(&deps.database, &caller(), &records, true).await?
         }
         action => {
             let archive = action == ManageRecordAction::Archive;
-            archive_records(&deps.database, &caller, records, archive).await?
+            archive_records(&deps.database, &caller(), records, archive).await?
         }
     };
     let marked = input.action == ManageRecordAction::MarkSensitive

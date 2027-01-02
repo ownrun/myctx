@@ -172,7 +172,7 @@ pub(crate) async fn delete_in_tx(
 }
 
 /// Whether an assistant may ask the person to delete these. PostgreSQL never lets it do that itself.
-pub async fn check_ask_to_delete(
+pub(crate) async fn check_ask_to_delete(
     Database { pools, .. }: &Database,
     caller: &Caller,
     records: &RecordsToChange,

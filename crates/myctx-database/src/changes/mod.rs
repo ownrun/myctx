@@ -19,7 +19,8 @@ use crate::access::rights::{RecordChange, RecordsToChange};
 use crate::access::sharing::FileLeftOut;
 use crate::changes::perform::perform;
 use crate::changes::run::{Ran, run};
-use crate::records::sensitive::set_sensitive_in_tx;
+use crate::records::sensitive::{set_sensitive, set_sensitive_in_tx};
+use crate::records::trash::check_ask_to_delete;
 use crate::tx::UserTx;
 use crate::{Caller, Database, ErrorCode, ServiceError};
 
@@ -54,6 +55,21 @@ async fn change(
     caller: &Caller,
     action: &AssistantAction,
 ) -> Result<AccessChanged, ServiceError> {
+    if let AssistantAction::Delete { ids, .. } | AssistantAction::MarkOrdinary { ids } = action {
+        let records = RecordsToChange::new(ids, Default::default())?;
+        if matches!(action, AssistantAction::Delete { .. }) {
+            // Even an ordinary record or one earlier version always needs the person.
+            check_ask_to_delete(database, caller, &records).await?;
+            return Err(ServiceError::person_required());
+        }
+        // The preview only checks ownership. Here the assistant needs the right to change every
+        // record, even when all are ordinary already.
+        let done = set_sensitive(database, caller, &records, false).await?;
+        return Ok(AccessChanged {
+            records: done.records.into_iter().map(Into::into).collect(),
+            ..AccessChanged::default()
+        });
+    }
     if let Some(name) = action.circle() {
         let mut tx = database.pools.begin_write_tx(caller).await?;
         let user = caller.user_id();

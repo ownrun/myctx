@@ -26,22 +26,6 @@ pub(super) async fn change(
     }
 }
 
-/// If only the person may do it, ask them to let the server make the change.
-pub(super) async fn or_ask(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    reason: &str,
-    action: Option<AssistantAction>,
-    result: Result<CallToolResult, ServiceError>,
-) -> Result<CallToolResult, ServiceError> {
-    match (action, result) {
-        (Some(action), Err(err)) if err.code() == ErrorCode::PersonRequired => {
-            ask_person(deps, auth, reason, &action).await
-        }
-        (_, result) => result,
-    }
-}
-
 /// Ask, whatever the assistant may do itself.
 pub(super) async fn ask_person(
     deps: &ToolDeps,
