@@ -10,9 +10,9 @@ use myctx_console_api::endpoint::EmptyJson;
 use myctx_console_api::{DeletedResponse, endpoints};
 use myctx_types::{AccountAccess, AgentId, ConnectedAccountUuid};
 
-use super::error::Effect;
-use super::request::{ApiRequest, RouteGroup};
-use super::{ApiCall, ConsoleApi};
+use crate::api::error::Effect;
+use crate::api::request::{ApiRequest, RouteGroup};
+use crate::api::{ApiCall, ConsoleApi};
 
 impl ConsoleApi {
     pub fn consume_connected_account_draft(&self, token: &str) -> ApiCall<DraftEnvelope> {
@@ -87,12 +87,12 @@ impl ConsoleApi {
         ))
     }
 
-    pub fn explain_mail_changes(
+    pub(crate) fn explain_account_changes(
         &self,
         connected_account_id: ConnectedAccountUuid,
     ) -> ApiCall<ConnectedAccountEnvelope> {
         self.call(ApiRequest::send(
-            endpoints::EXPLAIN_MAIL_CHANGES,
+            endpoints::EXPLAIN_ACCOUNT_CHANGES,
             connected_account_id,
             &EmptyJson {},
         ))

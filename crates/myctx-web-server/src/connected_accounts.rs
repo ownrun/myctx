@@ -43,7 +43,9 @@ use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
 use myctx_database::connected_accounts::drafts::{ConnectedAccountDraft, DraftToken};
-use myctx_database::connected_accounts::mail_changes::explain_mail_changes;
+use myctx_database::connected_accounts::mail_changes::{
+    explain_account_changes, explain_mail_changes,
+};
 use myctx_database::{AuthUser, ServiceError};
 use myctx_identity::WebSessionUser;
 use myctx_types::{
@@ -133,6 +135,7 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
         )
         .on(endpoints::SET_ACCOUNT_ACCESS, put_api_account_access)
         .on(endpoints::EXPLAIN_MAIL_CHANGES, post_api_explain)
+        .on(endpoints::EXPLAIN_ACCOUNT_CHANGES, post_api_explain_account)
         .on(endpoints::SET_ASSISTANT_ACCOUNT, put_api_assistant_account)
         .on(endpoints::GET_PASSWORD_LIST, get_api_passwords);
     let guard = |routes: ConsoleRouter| {
@@ -419,6 +422,16 @@ async fn post_api_explain(
 ) -> ApiResult {
     let id = parse_uuid(&raw_id, "connected account")?;
     explain_mail_changes(&state.database, &session.caller(), id).await?;
+    saved_account(&state, &session, id).await
+}
+
+async fn post_api_explain_account(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let id = parse_uuid(&raw_id, "connected account")?;
+    explain_account_changes(&state.database, &session.caller(), id).await?;
     saved_account(&state, &session, id).await
 }
 

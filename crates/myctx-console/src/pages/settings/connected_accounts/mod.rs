@@ -475,7 +475,7 @@ pub fn ConnectedAccountsSettingsView(
             return;
         };
         spawn_local(async move {
-            match client.explain_mail_changes(id).await {
+            match client.explain_account_changes(id).await {
                 Ok(env) => {
                     let _ = set_connected_accounts.try_update(|list| {
                         if let Some(slot) = list.iter_mut().find(|s| s.id == id) {
@@ -486,7 +486,7 @@ pub fn ConnectedAccountsSettingsView(
                 Err(err) if is_auth_redirect_error(&err) => on_auth_err(err),
                 Err(err) => {
                     let _ = on_flash.try_run(FlashMessage::err(format!(
-                        "Assistants cannot change mails here yet, because this was not saved: {}",
+                        "The new actions are still off because the server could not save that you saw this page. {}",
                         err.message
                     )));
                 }

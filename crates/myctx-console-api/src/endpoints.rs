@@ -302,10 +302,14 @@ endpoints! {
     pub const SET_ACCOUNT_ACCESS:
         Endpoint<ConnectedAccountUuid, (), AccountAccessRequest, ConnectedAccountEnvelope> =
         Endpoint::put("/api/connected-accounts/{id}/access");
-    /// The person has seen that assistants can also change mails in it.
+    /// Older pages explained only archiving and drafts.
     pub const EXPLAIN_MAIL_CHANGES:
         Endpoint<ConnectedAccountUuid, (), EmptyJson, ConnectedAccountEnvelope> =
         Endpoint::post("/api/connected-accounts/{id}/explained");
+    /// The page explained the new actions of assistants on this account.
+    pub const EXPLAIN_ACCOUNT_CHANGES:
+        Endpoint<ConnectedAccountUuid, (), EmptyJson, ConnectedAccountEnvelope> =
+        Endpoint::post("/api/connected-accounts/{id}/changes-explained");
     pub const SET_ASSISTANT_ACCOUNT:
         Endpoint<(ConnectedAccountUuid, AgentId), (), AssistantAccountRequest, ConnectedAccountEnvelope> =
         Endpoint::put("/api/connected-accounts/{id}/assistants/{agent}");
