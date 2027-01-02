@@ -313,7 +313,7 @@ fn a_wrong_secret_for_introspection_is_refused(
     refused_without_the_secret(auth_with("", &format!("{INTROSPECT}{setting}")), reason)
 }
 
-fn refused_without_the_secret(loaded: Result<AuthConfig>, reason: &str) -> Result<()> {
+fn refused_without_the_secret<T>(loaded: Result<T>, reason: &str) -> Result<()> {
     let error = loaded.err().context("it was accepted")?;
     let shown = format!("{error:#}");
     assert!(shown.contains(reason), "{shown}");
@@ -322,6 +322,97 @@ fn refused_without_the_secret(loaded: Result<AuthConfig>, reason: &str) -> Resul
         "{shown}"
     );
     Ok(())
+}
+
+/// Somebody can put a secret into the wrong line, and logs are often open to more people than the config.
+#[rstest]
+#[case("", "id = 'DEMO!'", "invalid auth.provider.id")]
+#[case(
+    "",
+    "scopes = ['openid', 'DEMO key']",
+    "invalid auth.provider.scopes, entry 2"
+)]
+#[case("", "groups_claim = 'DEMO key'", "invalid auth.provider.groups_claim")]
+#[case(
+    "",
+    "allowed_groups = ['family', \"DEMO\\u0007\"]",
+    "invalid auth.provider.allowed_groups, entry 2"
+)]
+#[case(
+    "",
+    "[auth.external_as]\nprovider = 'DEMO!'",
+    "invalid auth.external_as.provider"
+)]
+#[case(
+    "",
+    "[auth.external_as]\nprovider = 'demo7341'",
+    "auth.external_as.provider does not match the id"
+)]
+#[case(
+    "",
+    "[auth.external_as]\nscopes_supported = ['openid', 'DEMO']",
+    "invalid auth.external_as.scopes_supported, entry 2"
+)]
+#[case(
+    "",
+    "[auth.external_as]\nrequired_scopes = ['DEMO']",
+    "invalid auth.external_as.required_scopes, entry 1"
+)]
+#[case(
+    "",
+    "[auth.external_as]\ndefault_scopes = ['sources:read', 'DEMO']",
+    "invalid auth.external_as.default_scopes, entry 2"
+)]
+#[case("", "[files]\ndefault_store = 'DEMO!'", "invalid files.default_store")]
+#[case(
+    "",
+    "[files]\ndefault_store = 'demo7341'",
+    "files.default_store is not the name of a store"
+)]
+#[case("mcp_request_timeout = 'DEMO'", "", "invalid duration")]
+#[case("mcp_request_timeout = '5m DEMO'", "", "invalid duration")]
+#[case("mcp_request_timeout = '-7341s'", "", "must not be negative")]
+#[case("mcp_request_timeout = 'P7341Y'", "", "unsupported calendar units")]
+fn a_secret_in_the_wrong_setting_is_not_shown(
+    #[case] server: &str,
+    #[case] provider_and_sections: &str,
+    #[case] reason: &str,
+) -> Result<()> {
+    let toml = format!(
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+{server}
+[auth.provider]
+issuer = "https://id.example.com"
+client_id = "myctx"
+{provider_and_sections}
+"#
+    );
+    let loaded = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default());
+    refused_without_the_secret(loaded, reason)
+}
+
+#[rstest]
+#[case("\"us-west-004\"", "invalid files.stores.myb2.region")]
+#[case("\"bkt\"", "invalid files.stores.myb2.bucket")]
+#[case("\"prod\"", "invalid files.stores.myb2.prefix")]
+#[case(
+    "\"https://s3.example.com\"",
+    "files.stores.myb2.endpoint must use https://"
+)]
+fn a_secret_in_the_wrong_setting_of_a_store_is_not_shown(
+    #[case] from: &str,
+    #[case] reason: &str,
+) -> Result<()> {
+    refused_without_the_secret(s3_store_changed(from, "\"DEMO7341://a?b\""), reason)
+}
+
+#[test]
+fn a_name_has_characters_and_not_bytes() -> Result<()> {
+    let load = |length| auth_with(&format!("display_name = '{}'", "é".repeat(length)), "");
+    load(64)?;
+    refused_without_the_secret(load(65), "must have at most 64 characters")
 }
 
 #[test]
@@ -364,18 +455,49 @@ client_id = "lc"
         "https://login.microsoftonline.com/common",
         "https://login.microsoftonline.com/consumers/v2.0",
         "https://login.microsoftonline.com/organizations/v2.0",
+        "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
     ]
     .into_iter()
-    .for_each(|bad_issuer| {
-        assert!(
-            Config::from_toml_and_secrets(
-                &make(bad_issuer, r#"registration = "anyone""#, ""),
-                RuntimeSecrets::default()
-            )
-            .is_err(),
-            "expected {bad_issuer} to fail under registration = anyone"
+    .try_for_each(|bad_issuer| -> Result<()> {
+        let error = Config::from_toml_and_secrets(
+            &make(bad_issuer, r#"registration = "anyone""#, ""),
+            RuntimeSecrets::default(),
+        )
+        .err()
+        .context("accepted a public issuer with open registration")?;
+        assert_eq!(
+            format!("{error:#}"),
+            r#"auth.provider: registration = "anyone" is forbidden for an issuer where everybody can get an account; use registration = "invite_only" or "group""#
         );
-    });
+        Ok(())
+    })?;
+    // A provider of your own, or one company at Microsoft.
+    [
+        "https://auth.example.com/auth/v1",
+        "https://login.microsoftonline.com/01234567-89ab-cdef-0123-456789abcdef/v2.0",
+    ]
+    .into_iter()
+    .flat_map(|issuer| [(issuer, ""), (issuer, "allowed_groups = []")])
+    .try_for_each(|(issuer, groups)| {
+        let provider = format!("registration = \"anyone\"\n{groups}");
+        let toml = make(issuer, &provider, "");
+        Config::from_toml_and_secrets(&toml, RuntimeSecrets::default()).map(drop)
+    })?;
+
+    // Everybody in is the opposite of only some groups.
+    let groups = "allowed_groups = [\"family\"]";
+    let load = |registration: &str| {
+        let provider = format!("registration = \"{registration}\"\n{groups}");
+        let toml = make("https://auth.example.com/auth/v1", &provider, "");
+        Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())
+    };
+    let error = format!("{:#}", load("anyone").err().context("accepted")?);
+    assert_eq!(
+        error,
+        "auth.provider has allowed_groups, but registration = \"anyone\" lets everybody in. Write registration = \"group\" to let in only these groups, or remove allowed_groups"
+    );
+    load("group")?;
+    load("invite_only")?;
 
     // console:full forbidden in scopes_supported and required_scopes.
     assert!(
@@ -1220,6 +1342,13 @@ default_store = "store_a"
     ));
     let res = Config::from_toml_and_secrets(&toml, store_test_secrets(&["store_a", "store_b"])?);
     assert_eq!(res.is_ok(), allowed, "unexpected result: {res:?}");
+    if let Err(error) = res {
+        let shown = format!("{error:#}");
+        assert!(
+            !shown.contains("example.com") && !shown.contains("bkt"),
+            "{shown}"
+        );
+    }
     Ok(())
 }
 
@@ -1856,6 +1985,10 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
         anyhow::Ok(())
     })?;
 
+    let same = two_local_toml("/tmp/DEMO", &id_a, "/tmp/DEMO/child", &id_b);
+    let same = Config::from_toml_and_secrets(&same, store_test_secrets(&["enc_a", "enc_b"])?);
+    refused_without_the_secret(same, "equal or nested blob_dir")?;
+
     // 4. LocalPlaintext + LocalEncrypted overlap rejected (equal & nested)
     let cas_overlap = wrap_files_toml(&format!(
         "[files]\ndefault_store = \"local_enc\"\n\
@@ -2239,8 +2372,14 @@ poll_interval = "5s"
         cfg.server.db_file_statement_timeout.into_inner(),
         Duration::from_secs(45)
     );
-    assert_eq!(cfg.server.mcp_request_timeout, Duration::from_secs(45));
-    assert_eq!(cfg.server.file_request_timeout, Duration::from_secs(180));
+    assert_eq!(
+        cfg.server.mcp_request_timeout.into_inner(),
+        Duration::from_secs(45)
+    );
+    assert_eq!(
+        cfg.server.file_request_timeout.into_inner(),
+        Duration::from_secs(180)
+    );
     assert_eq!(cfg.server.trash_days, 7);
     assert_eq!(
         cfg.auth.sessions.idle_ttl.into_inner(),
@@ -2262,7 +2401,7 @@ poll_interval = "5s"
         cfg.files.download_ttl.into_inner(),
         Duration::from_secs(1_200)
     );
-    assert_eq!(cfg.files.upload_ttl, Duration::from_secs(900));
+    assert_eq!(cfg.files.upload_ttl.into_inner(), Duration::from_secs(900));
     assert_eq!(
         cfg.files.multipart_session_ttl.into_inner(),
         Duration::from_secs(172_800)
@@ -2291,6 +2430,26 @@ poll_interval = "5s"
         );
     });
 
+    Ok(())
+}
+
+/// Everything after the address would land behind it, as in `https://ctx.example.com/?a/mcp`.
+#[rstest]
+#[case("https://ctx.example.com/?a=DEMO")]
+#[case("https://ctx.example.com/?")]
+#[case("https://ctx.example.com/#DEMO")]
+#[case("https://DEMO@ctx.example.com")]
+#[case("https://:DEMO@ctx.example.com")]
+fn the_public_address_is_only_an_address(#[case] address: &str) -> Result<()> {
+    let toml = format!(
+        "[server]\npublic_base_url = \"{address}\"\n[auth.provider]\nissuer = \"https://id.example.com\"\nclient_id = \"myctx\"\n"
+    );
+    let refused = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default()).err();
+    let error = format!("{:#}", refused.context("accepted")?);
+    assert_eq!(
+        error,
+        "server.public_base_url must not have a login, a query or a fragment"
+    );
     Ok(())
 }
 
@@ -2474,6 +2633,62 @@ required_scopes = ["context:read"]
     Config::from_toml_and_secrets(&toml, secrets)
 }
 
+#[test]
+fn the_id_and_the_folder_of_an_encrypted_store_are_not_shown() -> Result<()> {
+    let recipient = myctx_test_basics::test_pq_age_recipient(42)?;
+    let load = |folder: &str, id: &str| {
+        let store = local_enc_store_block("local_enc", folder, id, &recipient, "pq-required");
+        test_config("", &store, RuntimeSecrets::default())
+    };
+    let id = StoreId::now_v7().to_string();
+    let wrong_id = load("/tmp/demo", "DEMO");
+    refused_without_the_secret(
+        wrong_id,
+        "invalid files.stores.local_enc.encryption.store_id",
+    )?;
+    let folder = "files.stores.local_enc.blob_dir must be an absolute path";
+    refused_without_the_secret(load("DEMO", &id), folder)
+}
+
+#[rstest]
+#[case(
+    "https://one.example.com",
+    "auth.providers[1] has the id of an earlier provider"
+)]
+#[case(
+    "https://two.example.com/DEMO",
+    "auth.providers[1] has the issuer of an earlier provider"
+)]
+fn two_equal_providers_are_named_by_their_place(
+    #[case] first: &str,
+    #[case] reason: &str,
+) -> Result<()> {
+    let id = if first.contains("one") {
+        "demo7341"
+    } else {
+        "other"
+    };
+    let toml = format!(
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[[auth.providers]]
+id = "{id}"
+issuer = "{first}"
+client_id = "myctx"
+[[auth.providers]]
+id = "demo7341"
+issuer = "https://two.example.com/DEMO"
+client_id = "myctx"
+"#
+    );
+    let error = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())
+        .err()
+        .context("accepted a repeated provider")?;
+    assert_eq!(format!("{error:#}"), reason);
+    Ok(())
+}
+
 /// What the administrator sees when the server does not start.
 fn refusal(sections: &str) -> Result<String> {
     let refused = test_config("", sections, RuntimeSecrets::default()).err();
@@ -2500,6 +2715,8 @@ fn refusal(sections: &str) -> Result<String> {
 #[case("files", "multipart_chunks_per_part", &["5", "5119\nmax_proxied_chunks_per_part = 5119"], &[("4", "must be between 5 and 5119, not 4."), ("5120", "must be between 5 and 5119, not 5120.")])]
 #[case("files", "max_proxied_chunks_per_part", &["5\nmultipart_chunks_per_part = 5", "5119"], &[("4", "must be between 5 and 5119, not 4."), ("5120", "must be between 5 and 5119, not 5120.")])]
 #[case("files", "download_ttl", &["'1s'", "'1h'"], &[("'999ms'", "must be between 1s and 1h, not 999ms."), ("'1h 1s'", "must be between 1s and 1h, not 1h 1s.")])]
+#[case("files", "upload_ttl", &["'1s'", "'30d'"], &[("'0s'", "must be at least 1s, not 0s."), ("'999ms'", "must be at least 1s, not 999ms.")])]
+#[case("files", "max_capabilities", &["1"], &[("0", "must be at least 1, not 0.")])]
 #[case("files", "multipart_session_ttl", &["'1m'", "'7d'"], &[("'59s'", "must be between 1m and 7d, not 59s."), ("'7d 1s'", "must be between 1m and 7d, not 168h 1s.")])]
 #[case("auth.sessions", "idle_ttl", &["'1s'"], &[("'999ms'", "must be at least 1s, not 999ms.")])]
 #[case("auth.sessions", "fresh_auth_ttl", &["'1s'"], &[("'999ms'", "must be at least 1s, not 999ms.")])]
@@ -2533,7 +2750,10 @@ fn a_setting_has_a_limit(
 #[case("db_file_pool_connections", &["1", "12"], &[("0", "must be at least 1, not 0.")])]
 #[case("db_statement_timeout", &["'0s'", "'1ms'", "'24h'"], &[("'999us'", "must be between 1ms and 24h, or 0s for no limit, not 999µs."), ("'24h 1ms'", "must be between 1ms and 24h, or 0s for no limit, not 24h 1ms.")])]
 #[case("db_file_statement_timeout", &["'0s'", "'1ms'", "'24h'"], &[("'999us'", "must be between 1ms and 24h, or 0s for no limit, not 999µs."), ("'24h 1ms'", "must be between 1ms and 24h, or 0s for no limit, not 24h 1ms.")])]
-fn a_setting_of_the_database_has_a_limit(
+#[case("mcp_max_concurrent", &["1"], &[("0", "must be at least 1, not 0.")])]
+#[case("mcp_request_timeout", &["'1ns'"], &[("'0s'", "must be more than 0, not 0s.")])]
+#[case("file_request_timeout", &["'1ns'"], &[("'0s'", "must be more than 0, not 0s.")])]
+fn a_setting_of_the_server_has_a_limit(
     #[case] setting: &str,
     #[case] accepted: &[&str],
     #[case] refused: &[(&str, &str)],
@@ -2554,6 +2774,14 @@ fn a_setting_of_the_database_has_a_limit(
         assert!(error.contains(text), "{error}");
         Ok(())
     })
+}
+
+#[test]
+fn a_session_ends_at_the_latest_with_its_sign_in() -> Result<()> {
+    let error = refusal("[auth.sessions]\nidle_ttl = '30d'\nabsolute_ttl = '7d'")?;
+    let text = "auth.sessions.idle_ttl must be at most absolute_ttl, which is 7d, not 30d";
+    assert!(error.contains(text), "{error}");
+    Ok(())
 }
 
 #[test]

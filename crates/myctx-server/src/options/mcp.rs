@@ -9,7 +9,7 @@ pub fn mcp_options(config: &Config) -> Result<McpOptions> {
         allowed_host: server.public_host()?,
         allowed_origins: server.rmcp_allowed_origins()?,
         max_request_body_bytes: server.mcp_max_request_body_bytes,
-        slow_search_time: server.mcp_request_timeout * 2 / 3,
+        slow_search_time: server.mcp_request_timeout.into_inner() * 2 / 3,
         allow_inline_images: config.files.allow_inline_images,
         max_inline_image_bytes: config.files.max_inline_image_bytes,
     })

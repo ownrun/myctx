@@ -9,8 +9,8 @@ pub fn http_options(config: &Config) -> HttpOptions {
         public_base_url: server.public_base_url_trimmed().to_owned(),
         mcp_resource: server.mcp_resource_uri(),
         mcp_allowed_origins: server.canonical_allowed_origins().to_vec(),
-        mcp_max_concurrent: server.mcp_max_concurrent,
-        mcp_request_timeout: server.mcp_request_timeout,
+        mcp_max_concurrent: server.mcp_max_concurrent.into_inner(),
+        mcp_request_timeout: server.mcp_request_timeout.into_inner(),
         public_tool_list: server.public_tool_list,
         providers: auth
             .providers()
@@ -30,7 +30,7 @@ pub fn http_options(config: &Config) -> HttpOptions {
         session_absolute_ttl: auth.sessions.absolute_ttl.into_inner(),
         fresh_auth_ttl: auth.sessions.fresh_auth_ttl.into_inner(),
         max_save_request_bytes: server.mcp_max_request_body_bytes,
-        file_request_timeout: server.file_request_timeout,
+        file_request_timeout: server.file_request_timeout.into_inner(),
         trash_days: server.trash_days,
         connected_account_defaults: ConnectedAccountDefaults {
             max_initial_messages: config.connectors.max_initial_messages.into_inner(),

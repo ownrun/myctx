@@ -36,7 +36,7 @@ client_auth = "none"                 # "none" (PKCE S256) | "client_secret_basic
 scopes = ["openid", "profile", "email", "groups"]
 registration = "group"               # "invite_only" (default) | "group" | "anyone"
 groups_claim = "groups"              # dot-path supported (e.g. "realm_access.roles")
-allowed_groups = ["myctx"]     # required non-empty when registration = "group"
+allowed_groups = ["myctx"]           # required with registration = "group". Remove it for "anyone"
 backchannel_logout = false           # set true to mount POST /oauth/backchannel-logout/{provider_id}
 rp_initiated_logout = false          # set true to return IdP end_session_endpoint on Console logout
 # internal_url = "http://127.0.0.1:8085"   # optional loopback/mesh IdP URL

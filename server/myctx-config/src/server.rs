@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_secret::SecretText;
@@ -14,8 +13,7 @@ use crate::defaults::{
     default_mcp_max_concurrent, default_mcp_max_request_body_bytes, default_mcp_request_timeout,
     default_trash_days,
 };
-use crate::duration::deserialize_duration;
-use crate::limits::{PoolConnections, StatementTimeout};
+use crate::limits::{ConcurrentRequests, PoolConnections, RequestTimeout, StatementTimeout};
 use crate::secrets::SecretSetting;
 
 /// Built-in browser origins allowed for `/mcp` CORS and `rmcp` Origin validation when
@@ -70,19 +68,13 @@ pub struct RawServerConfig {
     #[serde(default = "default_db_file_statement_timeout")]
     db_file_statement_timeout: StatementTimeout,
     #[serde(default = "default_mcp_max_concurrent")]
-    mcp_max_concurrent: usize,
+    mcp_max_concurrent: ConcurrentRequests,
     #[serde(default = "default_mcp_max_request_body_bytes")]
     mcp_max_request_body_bytes: usize,
-    #[serde(
-        default = "default_mcp_request_timeout",
-        deserialize_with = "deserialize_duration"
-    )]
-    mcp_request_timeout: Duration,
-    #[serde(
-        default = "default_file_request_timeout",
-        deserialize_with = "deserialize_duration"
-    )]
-    file_request_timeout: Duration,
+    #[serde(default = "default_mcp_request_timeout")]
+    mcp_request_timeout: RequestTimeout,
+    #[serde(default = "default_file_request_timeout")]
+    file_request_timeout: RequestTimeout,
     #[serde(default = "default_trash_days")]
     trash_days: u16,
 }
@@ -109,10 +101,10 @@ pub struct ServerConfig {
     pub db_file_pool_connections: PoolConnections,
     pub db_statement_timeout: StatementTimeout,
     pub db_file_statement_timeout: StatementTimeout,
-    pub mcp_max_concurrent: usize,
+    pub mcp_max_concurrent: ConcurrentRequests,
     pub mcp_max_request_body_bytes: usize,
-    pub mcp_request_timeout: Duration,
-    pub file_request_timeout: Duration,
+    pub mcp_request_timeout: RequestTimeout,
+    pub file_request_timeout: RequestTimeout,
     /// How long a deleted document, file or version can be restored. 0 deletes it for good at once.
     pub trash_days: u16,
 }
@@ -163,6 +155,13 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
     }
     if public_url.scheme() == "http" && !is_loopback_url(&public_url) {
         anyhow::bail!("server.public_base_url must use https:// for non-loopback hosts");
+    }
+    if !public_url.username().is_empty()
+        || public_url.password().is_some()
+        || public_url.query().is_some()
+        || public_url.fragment().is_some()
+    {
+        anyhow::bail!("server.public_base_url must not have a login, a query or a fragment");
     }
     let mut public_base_url = public_url;
     let trimmed_path = public_base_url.path().trim_end_matches('/').to_string();

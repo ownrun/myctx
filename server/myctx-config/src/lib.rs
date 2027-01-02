@@ -46,7 +46,7 @@ pub use files::{
     LocalPlaintextConfig, LocalStoreQualifyConfig, RecipientPolicy, S3SseMode, S3StoreConfig,
     StoreConfig, StoreEncryptionConfig,
 };
-pub use limits::{FreshAuthTtl, InitialMessages, PollInterval, PoolConnections};
+pub use limits::{FreshAuthTtl, InitialMessages, PollInterval, PoolConnections, RequestTimeout};
 use myctx_net_guard::Host;
 use myctx_types::StoreName;
 pub use myctx_types::{DbRole, Username};

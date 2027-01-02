@@ -25,11 +25,11 @@ use crate::defaults::{
     default_s3_provider_max_part_bytes, default_true, default_upload_cutoff_bytes,
     default_upload_ttl,
 };
-use crate::duration::{deserialize_duration, parse_config_duration};
+use crate::duration::parse_config_duration;
 use crate::limits::{
     BlobBytes, ChunksPerPart, ConcurrentTransfers, DirectUploadBytes, DownloadTtl,
-    MultipartSessionTtl, OpenUploads, ProviderPartBytes, S3ConnectTimeout, S3RequestTimeout,
-    UploadCutoff, unwrap_in_const,
+    MultipartSessionTtl, OpenLinks, OpenUploads, ProviderPartBytes, S3ConnectTimeout,
+    S3RequestTimeout, UploadCutoff, UploadTtl, unwrap_in_const,
 };
 use crate::secrets::SecretSetting;
 
@@ -325,11 +325,8 @@ pub struct RawFilesConfig {
     max_direct_upload_bytes: DirectUploadBytes,
     #[serde(default = "default_download_ttl")]
     download_ttl: DownloadTtl,
-    #[serde(
-        default = "default_upload_ttl",
-        deserialize_with = "deserialize_duration"
-    )]
-    upload_ttl: Duration,
+    #[serde(default = "default_upload_ttl")]
+    upload_ttl: UploadTtl,
     #[serde(default = "default_max_inline_image_bytes")]
     max_inline_image_bytes: usize,
     #[serde(default = "default_max_concurrent_transfers")]
@@ -337,7 +334,7 @@ pub struct RawFilesConfig {
     #[serde(default = "default_allow_inline_images")]
     allow_inline_images: bool,
     #[serde(default = "default_max_capabilities")]
-    max_capabilities: usize,
+    max_capabilities: OpenLinks,
     #[serde(default = "default_upload_cutoff_bytes")]
     upload_cutoff_bytes: UploadCutoff,
     #[serde(default = "default_multipart_chunks_per_part")]
@@ -402,11 +399,11 @@ pub struct FilesConfig {
     pub max_blob_bytes: BlobBytes,
     pub max_direct_upload_bytes: DirectUploadBytes,
     pub download_ttl: DownloadTtl,
-    pub upload_ttl: Duration,
+    pub upload_ttl: UploadTtl,
     pub max_inline_image_bytes: usize,
     pub max_concurrent_transfers: ConcurrentTransfers,
     pub allow_inline_images: bool,
-    pub max_capabilities: usize,
+    pub max_capabilities: OpenLinks,
     pub upload_cutoff_bytes: UploadCutoff,
     pub multipart_chunks_per_part: ChunksPerPart,
     pub max_proxied_chunks_per_part: ChunksPerPart,
@@ -545,9 +542,9 @@ fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -
                 "{label}.endpoint uses insecure http://; set allow_insecure_http = true ONLY for private LAN/loopback deployments"
             );
         }
-        other => {
+        _ => {
             anyhow::bail!(
-                "{label}.endpoint must use https:// (or http:// with allow_insecure_http = true), got {other:?}"
+                "{label}.endpoint must use https:// (or http:// with allow_insecure_http = true)"
             );
         }
     }
@@ -678,16 +675,14 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
     // 1. Global store_id uniqueness across ALL encrypted stores (LocalEncrypted + S3Encrypted).
     let mut seen_store_ids: HashMap<StoreId, &StoreName> = HashMap::new();
     let mut s3_entries: Vec<(&StoreName, &S3StoreConfig, &str)> = Vec::new();
-    let mut local_entries: Vec<(&StoreName, &Path, PathBuf)> = Vec::new();
+    let mut local_entries: Vec<(&StoreName, PathBuf)> = Vec::new();
 
     stores.iter().try_for_each(|(name, cfg)| {
         if let Some(enc) = cfg.encryption()
             && let Some(store_id) = enc.store_id
             && let Some(prev) = seen_store_ids.insert(store_id, name)
         {
-            anyhow::bail!(
-                "duplicate encryption.store_id ({store_id}) shared by stores {prev:?} and {name:?}"
-            );
+            anyhow::bail!("duplicate encryption.store_id shared by stores {prev:?} and {name:?}");
         }
 
         match cfg {
@@ -696,11 +691,11 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
             }
             StoreConfig::LocalPlaintext(local) => {
                 let resolved = resolve_local_path_for_overlap(&local.blob_dir);
-                local_entries.push((name, local.blob_dir.as_path(), resolved));
+                local_entries.push((name, resolved));
             }
             StoreConfig::LocalEncrypted(local) => {
                 let resolved = resolve_local_path_for_overlap(&local.blob_dir);
-                local_entries.push((name, local.blob_dir.as_path(), resolved));
+                local_entries.push((name, resolved));
             }
         }
         anyhow::Ok(())
@@ -713,29 +708,17 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
                 && s3_a.bucket == s3_b.bucket
                 && prefixes_overlap(&s3_a.prefix, &s3_b.prefix)
             {
-                anyhow::bail!(
-                    "S3 stores {name_a:?} (prefix {:?}) and {name_b:?} (prefix {:?}) have overlapping physical namespaces on endpoint {} bucket {}",
-                    s3_a.prefix.as_str(),
-                    s3_b.prefix.as_str(),
-                    endpoint_a,
-                    s3_a.bucket
-                );
+                anyhow::bail!("the S3 stores {name_a:?} and {name_b:?} have the same endpoint and bucket, and equal or nested prefixes");
             }
             anyhow::Ok(())
         })
     })?;
 
     // 3. Local directory overlap check across all LocalPlaintext and LocalEncrypted stores.
-    local_entries.iter().enumerate().try_for_each(|(idx, (name_a, raw_a, resolved_a))| {
-        local_entries[idx + 1..].iter().try_for_each(|(name_b, raw_b, resolved_b)| {
+    local_entries.iter().enumerate().try_for_each(|(idx, (name_a, resolved_a))| {
+        local_entries[idx + 1..].iter().try_for_each(|(name_b, resolved_b)| {
             if local_paths_overlap(resolved_a, resolved_b) {
-                anyhow::bail!(
-                    "local stores {name_a:?} ({}) and {name_b:?} ({}) have equal or nested blob_dir paths (resolved: {} and {})",
-                    raw_a.display(),
-                    raw_b.display(),
-                    resolved_a.display(),
-                    resolved_b.display(),
-                );
+                anyhow::bail!("the local stores {name_a:?} and {name_b:?} have equal or nested blob_dir paths, after following symlinks");
             }
             anyhow::Ok(())
         })
@@ -795,20 +778,20 @@ fn validate_store_encryption(
         );
     }
 
-    let store_id =
-        match raw.store_id {
-            Some(raw_id) => {
-                let trimmed = raw_id.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(StoreId::parse(trimmed).with_context(|| {
-                        format!("invalid {label}.encryption.store_id: {trimmed:?}")
-                    })?)
-                }
+    let store_id = match raw.store_id {
+        Some(raw_id) => {
+            let trimmed = raw_id.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(
+                    StoreId::parse(trimmed)
+                        .with_context(|| format!("invalid {label}.encryption.store_id"))?,
+                )
             }
-            None => None,
-        };
+        }
+        None => None,
+    };
 
     let mut generations = Vec::with_capacity(raw.generations.len());
     let mut seen_gen_ids = HashSet::with_capacity(raw.generations.len());
@@ -974,8 +957,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                         }
                         if !blob_dir.is_absolute() {
                             anyhow::bail!(
-                                "{label}.blob_dir ({}) must be an absolute path for encrypted local stores",
-                                blob_dir.display()
+                                "{label}.blob_dir must be an absolute path for encrypted local stores"
                             );
                         }
                         let encryption = validate_store_encryption(raw_encryption, &label, mode)?;
@@ -1011,12 +993,12 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                         let canonical_endpoint =
                             canonicalize_s3_endpoint(&endpoint, allow_insecure_http, &label)?;
                         let region = S3Region::try_new(&region)
-                            .with_context(|| format!("invalid {label}.region: {region:?}"))?;
+                            .with_context(|| format!("invalid {label}.region"))?;
                         let bucket = S3Bucket::try_new(&bucket)
-                            .with_context(|| format!("invalid {label}.bucket: {bucket:?}"))?;
+                            .with_context(|| format!("invalid {label}.bucket"))?;
                         let prefix = match prefix {
                             Some(p) => S3Prefix::try_new(&p)
-                                .with_context(|| format!("invalid {label}.prefix: {p:?}"))?,
+                                .with_context(|| format!("invalid {label}.prefix"))?,
                             None => S3Prefix::default(),
                         };
                         let invalid = |setting: &str| format!("invalid {label}.{setting}");
@@ -1119,10 +1101,9 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
 
     let default_store = match raw.default_store {
         Some(raw_default) => {
-            let parsed = StoreName::try_new(&raw_default)
-                .with_context(|| format!("invalid files.default_store: {raw_default:?}"))?;
+            let parsed = StoreName::try_new(&raw_default).context("invalid files.default_store")?;
             if !stores.contains_key(&parsed) {
-                anyhow::bail!("files.default_store {parsed:?} is not configured in [files.stores]");
+                anyhow::bail!("files.default_store is not the name of a store in [files.stores]");
             }
             parsed
         }
