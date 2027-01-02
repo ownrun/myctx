@@ -9,20 +9,22 @@ use axum::http::StatusCode;
 use jiff::Timestamp;
 use myctx_console_api::endpoints;
 use myctx_console_api::records::{
-    ContentDocumentDetailResponse, DocumentDetailQuery, InTrashView, MailView,
-    UpdateContentDocumentRequest, VersionChangeView,
+    ContentDocumentDetailResponse, ContentDocumentMutationResponse, CreateDocumentRequest,
+    DocumentDetailQuery, InTrashView, MailView, UpdateContentDocumentRequest, VersionChangeView,
 };
 use myctx_database::access::MemberOrder;
 use myctx_database::records::documents as documents_domain;
-use myctx_database::records::documents::save::{RecordPatch, normalize_search_aliases};
+use myctx_database::records::documents::save::{
+    DocumentFields, RecordPatch, UpsertDocumentParams, normalize_search_aliases, upsert_document,
+};
 use myctx_database::records::documents::{DocumentLookup, GetDocumentParams, OpenedRecord};
 use myctx_database::records::trash::restorable_until;
 use myctx_database::{ErrorCode, ServiceError};
 use myctx_transfers::TransferError;
 use myctx_transfers::text::{NoText, OfLargeText, TextToShow, text_to_show};
 use myctx_types::{
-    AuditReason, ExpectedRevision, RecordKind, RecordPrefix, RecordText, RecordTitle, RecordUuid,
-    Tag, TextOf,
+    AuditReason, DocumentTitle, ExpectedRevision, ExternalKey, RecordKind, RecordPrefix,
+    RecordText, RecordTitle, RecordUuid, SpaceName, Tag, TextOf,
 };
 use serde::{Deserialize, Deserializer};
 
@@ -42,6 +44,10 @@ use crate::session::Session;
 pub fn router(body_limit: usize) -> ConsoleRouter {
     ConsoleRouter::new()
         .on(endpoints::GET_RECORD, get_api_content_document)
+        .on(
+            endpoints::CREATE_DOCUMENT,
+            create_document.layer(DefaultBodyLimit::max(body_limit)),
+        )
         .on(
             endpoints::UPDATE_RECORD,
             patch_api_content_document.layer(DefaultBodyLimit::max(body_limit)),
@@ -208,6 +214,72 @@ async fn get_api_content_document(
     Ok(api_json(StatusCode::OK, &detail))
 }
 
+/// A new document cannot name an existing one by ID or key.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCreateDocument {
+    title: String,
+    text: String,
+    space: Option<String>,
+    #[serde(default)]
+    sensitive: bool,
+    reason: Option<String>,
+}
+
+impl TryFrom<RawCreateDocument> for CreateDocumentRequest {
+    type Error = ServiceError;
+
+    fn try_from(raw: RawCreateDocument) -> Result<Self, Self::Error> {
+        Ok(Self {
+            title: DocumentTitle::try_new(raw.title)?,
+            text: RecordText::try_entered(raw.text)?,
+            space: raw.space.map(SpaceName::try_new).transpose()?,
+            sensitive: raw.sensitive,
+            reason: AuditReason::try_optional(raw.reason.as_deref())?,
+        })
+    }
+}
+
+async fn create_document(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+    payload: Result<Json<RawCreateDocument>, JsonRejection>,
+) -> ApiResult {
+    let raw = parse_save_json(payload, state.options.max_save_request_bytes)?;
+    let req = CreateDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
+    let space = match req.space {
+        Some(space) => space,
+        None => SpaceName::try_new(session.db_role.as_str())
+            .map_err(|err| ServiceError::Internal(err.into()))?,
+    };
+    let reason = req.reason.map_or_else(
+        || "Created in web console".to_string(),
+        AuditReason::into_inner,
+    );
+    let caller = session.caller().with_reason(reason);
+    let saved = upsert_document(
+        &state.database,
+        &caller,
+        UpsertDocumentParams {
+            space,
+            title: req.title,
+            sensitive: req.sensitive,
+            fields: DocumentFields {
+                body: Some(req.text),
+                ..Default::default()
+            },
+        },
+    )
+    .await?;
+    let response = ContentDocumentMutationResponse {
+        id: saved.id,
+        revision: saved.revision,
+        archived_at: None,
+        changed: saved.changed,
+    };
+    Ok(api_json(StatusCode::CREATED, &response))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct ValidatedUpdateDocument {
     expected_revision: ExpectedRevision,
@@ -216,9 +288,11 @@ struct ValidatedUpdateDocument {
 }
 
 /// Tell a key with `null` apart from a missing key.
-fn present<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Option<Timestamp>>, D::Error> {
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
     Option::deserialize(deserializer).map(Some)
 }
 
@@ -241,6 +315,8 @@ struct RawUpdateContentDocumentInput {
     starts_on: Option<Option<Timestamp>>,
     #[serde(default, deserialize_with = "present")]
     ends_on: Option<Option<Timestamp>>,
+    #[serde(default, deserialize_with = "present")]
+    external_key: Option<Option<String>>,
     #[serde(default)]
     search_aliases: Option<Vec<String>>,
     #[serde(default)]
@@ -259,6 +335,10 @@ impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
             prefix: raw.prefix.map(RecordPrefix::try_new).transpose()?,
             starts_on: raw.starts_on,
             ends_on: raw.ends_on,
+            external_key: raw
+                .external_key
+                .map(|key| key.map(ExternalKey::try_new).transpose())
+                .transpose()?,
             search_aliases: raw.search_aliases,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
@@ -281,6 +361,7 @@ fn validate_update_document_request(
         prefix: req.prefix,
         starts_on: req.starts_on,
         ends_on: req.ends_on,
+        external_key: req.external_key,
         search_aliases: req
             .search_aliases
             .as_deref()
@@ -289,7 +370,7 @@ fn validate_update_document_request(
     };
     if patch == RecordPatch::default() {
         return Err(ServiceError::Unusable(
-            "Provide at least one of title, text, tags, prefix, starts_on, ends_on or search_aliases to update."
+            "Provide at least one of title, text, tags, prefix, starts_on, ends_on, external_key or search_aliases to update."
                 .to_string(),
         ));
     }
@@ -305,7 +386,7 @@ fn validate_update_document_request(
     })
 }
 
-fn parse_patch_json<T>(
+fn parse_save_json<T>(
     payload: Result<Json<T>, JsonRejection>,
     max_bytes: usize,
 ) -> Result<T, ApiErr> {
@@ -332,7 +413,7 @@ async fn patch_api_content_document(
     payload: Result<Json<RawUpdateContentDocumentInput>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let raw = parse_patch_json(payload, state.options.max_save_request_bytes)?;
+    let raw = parse_save_json(payload, state.options.max_save_request_bytes)?;
     let req = UpdateContentDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
     let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
     let caller = session.caller().with_reason(validated.reason);

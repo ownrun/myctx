@@ -47,6 +47,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     // Partial updates: title-only, empty body, empty tags (clears tags), default reason.
     let title_only = validate_update_document_request(UpdateContentDocumentRequest {
         expected_revision: 1,
+        external_key: None,
         title: Some(RecordTitle::try_new("Renamed")?),
         text: None,
         tags: None,
@@ -80,6 +81,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
 
     let clear_tags = validate_update_document_request(UpdateContentDocumentRequest {
         expected_revision: 3,
+        external_key: None,
         title: None,
         text: None,
         tags: Some(vec![]),
@@ -122,6 +124,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         assert!(
             validate_update_document_request(UpdateContentDocumentRequest {
                 expected_revision: bad_ver,
+                external_key: None,
                 title: Some(ok_title.clone()),
                 text: None,
                 tags: None,
@@ -138,6 +141,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     // No editable fields provided. The error names them as the request does.
     let nothing = validate_update_document_request(UpdateContentDocumentRequest {
         expected_revision: 1,
+        external_key: None,
         title: None,
         text: None,
         tags: None,
@@ -158,6 +162,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert!(
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
+            external_key: None,
             title: Some(RecordTitle::try_new("a".repeat(RecordTitle::MAX_CHARS))?),
             text: None,
             tags: None,
@@ -182,6 +187,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         assert!(
             UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
                 expected_revision: 1,
+                external_key: None,
                 title: Some(bad_title),
                 text: None,
                 tags: None,
@@ -202,6 +208,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             assert!(
                 UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
                     expected_revision: 1,
+                    external_key: None,
                     title: None,
                     text: Some(bad_body),
                     tags: None,
@@ -222,6 +229,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert!(
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
+            external_key: None,
             title: None,
             text: None,
             tags: Some(fifty_tags),
@@ -239,6 +247,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert!(
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
+            external_key: None,
             title: None,
             text: None,
             tags: Some(fifty_one_tags),
@@ -253,6 +262,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert!(
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
+            external_key: None,
             title: None,
             text: None,
             tags: Some(vec!["a".repeat(Tag::MAX_CHARS)]),
@@ -267,6 +277,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert!(
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
+            external_key: None,
             title: None,
             text: None,
             tags: Some(vec!["a".repeat(Tag::MAX_CHARS + 1)]),
@@ -281,6 +292,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert!(
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
+            external_key: None,
             title: None,
             text: None,
             tags: Some(vec!["bad\ntag".to_string()]),
@@ -297,6 +309,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert!(
         UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
             expected_revision: 1,
+            external_key: None,
             title: Some("Ok".to_string()),
             text: None,
             tags: None,
@@ -311,6 +324,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert!(
         UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
             expected_revision: 1,
+            external_key: None,
             title: Some("Ok".to_string()),
             text: None,
             tags: None,
@@ -341,7 +355,7 @@ async fn patch_body_limit_and_validation() -> anyhow::Result<()> {
         payload: Result<Json<RawUpdateContentDocumentInput>, JsonRejection>,
     ) -> crate::http::ApiResult {
         let _id = crate::http::parse_document_id(&raw_id)?;
-        let raw = parse_patch_json(payload, 128 * 1024)?;
+        let raw = parse_save_json(payload, 128 * 1024)?;
         let req = UpdateContentDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
         let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
         Ok(api_json(

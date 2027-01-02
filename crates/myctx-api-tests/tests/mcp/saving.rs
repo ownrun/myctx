@@ -1357,6 +1357,124 @@ pub async fn a_key_removed_during_a_save(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// The console creates a new document. A key can be changed only on a record that was opened.
+pub async fn console_creates_documents(env: &TestServer) -> Result<()> {
+    let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
+    let records = "/api/content/records";
+    let note = json!({"title": "  Repairs  ", "text": "Call on Friday", "reason": "Plan ahead"});
+    let blocked = env
+        .connected_accounts_api(
+            Method::POST,
+            records,
+            Some(&alice.cookie),
+            None,
+            Some(note.clone()),
+        )
+        .await?;
+    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+    let mut wrong = note.clone();
+    wrong["space"] = json!(env.bob_role);
+    alice
+        .post_status(records, wrong, StatusCode::FORBIDDEN)
+        .await?;
+    for (field, value) in [("title", " "), ("text", "a\0b"), ("reason", "a\0b")] {
+        let mut invalid = note.clone();
+        invalid[field] = json!(value);
+        alice
+            .post_status(records, invalid, StatusCode::UNPROCESSABLE_ENTITY)
+            .await?;
+    }
+
+    let created = alice
+        .post_json(records, note.clone(), StatusCode::CREATED)
+        .await?;
+    let id = json_str(&created, "id")?;
+    let path = format!("{records}/{id}");
+    assert_eq!(created["revision"], 1);
+    let first = alice.get_json(&format!("{path}?version=1")).await?;
+    assert_eq!(first["title"], "Repairs");
+    assert_eq!(first["space"], env.alice_space);
+    assert_eq!(first["change"]["change_reason"], "Plan ahead");
+    assert_eq!(first["text"], "Call on Friday");
+
+    let key = json!({"expected_revision": 1, "external_key": "  repairs  "});
+    share(&alice, RecordUuid::parse(id)?, &env.bob_role, "read").await?;
+    bob.req_status(
+        Method::PATCH,
+        &path,
+        Some(key.clone()),
+        StatusCode::FORBIDDEN,
+    )
+    .await?;
+    let patch = |body, status| alice.req_json(Method::PATCH, &path, Some(body), status);
+    let mut invalid = key.clone();
+    invalid["external_key"] = json!("  ");
+    patch(invalid, StatusCode::UNPROCESSABLE_ENTITY).await?;
+    let keyed = patch(key.clone(), StatusCode::OK).await?;
+    assert_eq!(keyed["external_key"], "repairs");
+    let by_key = json!({"space": env.alice_space, "external_key": "repairs"});
+    let jwt = env.alice_jwt()?;
+    let opened = env.tool_ok(&jwt, "get_record", by_key).await?;
+    assert_eq!(opened["id"], id);
+
+    // A new document cannot replace the existing one by key.
+    let mut duplicate = note.clone();
+    duplicate["external_key"] = json!("repairs");
+    duplicate["text"] = json!("Different");
+    alice
+        .post_status(records, duplicate, StatusCode::BAD_REQUEST)
+        .await?;
+    assert_eq!(alice.get_json(&path).await?["text"], "Call on Friday");
+
+    let other = alice.post_json(records, note, StatusCode::CREATED).await?;
+    let second = format!("{records}/{}", json_str(&other, "id")?);
+    assert_ne!(second, path);
+    let mut collision = key;
+    collision["title"] = json!("Rolled back");
+    alice
+        .req_status(
+            Method::PATCH,
+            &second,
+            Some(collision),
+            StatusCode::CONFLICT,
+        )
+        .await?;
+    assert_eq!(alice.get_json(&second).await?["title"], "Repairs");
+
+    let edit = json!({"expected_revision": keyed["revision"], "text": "Done"});
+    let edited = patch(edit, StatusCode::OK).await?;
+    assert_eq!(edited["external_key"], "repairs");
+    let mut clear = json!({"expected_revision": keyed["revision"], "external_key": null});
+    patch(clear.clone(), StatusCode::CONFLICT).await?;
+    assert_eq!(alice.get_json(&path).await?["external_key"], "repairs");
+    let change = json!({"expected_revision": edited["revision"], "external_key": "house"});
+    let changed = patch(change, StatusCode::OK).await?;
+    assert_eq!(changed["external_key"], "house");
+    clear["expected_revision"] = changed["revision"].clone();
+    let cleared = patch(clear, StatusCode::OK).await?;
+    assert_eq!(cleared["external_key"], Value::Null);
+
+    let file = add_file(env, "scan.pdf", "application/pdf", false).await?;
+    let path = format!("{records}/{file}");
+    let key = json!({"expected_revision": 1, "external_key": "scan"});
+    alice
+        .req_status(Method::PATCH, &path, Some(key), StatusCode::BAD_REQUEST)
+        .await?;
+
+    let hidden = json!({
+        "title": "Lock", "text": "sunflower-roof-window", "sensitive": true, "space": env.alice_space
+    });
+    let saved = alice
+        .post_json(records, hidden, StatusCode::CREATED)
+        .await?;
+    let path = format!("{records}/{}", json_str(&saved, "id")?);
+    let secret = alice.get_json(&path).await?;
+    assert_eq!(secret["sensitive"], true);
+    assert_eq!(secret["text"], "sunflower-roof-window");
+    assert_eq!(tables_with(env, "sunflower-roof-window").await?, [""; 0]);
+    Ok(())
+}
+
 /// Changes in the console, and what they answer.
 pub async fn console_edits(env: &TestServer) -> Result<()> {
     let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;

@@ -189,9 +189,9 @@ async fn update_existing_document(
                 starts_on: clear_or_set(clear_starts_on, fields.starts_on),
                 ends_on: clear_or_set(clear_ends_on, fields.ends_on),
                 search_aliases: fields.aliases,
+                external_key: clear_or_set(clear_external_key, fields.external_key),
             },
             replacements,
-            external_key: clear_or_set(clear_external_key, fields.external_key),
         },
     )
     .await

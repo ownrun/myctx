@@ -29,6 +29,14 @@ Ask the second agent to check myctx again. It should now say yes and cite the up
 
 If two agents with write access try to edit the same version, the second must reread the note before retrying.
 
+<a name="write-in-console"></a>
+
+### 1.1 Write a document in the console
+
+In the console, open **All records** and choose **New**. Enter a title and text, choose **Mark as sensitive** if needed and click **Create document**. It starts in your personal space, even when you were looking at a circle.
+
+If your assistant saves to the same document by key, open **Edit** and enter an **External key** such as `journal`. Clear the field to remove your keys for the document. If it shows an import key, clearing it removes that key too. Save the empty field before switching from an import key to your own key.
+
 <a name="share"></a>
 <a name="links"></a>
 <a name="4-split-scope-vault-hygiene-and-sharing"></a>

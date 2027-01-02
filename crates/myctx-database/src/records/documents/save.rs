@@ -39,8 +39,6 @@ pub struct UpdateDocumentParams {
     pub patch: RecordPatch,
     /// Change parts of the text, in place of a whole one in `patch`.
     pub replacements: Vec<TextReplacement>,
-    /// `Some(None)` takes the key away.
-    pub external_key: Option<Option<ExternalKey>>,
 }
 
 #[derive(Debug)]
@@ -250,7 +248,23 @@ async fn save_fields(
             .fetch_one(&mut **tx)
             .await
             .map_err(from_sqlx)?;
-    Ok(saved != revision || new_aliases)
+    let mut changed = saved != revision || new_aliases;
+    if let Some(key) = &patch.external_key {
+        let (import_key, own_key) = split_key(key.as_ref());
+        if changes_import_key(tx, id, key.as_ref()).await? {
+            sqlx::query("SELECT context.set_import_key($1, $2)")
+                .bind(id.as_uuid())
+                .bind(import_key)
+                .execute(&mut **tx)
+                .await
+                .map_err(from_sqlx)?;
+            changed = true;
+        }
+        if key.is_none() || own_key.is_some() {
+            changed |= set_document_key(tx, id, own_key).await?;
+        }
+    }
+    Ok(changed)
 }
 
 async fn set_document_key(
@@ -321,26 +335,15 @@ pub async fn update_document(
                     expected_revision,
                     mut patch,
                     replacements,
-                    external_key,
                 } = params;
-                let before = check_edit(tx, id, expected_revision).await?;
-                if external_key.is_some()
-                    && before.validated::<RecordKind>("kind")? == RecordKind::File
-                {
-                    return Err(ServiceError::tool(
-                        ErrorCode::InvalidInput,
-                        "Nothing was saved. A file has no `external_key`.",
-                    ));
-                }
+                let before = check_patch(tx, id, expected_revision, &patch).await?;
                 if replacements.is_empty() {
-                    return change_record(tx, &before, &patch, external_key, &keys)
-                        .await
-                        .map(Ok);
+                    return change_record(tx, &before, &patch, &keys).await.map(Ok);
                 }
                 let (text, approved) = text_to_change(tx, &before, &keys).await?;
                 let changed = async {
                     patch.body = Some(replace_pieces(&text, &replacements)?);
-                    change_record(tx, &before, &patch, external_key, &keys).await
+                    change_record(tx, &before, &patch, &keys).await
                 }
                 .await;
                 match changed {
@@ -365,27 +368,10 @@ async fn change_record(
     tx: &mut UserTx,
     before: &PgRow,
     patch: &RecordPatch,
-    external_key: Option<Option<ExternalKey>>,
     keys: &Keys,
 ) -> Result<SavedDocument, ServiceError> {
     let id: RecordUuid = before.entity_uuid("id")?;
-    let mut changed = save_fields(tx, before, patch, keys).await?;
-
-    if let Some(key) = external_key {
-        let (import_key, own_key) = split_key(key.as_ref());
-        if changes_import_key(tx, id, key.as_ref()).await? {
-            sqlx::query("SELECT context.set_import_key($1, $2)")
-                .bind(id.as_uuid())
-                .bind(import_key)
-                .execute(&mut **tx)
-                .await
-                .map_err(from_sqlx)?;
-            changed = true;
-        }
-        if key.is_none() || own_key.is_some() {
-            changed |= set_document_key(tx, id, own_key).await?;
-        }
-    }
+    let changed = save_fields(tx, before, patch, keys).await?;
     load_saved(tx, id, false, changed).await
 }
 
@@ -531,9 +517,9 @@ pub async fn upsert_document(
                         starts_on: fields.starts_on.map(Some),
                         ends_on: fields.ends_on.map(Some),
                         search_aliases: fields.aliases,
+                        external_key: None,
                     };
-                    let changed = save_fields(tx, &before, &patch, &keys).await?;
-                    return load_saved(tx, id, false, changed).await;
+                    return change_record(tx, &before, &patch, &keys).await;
                 }
 
                 if sensitive && fields.aliases.as_ref().is_some_and(|aliases| !aliases.is_empty()) {
@@ -629,6 +615,25 @@ pub struct RecordPatch {
     pub ends_on: Option<Option<Timestamp>>,
     /// A change of them makes no version and no new revision.
     pub search_aliases: Option<Vec<String>>,
+    /// `Some(None)` takes the key away.
+    pub external_key: Option<Option<ExternalKey>>,
+}
+
+/// Check the key before reading any text for a replacement.
+async fn check_patch(
+    tx: &mut UserTx,
+    id: RecordUuid,
+    expected_revision: ExpectedRevision,
+    patch: &RecordPatch,
+) -> Result<PgRow, ServiceError> {
+    let before = check_edit(tx, id, expected_revision).await?;
+    if patch.external_key.is_some() && before.validated::<RecordKind>("kind")? == RecordKind::File {
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
+            "Nothing was saved. A file has no `external_key`.",
+        ));
+    }
+    Ok(before)
 }
 
 /// Change a document or file at the revision that the caller has seen.
@@ -639,7 +644,7 @@ pub(super) async fn patch_record_in_tx(
     patch: RecordPatch,
     keys: &Keys,
 ) -> Result<(), ServiceError> {
-    let before = check_edit(tx, id, expected_revision).await?;
+    let before = check_patch(tx, id, expected_revision, &patch).await?;
     save_fields(tx, &before, &patch, keys).await?;
     Ok(())
 }

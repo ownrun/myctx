@@ -2,16 +2,17 @@ use myctx_console_api::records::{
     AttachedRecordView, ChangeRecordsRequest, ChangedRecordsResponse,
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationResponse, ContentDocumentVersionsResponse, CreateDocumentLinkRequest,
-    DeleteDocumentLinkRequest, DeleteNowRequest, DeleteRecordResponse, DeleteRecordsRequest,
-    DeleteVersionRequest, DocumentDetailQuery, RestoreFromTrashRequest, SetSensitiveRequest,
-    TrashResponse, UpdateContentDocumentRequest, VersionMutationRequest, WhoCanOpenResponse,
+    CreateDocumentRequest, DeleteDocumentLinkRequest, DeleteNowRequest, DeleteRecordResponse,
+    DeleteRecordsRequest, DeleteVersionRequest, DocumentDetailQuery, RestoreFromTrashRequest,
+    SetSensitiveRequest, TrashResponse, UpdateContentDocumentRequest, VersionMutationRequest,
+    WhoCanOpenResponse,
 };
 use myctx_console_api::{DeletedResponse, OkResponse, endpoints};
 use myctx_types::{RecordUuid, TextOf};
 
-use super::error::ApiClientError;
-use super::request::ApiRequest;
-use super::{ApiCall, ConsoleApi};
+use crate::api::error::ApiClientError;
+use crate::api::request::ApiRequest;
+use crate::api::{ApiCall, ConsoleApi};
 
 const MAX_VERSION_RESTARTS: usize = 3;
 
@@ -185,6 +186,13 @@ impl ConsoleApi {
             full.next_text_offset = None;
             return Ok(full);
         }
+    }
+
+    pub fn create_document(
+        &self,
+        req: &CreateDocumentRequest,
+    ) -> ApiCall<ContentDocumentMutationResponse> {
+        self.call(ApiRequest::send(endpoints::CREATE_DOCUMENT, (), req))
     }
 
     pub fn patch_document(
