@@ -743,6 +743,95 @@ async fn the_history_follows_what_somebody_else_saved() -> Result<()> {
 }
 
 #[tokio::test]
+async fn the_history_loads_again_and_compares_what_the_person_chooses() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.version = 3;
+    doc.revision = 7;
+    open_document(&env, &page, &doc, "reader").await?;
+    let record = format!("**/api/content/records/{DOC}");
+    let fails = |what: &str| {
+        page.route(format!("{record}{what}"), |_| async {
+            RouteAction::json_status(500, api_error("Not now."))
+        })
+    };
+
+    // The list of versions does not load, on the page and beside it.
+    fails("/versions").await?;
+    button(&page, "Version history (v3)").click().await?;
+    let rail = page.locator(".history-rail-list");
+    rail.get_by_text("Not now.").wait_for().await?;
+    page.locator(".reader-doc-sheet")
+        .get_by_text("Not now.")
+        .wait_for()
+        .await?;
+    serve_versions(&page, DOC, &[3, 2, 1]).await?;
+    fails("?version=2&*").await?;
+    rail.get_by_role("button", Some(NameMatch::exact("Retry")))
+        .click()
+        .await?;
+
+    // One version does not load.
+    button(&page, "Version").click().await?;
+    page.get_by_text(VERSION_TEXTS[2]).wait_for().await?;
+    rail.get_by_text("v2").first().click().await?;
+    page.get_by_text("Not now.").wait_for().await?;
+    serve_versions(&page, DOC, &[3, 2, 1]).await?;
+    fails("?version=1&*").await?;
+    button(&page, "Retry").click().await?;
+    page.get_by_text(VERSION_TEXTS[1]).wait_for().await?;
+
+    // The version to compare with does not load.
+    button(&page, "Compare").click().await?;
+    page.get_by_text("Could not load v1: Not now.")
+        .wait_for()
+        .await?;
+    serve_versions(&page, DOC, &[3, 2, 1]).await?;
+    button(&page, "Retry").click().await?;
+    let comparing = |from: i32, to: i32| {
+        let heading = format!("Comparing v{from} \u{2192} v{to}");
+        let page = &page;
+        async move { page.get_by_text(NameMatch::exact(heading)).wait_for().await }
+    };
+    comparing(1, 2).await?;
+
+    for (menu, version, (from, to)) in [
+        ("Target version", "v3", (1, 3)),
+        ("Base version", "v2", (2, 3)),
+    ] {
+        button(&page, menu).click().await?;
+        page.get_by_role("option", Some(NameMatch::contains(version)))
+            .click()
+            .await?;
+        comparing(from, to).await?;
+    }
+    // Nothing is before the first version, so the next one is compared with it.
+    rail.get_by_text("v1").first().click().await?;
+    comparing(1, 2).await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn the_history_does_not_compare_with_a_hidden_version() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.version = 3;
+    doc.revision = 7;
+    open_document(&env, &page, &doc, "reader").await?;
+    serve_versions(&page, DOC, &[3, 2]).await?;
+    page.goto(&env.url(&format!("/?document={DOC}&view=history&v=2")))
+        .await?;
+    page.get_by_text("Revisions before v2 are hidden. Switch to Version view.")
+        .wait_for()
+        .await?;
+    button(&page, "Version").click().await?;
+    page.get_by_text(VERSION_TEXTS[1]).wait_for().await?;
+    page.close().await
+}
+
+#[tokio::test]
 async fn links_between_records_lead_back_one_by_one() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
