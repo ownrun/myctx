@@ -7,7 +7,6 @@ use myctx_connector_host::accounts::{
     list_user_connected_accounts, open_login, update_connected_account_tx,
 };
 use myctx_connector_host::{ConnectedAccountError, Connections, Login, LoginChange, Settings};
-use myctx_database::connected_accounts::accounts::delete_connected_account_with_audit;
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
@@ -1392,7 +1391,21 @@ async fn check_accounts_that_do_not_open(env: &TestServer) -> Result<()> {
         let account = get_user_connected_account(&connections, &caller, id).await?;
         open_login(&account.context("the repaired account")?, &env.keys)?;
     }
-    assert!(delete_connected_account_with_audit(&database(env), &caller, owner, id, audit).await?);
+    // Deletion also works on a server where sync is off.
+    let auth = AuthUser {
+        caller,
+        db_role: username,
+    };
+    assert!(
+        connections
+            .delete_connected_account(None, &auth, id, audit)
+            .await?
+    );
+    assert!(
+        get_user_connected_account(&connections, &auth.caller, id)
+            .await?
+            .is_none()
+    );
     Ok(())
 }
 
