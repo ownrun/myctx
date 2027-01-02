@@ -75,6 +75,8 @@ age -a -R server.pub main.key | ssh -T server curl -sS --fail-with-body --max-ti
 
 Read `GET /status` at the private address for `waiting` or `running`. A successful `POST /unlock` means the settings opened. It does not tell you whether the database and stores passed their checks. While waiting, the server answers `/healthz` but its local `/readyz` answers 503 with `waiting_for_key`. Check readiness again after sending the key.
 
+After a reboot myctx can wait for the database, but it can exit if S3 is still unreachable. Once S3 is available, check that each process has restarted. If you unlock by hand, send the key again to each waiting process and check readiness.
+
 ## 3. Make a login that can do only this
 
 On the server, save this as `/usr/local/bin/myctx-unlock`. Only root may change it:

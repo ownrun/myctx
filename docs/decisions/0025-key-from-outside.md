@@ -487,22 +487,27 @@ A new main key does not open older backups. So keep the old one as long as you k
 ```mermaid
 flowchart LR
     accTitle: How the key of today moves
-    accDescr: The old main key or the restore key opens the key that is sealed in the database. If MYCTX_MAIN_KEY_FILE names the old main key, the setup writes the key beside it by itself. Elsewhere a command shows it, and a person puts it into the encrypted part, or into MYCTX_CONFIG_TOML. Then the setup reads it again, compares the ID and saves the ID in the database.
-    O["Old main key<br/>or restore key"] --> S["Key of today,<br/>sealed in the database"]
-    S -- "MYCTX_MAIN_KEY_FILE:<br/>the setup does it alone" --> V["File beside the<br/>old main key"]
-    S -- "elsewhere: a command<br/>shows it to a person" --> C["Encrypted part, or<br/>MYCTX_CONFIG_TOML"]
+    accDescr: The old main key or the private recovery key opens the sealed database key. Compose imports it into the key volume. A setup with MYCTX_MAIN_KEY_FILE can write it beside that file. A person can also export it for other settings. The migration checks the key and saves its ID.
+    O["Old main key<br/>or restore key"] --> S["Existing key,<br/>sealed in the database"]
+    S -- "Explicit import" --> V["File in the<br/>key volume"]
+    S -- "MYCTX_MAIN_KEY_FILE" --> F["File beside the<br/>old main key"]
+    S -- "Export" --> C["File, encrypted part<br/>or MYCTX_CONFIG_TOML"]
+    F --> I
     V --> I["Read it again,<br/>save its ID"]
     C --> I
     classDef key fill:#dbeafe,stroke:#1d4ed8,color:#111827
     classDef stop fill:#fee2e2,stroke:#b91c1c,color:#111827
     classDef data fill:#dcfce7,stroke:#15803d,color:#111827
-    class O,S,V,C key
+    class O,S,V,F,C key
     class I data
 ```
 
-- **It moves alone if the config is plain and `MYCTX_MAIN_KEY_FILE` names the old main key,** as in all our Compose files. `myctx db bootstrap` or `myctx db migrate` writes the file `database_key` beside it, with the same owner and rights. The server finds it there, and logs a warning until `database_key` names the file and the old variable is gone.
-- **In all other cases it stops, changes nothing and says the next step.** This is so with an encrypted part, if it cannot write the file, and on Railway, where the key is in the variable `MYCTX_MAIN_KEY`.
-- **After it moved alone, nobody has a copy of the key yet,** and the backup leaves out the volume for keys. So the server logs a warning at each start until a person proves their copy, with the same command as for sensitive records.
+**Correction after implementation.** The Compose files do not set `MYCTX_MAIN_KEY_FILE`. The released v0.2.0 used `MYCTX_SERVER_KEY` or `MYCTX_SERVER_KEY_FILE`. [The upgrade guide](../operations/secrets.md#move-database-key) covers both sources.
+
+- **Compose imports the existing key on request.** Give `db migrate` either `--old-main-key-file` or `--restore-key-file` together with `--create-database-key-file`. In this combination the job refuses to generate a key. It opens the sealed key, writes a private file and checks it before saving the ID.
+- **The automatic move applies to plain settings with `MYCTX_MAIN_KEY_FILE`.** If an intermediate build used this file, `db bootstrap` or `db migrate` can write `database_key` beside it with the same owner and rights. Point `server.database_key` at the file and remove the old variable.
+- **For other settings,** export the key, configure it and supply the old key again for the migration to check the match. The Railway template does not support this upgrade yet.
+- **After a move to a volume, save a separate copy.** Backups leave out the key volume. Prove the copy as for sensitive records.
 - **The sealed key stays in the database, and the old restore key opens it,** until a person removes it with a command. The command refuses without a proved copy, also if sensitive records are already on.
 - **`backup-manifest` refuses a key file inside a store,** as it does for the main key today.
 

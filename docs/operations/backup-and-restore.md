@@ -177,7 +177,7 @@ A restore brings back what was deleted after the backup. What was in the trash t
 
 Use a clean checkout of the same release, without `pgdata`, `myctx_state` or `myctx_keys` volumes. In `self-hosting/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, with mode `0400` or `0600`. [Give `config.toml` to the right group](../server-installation.md#protect-config) again, because the group can have another number on this machine.
 
-For a new machine, let myctx make a fresh transport key and [update the sending machine](key-from-another-machine.md#transport). If you kept a database key in the private volume, restore the saved key there before starting the app. Give the file to UID `65532` with mode `0600`. Use the original path. If the key is in encrypted settings, restore those settings instead and give commands that need them `--key-file`. Do not generate replacement keys during a restore.
+For a new machine, let myctx make a fresh transport key and [update the sending machine](key-from-another-machine.md#transport). If the database key was on the private volume, [put the saved copy back](#restore-key-volume) after step 1, before starting the app. For a [standalone stack](#restore-standalone-stack), complete its extra setup step first. If the key is in encrypted settings, restore those settings instead and give commands that need them `--key-file`. Do not generate replacement keys during a restore.
 
 1. Start only PostgreSQL; do not migrate:
 
@@ -243,6 +243,8 @@ Use a server without volumes of an earlier stack. Put back the deployment direct
     docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1
   ```
 
+  If you used the key volume, [restore the key now](#restore-key-volume). Then continue with step 2.
+
 - **Instead of step 3,** fill the volumes. The owners of the files stay the same:
 
   ```sh
@@ -267,6 +269,39 @@ Use a server without volumes of an earlier stack. Put back the deployment direct
   ```
 
 When everything works, run `DROP DATABASE context_empty` as `postgres`.
+
+<a name="restore-key-volume"></a>
+
+#### Restore the database key to the private volume
+
+For the standard path `/var/lib/myctx-keys/database_key`, use the offline copy of the **database key**. The old server key and a recovery key cannot take its place. For a custom path, restore the copy to that path instead.
+
+Run this in the deployment directory. Set `job=admin` for a checkout or `job=bootstrap` for the standalone stack. Creating the stopped job prepares its volume. The helper uses the PostgreSQL image already on this machine with only the key volume attached and no network.
+
+```sh
+(
+  set -eu
+  job=admin
+  docker compose create --no-recreate "$job"
+  container=$(docker compose --profile admin ps -aq "$job")
+  test -n "$container"
+  volume=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/myctx-keys"}}{{.Name}}{{end}}{{end}}' "$container")
+  image=$(docker compose images -q postgres)
+  test -n "$volume"
+  test -n "$image"
+  docker run --rm -i --pull=never --network none --user 65532:65532 \
+    --mount "type=volume,src=$volume,dst=/keys" --entrypoint sh "$image" -ec '
+    umask 077
+    tmp=$(mktemp /keys/restore.XXXXXX)
+    trap "rm -f -- \"$tmp\"" EXIT
+    cat > "$tmp"
+    test -s "$tmp"
+    ln -T "$tmp" /keys/database_key
+  ' < /private/copy/database_key
+)
+```
+
+This writes a private file as `65532:65532` with mode `0600`. If the destination already exists, stop and check the volume and the saved copy. The command refuses to replace it.
 
 <a name="restore-host-postgresql"></a>
 

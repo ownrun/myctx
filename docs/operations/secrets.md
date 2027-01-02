@@ -103,7 +103,7 @@ Pass only the path as an argument. `healthcheck` and `backup-manifest` do not ne
 
 ## 3. Look after the keys
 
-Run the following database commands with the [owner connection](../operations.md#run-administration-commands). A command that reads settings needs access to the matching config and any file it opens. For host permissions see [the owner command example](../operations.md#store-commands-on-a-host).
+Run the following database commands with the [owner connection](../operations.md#run-administration-commands). A command that reads settings needs access to the matching config and any file it opens. For a plain database key on Linux, see [the owner commands below](#owner-key-commands).
 
 **Prove a copy.** Start the server once to register the database key. On a trusted machine with the owner connection and the matching settings, run one of the following.
 
@@ -127,22 +127,107 @@ database_key = { file = "/var/lib/myctx-keys/database_key" }' \
 
 With encrypted settings, use the offline copy of the main key. The command cannot tell where you kept it. Check `myctx db key show` for the ID and proof status. Give it `--key-file` too if the settings are encrypted. Restart the server and workers. Test a restore in isolation too. Proof checks the database key. A restore drill also checks stored files and the rest of the backup.
 
+<a name="owner-key-commands"></a>
+
+### Owner commands on a Linux host
+
+With [peer authentication](../server-installation.md#database-connections) the owner runs database commands, but only `myctx_runtime` can read the live key. For the plain file setup above, define this function in a root shell. It gives `myctx_owner` temporary private copies under `/run` and only the settings for this command. Leave the permissions of the originals alone.
+
+```sh
+owner_with_key() (
+  set -eu
+  input=$1
+  shift
+  dir=$(mktemp -d /run/myctx-owner.XXXXXXXX)
+  trap 'rm -f -- "$dir/live" "$dir/input"; rmdir -- "$dir"' EXIT
+  chgrp myctx_owner "$dir"
+  chmod 0710 "$dir"
+  install -m 0400 -o myctx_owner "$input" "$dir/input"
+  if [ "$1 $2" != "key export" ]; then
+    if [ "$input" -ef /etc/myctx/database_key ]; then exit 1; fi
+    install -m 0400 -o myctx_owner /etc/myctx/database_key "$dir/live"
+  fi
+  runuser -u myctx_owner -- env -i USER=myctx_owner \
+    MYCTX_DATABASE_URL='postgresql:///context?host=/run/postgresql' \
+    MYCTX_CONFIG_TOML="server.database_key.file = '$dir/live'" \
+    /usr/local/bin/myctx db "$@" "$dir/input"
+)
+```
+
+To prove a copy after registration, mount your offline copy privately and run the following. Use the copy you saved away from this host. The command cannot check where it came from.
+
+```sh
+owner_with_key /private/copy/database_key key prove --database-key-file
+```
+
 <a name="move-database-key"></a>
 
 ### 3.1 Move an existing sealed database key
 
-Use the new binary during [the upgrade](../operations.md#upgrade). Omit `--create-database-key-file` for this move. Leave `MYCTX_CREATE_DATABASE_KEY` unset in a standalone stack. Keep the old private keys, the old settings and a verified backup. If the old database has no sealed key, skip this move. To add a key later, follow [the steps for an existing installation](#turn-on-encryption).
+**On Railway, the template cannot upgrade a database with a sealed key yet.** If v0.2.0 used `MYCTX_SERVER_KEY` or you are unsure, stay on that release with its settings and keys. Do this before changing any roles.
 
-In v0.2.0 the server key was in `MYCTX_SERVER_KEY` or the file named by `MYCTX_SERVER_KEY_FILE`. A later build may call it `MYCTX_MAIN_KEY` or `MYCTX_MAIN_KEY_FILE`. If you have the value itself, save it in a private file for the export. The other way to open the sealed copy is the private recovery key. The public recipient in `MYCTX_RECOVERY_RECIPIENT` or `MYCTX_RESTORE_RECIPIENT` cannot open it. Remove the old variables and their file variants from the service settings.
+Keep the old private keys, settings and a verified backup. Stop the clients and follow [the upgrade](../operations.md#upgrade) through the role and login changes. Use the new binary. If the database never had a sealed key, skip this move. You can [add a key later](#turn-on-encryption).
 
-- **Plain settings with the old main key in a private file:** give `MYCTX_MAIN_KEY_FILE` to `db migrate` or `db bootstrap` for this move only. Use an absolute path. The job must own the file and be able to write beside it. It writes `database_key` there and checks its contents. With an existing key volume, pass `-e MYCTX_MAIN_KEY_FILE=/var/lib/myctx-keys/main_key` to `docker compose run` before the service name if that is where the old key lives. Set `server.database_key` to the new file and remove the old variable before starting the services.
-- **Other installations:** use the owner connection to export the existing database key into a new private file. With only the old recovery key, use `--restore-key-file` instead of `--old-main-key-file` for both commands.
+Use the old server key (`MYCTX_SERVER_KEY` or the file named by `MYCTX_SERVER_KEY_FILE` in v0.2.0). A later build may call it `MYCTX_MAIN_KEY` or `MYCTX_MAIN_KEY_FILE`. Alternatively, use the **private** recovery key. The public recipient in `MYCTX_RECOVERY_RECIPIENT` or `MYCTX_RESTORE_RECIPIENT` cannot open the sealed key. Remove the old variables and their file variants from the service settings once you have saved the keys.
+
+#### Compose
+
+Keep only PostgreSQL running. Use the new Compose file with the owner connection and writable key volume. For a checkout, apply `db setup-sql` as in the upgrade guide. In place of the ordinary migration, run this from the deployment directory as someone who can read `secrets/server_key`.
+
+```sh
+docker compose run --rm -T admin db migrate \
+  --old-main-key-file /dev/stdin \
+  --create-database-key-file /var/lib/myctx-keys/database_key < secrets/server_key
+```
+
+For a standalone stack, save just the value of `MYCTX_SERVER_KEY` from the old `.env` in a private file with mode `0600`. Leave `MYCTX_CREATE_DATABASE_KEY` unset until the import succeeds. Run this before the first ordinary bootstrap.
+
+```sh
+docker compose run --rm -T bootstrap db migrate \
+  --old-main-key-file /dev/stdin \
+  --create-database-key-file /var/lib/myctx-keys/database_key < /private/old.key
+```
+
+For either command, you can replace `--old-main-key-file` with `--restore-key-file` and redirect input from your private recovery key instead. Together with either old key option, `--create-database-key-file` imports only the existing sealed key. It fails without that key. It creates a private file with mode `0600`. On retry, the file must hold the same key, belong to the job and have mode `0400` or `0600`.
+
+In a checkout set `database_key = { file = "/var/lib/myctx-keys/database_key" }` under `[server]` in `config.toml`. In the standard standalone stack set `MYCTX_CREATE_DATABASE_KEY=1` in the new `.env` so the app uses that path and bootstrap checks the imported file. Continue with `db check` in a checkout or the ordinary bootstrap in the standalone stack. Omit the old key option on later runs.
+
+#### Linux host
+
+Use [the function above](#owner-key-commands) in the same root shell. After `db setup-sql`, export into a new private file. Stop on any error. If `/etc/myctx/database_key` already exists, check it before continuing. The command refuses to replace it.
+
+```sh
+(
+  set -eu
+  tmp=$(mktemp /etc/myctx/.database_key.XXXXXXXX)
+  trap 'rm -f -- "$tmp"' EXIT
+  owner_with_key /etc/myctx/server_key key export --old-main-key-file > "$tmp"
+  test -s "$tmp"
+  chown myctx_runtime "$tmp"
+  ln -T "$tmp" /etc/myctx/database_key
+)
+```
+
+Set `database_key = { file = "/etc/myctx/database_key" }` under `[server]`. Run the migration, then continue with `db check`.
+
+```sh
+owner_with_key /etc/myctx/server_key migrate --old-main-key-file
+```
+
+To use the private recovery key, replace `/etc/myctx/server_key` with its path and `--old-main-key-file` with `--restore-key-file` in **both** commands.
+
+#### Other settings
+
+- If a later build already used `MYCTX_MAIN_KEY_FILE` with plain settings, give it to `db migrate` or `db bootstrap` for this move only. The job must own the private file and be able to write beside it. It writes `database_key` there and checks its contents. Set `server.database_key` to that file and remove the old variable.
+- For a custom setup, export the existing key on a trusted machine with the owner connection.
 
   ```sh
   (umask 077 && set -C && myctx db key export --old-main-key-file /private/old.key > database_key)
   ```
 
-  Set `server.database_key` to this file, or put its value into [encrypted settings](#encrypted-settings) or the inline config. Give the setup command the same settings and the same old key option so it can check the match. In Compose, `admin` and `bootstrap` do not inherit the app settings. Give the job its own copy of the settings and mount the files it needs. For example, run `myctx db migrate --old-main-key-file /private/old.key`. With encrypted settings also pass `--key-file` for the new main key.
+  Set `server.database_key` to the file or put the value in [encrypted settings](#encrypted-settings). Give the job the same settings and run `myctx db migrate --old-main-key-file /private/old.key`. With encrypted settings also pass `--key-file` for the new main key. To use the private recovery key, use `--restore-key-file` and its path for both commands.
+
+#### After the move
 
 **Keep the backup from before the upgrade.** You cannot undo the key migration with `myctx db revert` after proving a copy, registering a new key, replacing the key or removing the old sealed copy. To go back then, [restore the backup](backup-and-restore.md#go-back-to-a-backup) with its original keys.
 
@@ -188,7 +273,7 @@ Isolate the affected machines. Work from a trusted system. If somebody could ope
 Until v0.1.10 a document could have secret fields, encrypted with a key of their own, and connected accounts had another key. Only v0.2.0 can upgrade from them. So `myctx db migrate` and the setup job refuse an older database with `the database is from a version before v0.2.0`, and change nothing. If you only have an old backup, first [restore it](backup-and-restore.md#restore-a-backup) with the version that made it.
 
 1. Upgrade to v0.2.0 with its own setup files. Some of them name the image `latest`, which is a newer version now. So set `MYCTX_IMAGE=ghcr.io/ownrun/myctx:v0.2.0` in `.env`. For Coolify, Dokploy and Railway, change `latest` to `v0.2.0` in the file. Follow [the guide of v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/secrets.md#secret-fields). It says which old keys you need, and what to do if one is lost.
-2. Then follow the [upgrade guide](../operations.md#upgrade) to this version. This version does not need the two old keys, but [keep them](#back-up-the-key) while you have a backup from before v0.2.0. [Some settings have new names](../../CHANGELOG.md#new-names-of-the-keys).
+2. On Railway, [stop at v0.2.0 if the database has a sealed key](#move-database-key). Otherwise follow the [upgrade guide](../operations.md#upgrade) to this version. This version does not need the two old keys, but [keep them](#back-up-the-key) while you have a backup from before v0.2.0. [Some settings have new names](../../CHANGELOG.md#new-names-of-the-keys).
 
 <a name="back-up-the-key"></a>
 <a name="3-back-up-the-key"></a>

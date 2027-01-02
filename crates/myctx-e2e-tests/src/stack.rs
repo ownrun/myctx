@@ -111,6 +111,13 @@ fn remove() -> Result<()> {
 pub fn compose(settings: &Settings, args: &str, input: &[u8]) -> Result<Vec<u8>> {
     let mut docker = Command::new("docker");
     docker.args(["compose", "-f", "compose.yaml"]);
+    if let Some(file) = settings.get("COMPOSE_ENV_FILES") {
+        docker
+            .args(["--env-file", file])
+            .env_remove("MYCTX_CREATE_DATABASE_KEY");
+    } else {
+        docker.env("MYCTX_CREATE_DATABASE_KEY", "");
+    }
     let docker = docker
         .env_remove("MYCTX_DB_URL")
         .env("MYCTX_CONFIG_TOML", CONFIG)

@@ -78,8 +78,10 @@ impl DbCommand {
 pub struct MigrateArgs {
     #[command(flatten)]
     old: OldKeyArg,
-    /// On an empty database, write a private key here. Reuse the file on later runs.
-    /// If the database already has tables, a missing file must be restored.
+    /// Save a private database key here without replacing an existing file
+    ///
+    /// With --old-main-key-file or --restore-key-file, import only the existing sealed key.
+    /// Otherwise generate a key only on an empty database. Later runs check the file again.
     #[arg(long)]
     create_database_key_file: Option<std::path::PathBuf>,
 }
