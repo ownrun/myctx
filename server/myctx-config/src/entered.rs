@@ -4,10 +4,9 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
-use std::marker::PhantomData;
 
 use myctx_types::is_loopback_url;
-use serde::de::{DeserializeSeed, Error as _, IntoDeserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Error as _, IntoDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use url::Url;
 
@@ -144,56 +143,6 @@ where
         return Ok(None);
     }
     T::deserialize(entered.into_deserializer()).map(Some)
-}
-
-/// A list, or one text with spaces between the entries. Keeps the first of equal entries.
-#[derive(Debug, Clone)]
-pub(crate) struct Words<T>(Vec<T>);
-
-impl<T> Words<T> {
-    /// What was entered, or else `usual`.
-    pub(crate) fn or<E>(entered: Option<Self>, usual: &[&str]) -> Result<Vec<T>, E>
-    where
-        T: for<'a> TryFrom<&'a str, Error = E>,
-    {
-        match entered {
-            Some(Self(words)) => Ok(words),
-            None => usual.iter().map(|word| T::try_from(word)).collect(),
-        }
-    }
-}
-
-impl<'de, T: Deserialize<'de> + Clone + Eq + Hash> Deserialize<'de> for Words<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct OneOrMany<T>(PhantomData<T>);
-
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for OneOrMany<T> {
-            type Value = Vec<T>;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a list of texts, or one text with spaces")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, entered: &str) -> Result<Vec<T>, E> {
-                entered
-                    .split_whitespace()
-                    .enumerate()
-                    .map(|(index, word)| {
-                        T::deserialize(word.into_deserializer()).map_err(|refused: E| {
-                            E::custom(format_args!("entry {}: {refused}", index + 1))
-                        })
-                    })
-                    .collect()
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Vec<T>, A::Error> {
-                std::iter::from_fn(|| list.next_element().transpose()).collect()
-            }
-        }
-
-        let words = deserializer.deserialize_any(OneOrMany(PhantomData))?;
-        Ok(Self(without_repeats(words)))
-    }
 }
 
 /// Keeps the first of equal entries.

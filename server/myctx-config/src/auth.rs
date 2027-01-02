@@ -1,12 +1,15 @@
 use std::collections::HashSet;
+use std::fmt;
+use std::hash::Hash;
+use std::marker::PhantomData;
 
 use anyhow::{Context, Result};
 use myctx_secret::SecretText;
 pub use myctx_types::ProviderRegistrationMode;
 use myctx_types::{AuthScope, EffectiveScopes, OidcIssuer, OidcProviderId};
 use nutype::nutype;
-use serde::Deserialize;
-use serde::de::IgnoredAny;
+use serde::de::{IgnoredAny, IntoDeserializer, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use url::Url;
 
 use crate::defaults::{
@@ -14,8 +17,8 @@ use crate::defaults::{
     default_session_fresh_auth_ttl, default_session_idle_ttl,
 };
 use crate::entered::{
-    AddressRefused, Words, https_or_this_machine, no_login, no_path, no_query_or_fragment,
-    none_if_empty, url, web_address, without_repeats,
+    AddressRefused, https_or_this_machine, no_login, no_path, no_query_or_fragment, none_if_empty,
+    url, web_address, without_repeats,
 };
 use crate::limits::{
     EligibilityRecheckTtl, FreshAuthTtl, SessionAbsoluteTtl, SessionIdleTtl, readable,
@@ -144,6 +147,56 @@ fn a_right(scope: &str) -> Result<(), ScopeRefused> {
     (AuthScope::parse_external(scope).is_some() || AuthScope::is_old_connected_account_scope(scope))
         .then_some(())
         .ok_or(ScopeRefused::NoRight)
+}
+
+/// A list, or one text with spaces between the entries. Keeps the first of equal entries.
+#[derive(Debug, Clone)]
+struct Words<T>(Vec<T>);
+
+impl<T> Words<T> {
+    /// What was entered, or else `usual`.
+    fn or<E>(entered: Option<Self>, usual: &[&str]) -> Result<Vec<T>, E>
+    where
+        T: for<'a> TryFrom<&'a str, Error = E>,
+    {
+        match entered {
+            Some(Self(words)) => Ok(words),
+            None => usual.iter().map(|word| T::try_from(word)).collect(),
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de> + Clone + Eq + Hash> Deserialize<'de> for Words<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OneOrMany<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for OneOrMany<T> {
+            type Value = Vec<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a list of texts, or one text with spaces")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, entered: &str) -> Result<Vec<T>, E> {
+                entered
+                    .split_whitespace()
+                    .enumerate()
+                    .map(|(index, word)| {
+                        T::deserialize(word.into_deserializer()).map_err(|refused: E| {
+                            E::custom(format_args!("entry {}: {refused}", index + 1))
+                        })
+                    })
+                    .collect()
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Vec<T>, A::Error> {
+                std::iter::from_fn(|| list.next_element().transpose()).collect()
+            }
+        }
+
+        let words = deserializer.deserialize_any(OneOrMany(PhantomData))?;
+        Ok(Self(without_repeats(words)))
+    }
 }
 
 /// The claim of a token that lists the groups of a person. Dots lead into a claim, as in `realm_access.roles`.
