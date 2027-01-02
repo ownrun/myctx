@@ -259,12 +259,12 @@ stateDiagram-v2
 2. Delete stored contents that nothing uses any more, with the same grace period as today. An upload
    always writes its contents again, so it never depends on an old copy that is about to go.
 
+**[0026](0026-clean-up-in-the-worker.md) proposes to change the next two paragraphs.** Then the worker cleans up.
+
 Today's rules refuse to remove the last owner of a document, and move it when a circle is taken away.
 So the first step is one function for the database owner. It removes a record with everything that
 belongs to it, and checks again that its days are over. `--dry-run` shows both steps. `gc-blobs`
 stays and does only the second one, so an old timer does not start to delete records.
-
-**[0026](0026-clean-up-in-the-worker.md) proposes to change the next paragraph.** Then the worker cleans up.
 
 It runs once a day as the database owner, so neither the server nor the worker gets the right to
 delete. It must not run during a backup. On a host, a timer starts it. The Compose files get a
