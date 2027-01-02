@@ -57,7 +57,7 @@ use options::FileOptions;
 pub use receive::{AllowedTypes, IncomingFile, ReceivedFile, UploadName};
 pub use store::{FileStore, Staged};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-pub use upload::{DirectUploadRequest, publish_staged, store_direct_upload};
+pub use upload::{DirectUploadRequest, store_direct_upload};
 
 use crate::download::StoredFile;
 
@@ -147,11 +147,6 @@ impl FileTransfers {
 
     pub fn links(&self) -> FileLinks<'_> {
         FileLinks::new(&self.pools, &self.keys, &self.options)
-    }
-
-    /// To save new contents or throw them away. Only [`download::find_contents`] reads from it.
-    pub fn store(&self) -> &FileStore {
-        &self.store
     }
 
     /// [`download::find_contents`] for routes and tools.

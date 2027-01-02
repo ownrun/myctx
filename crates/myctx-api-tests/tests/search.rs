@@ -487,12 +487,11 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
 
     let (_shutdown, stop) = watch::channel(false);
     let extractor = Extractor { embeddings: true };
-    let store = env.transfers.store().clone();
     run_until(
         env,
         extractor.run(
             env.pools.clone(),
-            store,
+            env.file_store(),
             env.config.worker.poll_interval.into_inner(),
             stop.clone(),
         ),
@@ -901,7 +900,7 @@ async fn idle_extractor(env: &TestServer) -> Result<()> {
     let (_shutdown, stop) = watch::channel(false);
     let extractor = Extractor { embeddings: false }.run(
         env.pools.clone(),
-        env.transfers.store().clone(),
+        env.file_store(),
         env.config.worker.poll_interval.into_inner(),
         stop,
     );
@@ -965,9 +964,9 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     tx.commit().await?;
 
     let extractor = Extractor { embeddings: true };
-    let store = env.transfers.store();
+    let store = env.file_store();
     let mut processed = 0;
-    while extractor.index_next(&env.pools, store).await? {
+    while extractor.index_next(&env.pools, &store).await? {
         processed += 1;
     }
     assert_eq!(processed, 4);
@@ -989,7 +988,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
 
 async fn readable_text_files(env: &TestServer) -> Result<()> {
     let admin = &env.ephemeral_admin_pool;
-    let store = env.transfers.store();
+    let store = env.file_store();
     let database = myctx_test_database::store_blob(admin, "in the database").await?;
     let folder = env
         .blobs
@@ -1028,7 +1027,7 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
         queue_missing(&env.pools).await?;
         let mut failed = 0;
         loop {
-            match extractor.index_next(&env.pools, store).await {
+            match extractor.index_next(&env.pools, &store).await {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(_) => failed += 1,

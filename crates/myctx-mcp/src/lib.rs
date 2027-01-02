@@ -1181,7 +1181,7 @@ mod tests {
         let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
             blob_dir.path().to_path_buf(),
         )?);
-        let deps = deps_with(&pools, blobs);
+        let deps = deps_with(&pools, blobs.clone());
         let server = MyctxMcpServer::new(deps.clone());
         let legacy = server.tool_list(None, None)?;
         assert_eq!(legacy.tools.len(), 12);
@@ -1194,7 +1194,7 @@ mod tests {
         let request = PaginatedRequestParams::default().with_cursor(Some("invalid".into()));
         assert!(server.tool_list(Some(&request), None).is_err());
 
-        let server_all = MyctxMcpServer::new(with_accounts(deps, pools));
+        let server_all = MyctxMcpServer::new(with_accounts(deps, pools, blobs));
         assert_eq!(server_all.tool_router.list_all().len(), 19);
 
         let info = server.get_info();

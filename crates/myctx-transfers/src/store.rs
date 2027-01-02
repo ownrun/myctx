@@ -7,7 +7,7 @@ use tokio::io::AsyncRead;
 
 /// The stores for the contents of files.
 ///
-/// Outside this crate it can only save new contents and throw them away again. To read a file, ask
+/// Outside this crate it can only save new contents. To read a file, ask
 /// [`find_contents`](crate::FileTransfers::find_contents), which checks who asks.
 #[derive(Clone)]
 pub struct FileStore(Arc<dyn BlobStore>);
@@ -56,7 +56,7 @@ impl FileStore {
 
     /// Delete contents that no file got. Only for an upload that never tried to save the file: after a lost answer of
     /// the database, a file can have them.
-    pub async fn discard(&self, staged: Staged) {
+    pub(super) async fn discard(&self, staged: Staged) {
         // Other stores name it by its contents, so it can belong to another upload.
         let blob = staged.blob_ref();
         if !matches!(blob, BlobRef::StoreV1 { .. }) {

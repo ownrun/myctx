@@ -393,7 +393,7 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
         database,
         env.pools.clone(),
         env.keys.clone(),
-        env.transfers.store().clone(),
+        env.file_store(),
         connected_accounts,
     );
     let auth = &alice(env)?;

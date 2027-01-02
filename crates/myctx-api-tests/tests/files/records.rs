@@ -2,7 +2,6 @@
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
-use myctx_database::records::files::contents::NewContents;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::{Caller, ErrorCode};
 use myctx_test_database::enroll_embeddings;
@@ -12,7 +11,7 @@ use myctx_test_server::fixtures::{
 };
 use myctx_transfers::text::Extractor;
 use myctx_transfers::{
-    AllowedTypes, TransferError, UploadName, UploadState, UploadToken, publish_staged,
+    AllowedTypes, IncomingFile, TransferError, UploadName, UploadState, UploadToken,
 };
 use myctx_types::{
     ApprovalTime, EffectiveScopes, RecordPrefix, RecordText, RecordUuid, SpaceName, VersionUuid,
@@ -651,13 +650,13 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
     assert!(!missing.to_string().contains("scan"));
 
     // The worker never reads the text of a sensitive file. It acts for the person, not the assistant.
-    let store = env.transfers.store();
+    let store = env.file_store();
     for (sensitive, pages) in [(true, None), (false, Some("by a person"))] {
         if !sensitive {
             alice.set_sensitive(&file.to_string(), false).await?;
         }
         while (Extractor { embeddings: true })
-            .index_next(&env.pools, store)
+            .index_next(&env.pools, &store)
             .await?
         {}
         let text: Option<String> = sqlx::query_scalar(
@@ -999,6 +998,14 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
     let link = env
         .tool_ok(&env.alice_jwt()?, "create_upload_link", replacing)
         .await?;
+    let token = json_str(&link, "upload_url")?
+        .rsplit('/')
+        .next()
+        .context("token")?;
+    let token = UploadToken::new(token.into());
+    let link = env.transfers.reserve_upload(&token).await?;
+    // The link passes preflight, then a console upload wins while the link still holds a slot.
+    let incoming = link.begin_upload().await?;
     let place = format!(
         "replace_file_id={}&expected_revision=1",
         json_str(&file, "file_id")?
@@ -1015,17 +1022,16 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
             details: Default::default(),
         })
     };
-    let store = async |text: &'static str| {
-        env.transfers
-            .store()
-            .stage(Box::pin(text.as_bytes()), text.len() as u64)
+    let receive = async |incoming: IncomingFile<'_>, text: &'static str| {
+        let bytes = futures_util::stream::iter([Ok(text.into())]);
+        incoming
+            .receive(
+                UploadName::Path("late.txt"),
+                Some("text/plain"),
+                AllowedTypes::Any,
+                bytes,
+            )
             .await
-    };
-    let contents = |place| NewContents {
-        place,
-        filename: "late.txt".into(),
-        description: Default::default(),
-        mime_type: "text/plain".into(),
     };
     let saved = async || -> Result<(i64, i64, i64)> {
         Ok(sqlx::query_as(
@@ -1036,6 +1042,28 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         .await?)
     };
     let (in_database, in_store) = (saved().await?, count_disk_blobs(&env.blob_dir));
+
+    // Publishing uses up the link and adds the file in one transaction. Adding it is what fails here.
+    let refused = link
+        .run(async {
+            let file = receive(incoming, "by a link").await?;
+            link.publish(file, None, "Upload").await
+        })
+        .await;
+    assert!(matches!(
+        refused,
+        Err(TransferError::Database(err)) if err.code() == ErrorCode::VersionConflict
+    ));
+    assert_eq!(saved().await?, in_database);
+    let state = env
+        .transfers
+        .links()
+        .get_upload(&token)
+        .await?
+        .context("the link is gone")?
+        .state;
+    assert_eq!(state, UploadState::Idle { failed_attempts: 0 });
+    assert_eq!(count_disk_blobs(&env.blob_dir), in_store + 1);
 
     let refusals = [
         (
@@ -1063,59 +1091,34 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
             "old version",
         ),
     ];
-    let expected_in_store = in_store + refusals.len();
+    let after_refusals = in_store + 1 + refusals.len();
     for (caller, place, code, text) in refusals {
-        let stored = store(text).await?;
-        let refused = publish_staged(&env.transfers, caller, contents(place), stored).await;
+        let incoming = env.transfers.begin_upload(caller, &place).await?;
+        let file = receive(incoming, text).await?;
+        let refused = env
+            .transfers
+            .publish(caller, place, RecordText::default(), file)
+            .await;
         assert_eq!(refused.err().map(|err| err.code()), Some(code), "{text}");
         assert_eq!(saved().await?, in_database, "{text}");
     }
     // Whoever publishes a new version with a description hears it too, so nothing drops it without a word.
-    let described = NewContents {
-        description: RecordText::try_entered("Another")?,
-        ..contents(UploadPlace::Replace { version: current })
-    };
-    let refused =
-        publish_staged(&env.transfers, &alice, described, store("described").await?).await;
+    let place = UploadPlace::Replace { version: current };
+    let incoming = env.transfers.begin_upload(&alice, &place).await?;
+    let file = receive(incoming, "described").await?;
+    let description = RecordText::try_entered("Another")?;
+    let refused = env
+        .transfers
+        .publish(&alice, place, description, file)
+        .await;
     let refused = refused.err().context("a description was dropped")?;
     assert!(
         refused.to_string().contains("keeps the description"),
         "{refused}"
     );
     assert_eq!(saved().await?, in_database);
-    assert_eq!(count_disk_blobs(&env.blob_dir), expected_in_store + 1);
+    assert_eq!(count_disk_blobs(&env.blob_dir), after_refusals + 1);
     remove_unused_contents(env).await?;
     assert_eq!(count_disk_blobs(&env.blob_dir), in_store);
-
-    // Publishing uses up the link and adds the file in one transaction. Adding it is what fails here.
-    let token = json_str(&link, "upload_url")?
-        .rsplit('/')
-        .next()
-        .context("token")?;
-    let token = UploadToken::new(token.into());
-    let link = env.transfers.reserve_upload(&token).await?;
-    // The link would refuse its old version before the first byte, so the file comes another way.
-    let incoming = env
-        .transfers
-        .begin_upload(&alice, &new(None, None)?)
-        .await?;
-    let bytes = futures_util::stream::iter([Ok("by a link".into())]);
-    let file = incoming
-        .receive(UploadName::Path("late.txt"), None, AllowedTypes::Any, bytes)
-        .await?;
-    let refused = link.run(link.publish(file, None, "Upload")).await;
-    assert!(matches!(
-        refused,
-        Err(TransferError::Database(err)) if err.code() == ErrorCode::VersionConflict
-    ));
-    assert_eq!(saved().await?, in_database);
-    let state = env
-        .transfers
-        .links()
-        .get_upload(&token)
-        .await?
-        .context("the link is gone")?
-        .state;
-    assert_eq!(state, UploadState::Idle { failed_attempts: 0 });
     Ok(())
 }
