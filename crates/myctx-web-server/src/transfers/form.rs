@@ -7,7 +7,7 @@ use myctx_database::records::files::place::UploadPlace;
 use myctx_transfers::{
     AllowedTypes, FileTransfers, IncomingFile, ReceivedFile, TransferError, UploadName,
 };
-use myctx_types::{AuditReason, RecordText, format_bytes};
+use myctx_types::{AuditReason, RecordText};
 
 use crate::transfers::upload::file_details;
 
@@ -17,10 +17,7 @@ pub const MAX_DESCRIPTION_BYTES: usize = 64 * 1024;
 /// Map an Axum `MultipartRejection` into a bounded `TransferError` (preserving `413 Payload Too Large`).
 pub fn map_multipart_rejection(rej: MultipartRejection, max_bytes: u64) -> TransferError {
     if rej.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        return TransferError::TooLarge(format!(
-            "File exceeds maximum allowed size of {}.",
-            format_bytes(max_bytes)
-        ));
+        return TransferError::file_too_large(max_bytes);
     }
     TransferError::Invalid(format!(
         "Invalid multipart upload request: {}",
@@ -32,10 +29,7 @@ pub fn map_multipart_rejection(rej: MultipartRejection, max_bytes: u64) -> Trans
 /// including nested `http_body_util::LengthLimitError` causes).
 fn map_multipart_error(err: MultipartError, max_bytes: u64) -> TransferError {
     if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        return TransferError::TooLarge(format!(
-            "File exceeds maximum allowed size of {}.",
-            format_bytes(max_bytes)
-        ));
+        return TransferError::file_too_large(max_bytes);
     }
     // Axum has this status for a body that it could not read to its end. A form that is wrong has 400.
     if err.status() == StatusCode::INTERNAL_SERVER_ERROR {
