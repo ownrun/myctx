@@ -2,12 +2,12 @@
   "id": "myctx",
   "name": "myctx",
   "version": "latest",
-  "description": "Self-hosted MCP server for private and shared notes and files. Requires an OIDC provider.",
+  "description": "Shared memory for AI agents. Save and find notes and files over MCP. Requires an OIDC provider.",
   "logo": "myctx.svg",
   "links": {
     "github": "https://github.com/ownrun/myctx",
     "website": "https://github.com/ownrun/myctx",
     "docs": "https://github.com/ownrun/myctx/blob/main/docs/server-installation.md"
   },
-  "tags": ["mcp", "productivity", "postgresql"]
+  "tags": ["mcp", "ai-agents", "memory", "productivity", "postgresql"]
 }

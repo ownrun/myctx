@@ -714,7 +714,7 @@ impl ServerHandler for MyctxMcpServer {
             .with_instructions(SERVER_INSTRUCTIONS);
         info.server_info = Implementation::new("myctx-mcp", env!("CARGO_PKG_VERSION"))
             .with_title("myctx")
-            .with_description("Shared context for your AI agents and the people you choose")
+            .with_description("Shared memory for your AI agents and the people you choose")
             .with_website_url(base)
             .with_icons(icons);
         info

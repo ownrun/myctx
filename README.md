@@ -1,14 +1,14 @@
 # <img src="crates/myctx-web-server/assets/icon.svg" width="32" height="32" align="absmiddle" alt="" /> myctx
 
-[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ownrun-myctx-92e1145a/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ownrun-myctx-92e1145a)
+**myctx is shared memory for AI agents.** Connect your agents to one self-hosted MCP server where they can save and look up notes and files.
 
-myctx is a self-hosted MCP server for sharing notes and files across AI assistants.
+Ask one agent to save a note explaining why your CSV export still needs the `id` column. A week later, ask another, "Can we drop `id` from the export yet?" It can [look up the decision](docs/using.md#save-a-note) and cite the note without needing the original chat.
 
-Save a note with one assistant. Update it with another. Choose who can see the note, and what an assistant may open only after asking you.
+You choose which notes and files each agent can find, read or edit. You can share them with other people, too.
 
-[Live preview](https://ownrun.github.io/myctx/) | [Try the demo](#run-the-demo) | [Install](#installation) | [Connect an assistant](docs/connect-assistant.md)
+[Live preview](https://ownrun.github.io/myctx/) | [Try the demo](#run-the-demo) | [Install](#installation) | [Connect an agent](docs/connect-assistant.md)
 
-[![CI](https://github.com/ownrun/myctx/actions/workflows/ci.yml/badge.svg)](https://github.com/ownrun/myctx/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/ownrun/myctx)](https://github.com/ownrun/myctx/releases) [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![CI](https://github.com/ownrun/myctx/actions/workflows/ci.yml/badge.svg)](https://github.com/ownrun/myctx/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/ownrun/myctx)](https://github.com/ownrun/myctx/releases) [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE) [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ownrun-myctx-92e1145a/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ownrun-myctx-92e1145a)
 
 ![Me, every Monday. The favorite AI assistant changes, but the same folder of notes, drafts and receipts stays in the middle.](docs/assets/models.svg)
 
@@ -29,9 +29,9 @@ Attach the lease to the same note. [Sharing a note does not share its files](doc
 
 ## Let your assistant ask first
 
-Mark a note with the Wi-Fi password or a passport scan as **sensitive**. Your assistants still find it by its title, but cannot read it. When one needs it, it sends you a link. [You decide](docs/sharing.md#vault-access-and-attachments) whether it may only read or also edit, and for 10 minutes, a day or until you end it.
+Mark the note containing your Wi-Fi password as **sensitive**. For a passport scan, mark the file itself as sensitive, even if it is attached to a note. An agent that finds either by title or filename needs your approval to open it. It sends you a link where [you decide](docs/sharing.md#vault-access-and-attachments) whether it may read or also edit the record, and for how long.
 
-[Limit each assistant](docs/sharing.md#agent-access) to selected notes, files or circles, and choose whether it may find, read or edit the rest without asking. What you delete goes to the [trash](docs/using.md#delete-and-restore) first.
+For ordinary records, [set a limit for each agent](docs/sharing.md#agent-access). You can let one edit your notes and restrict another to reading a single document. What you delete goes to the [trash](docs/using.md#delete-and-restore) first.
 
 <a name="installation"></a>
 <a name="documentation"></a>
@@ -62,4 +62,4 @@ Connect my agent and verify my permissions.
 
 ## Quick Docker Compose demo
 
-Use public test accounts and fictional data. [Start the demo](demo/README.md), [share the directions](demo/README.md#share-the-note) or [try a one-time approval](demo/README.md#23-approve-one-secret-read-optional).
+Use public test accounts and fictional data. [Start the demo](demo/README.md), [try it in two chats](demo/README.md#try-it-in-two-chats), [share the directions](demo/README.md#share-the-note) or [approve access to one of two sensitive notes](demo/README.md#23-approve-one-secret-read-optional).

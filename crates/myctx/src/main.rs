@@ -28,7 +28,7 @@ use tracing_subscriber::EnvFilter;
 #[command(
     name = "myctx",
     version,
-    about = "Self-hosted MCP server for private and shared notes and files",
+    about,
     after_help = "Set MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE for owner commands. Services use server.db_url unless you set one of these overrides."
 )]
 struct Cli {

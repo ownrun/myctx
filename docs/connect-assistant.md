@@ -77,7 +77,7 @@ Confirm that `orient` shows your account. It can return titles and tags. Check `
 
   > Search myctx for the file "home-policy.pdf". Show its name and space without opening it.
 
-- **Read and write.** With `context:write`, try [saving a note and finding it in another chat](using.md#save-a-note).
+- **Read and write.** With `context:read` and `context:write`, try [saving a note with one agent and finding it with another](using.md#save-a-note). The second agent only needs `context:read` and permission to read the note.
 - **Sharing.** To [share a record](sharing.md#share-one-note), the owner also needs `sharing:write`. A recipient can read the note with `context:read`.
 
 <a name="6-permissions"></a>
