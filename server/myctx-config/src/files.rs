@@ -1111,6 +1111,11 @@ mod tests {
     use myctx_test_basics::test_pq_age_recipient;
 
     use super::*;
+    use crate::fixtures::{
+        base_toml, local_enc_store_block, refused_without_the_secret, s3_store_block,
+        store_test_secrets, wrap_files_toml,
+    };
+    use crate::{Config, RuntimeSecrets, parse_toml};
 
     #[test]
     fn a_wrong_public_key_is_named_by_its_place_and_not_shown() -> Result<()> {
@@ -1155,5 +1160,269 @@ mod tests {
         );
         assert!(!shown.contains(&public), "{shown}");
         Ok(())
+    }
+
+    #[test]
+    fn legacy_blob_dir_synthesizes_local_store_and_rejects_conflicts() -> anyhow::Result<()> {
+        let cfg = Config::from_toml_and_secrets(
+            &base_toml(
+                r#"
+[files]
+blob_dir = "/tmp/myctx-cfg-test-blobs"
+"#,
+            ),
+            RuntimeSecrets::default(),
+        )?;
+        assert_eq!(cfg.files.default_store.as_str(), "local");
+        assert_eq!(cfg.files.stores.len(), 1);
+        let Some(StoreConfig::LocalPlaintext(local_cfg)) =
+            cfg.files.store(&StoreName::try_new("local")?)
+        else {
+            anyhow::bail!("the unencrypted store must exist");
+        };
+        assert_eq!(
+            local_cfg.blob_dir,
+            PathBuf::from("/tmp/myctx-cfg-test-blobs")
+        );
+
+        // Reject mixing legacy top-level blob_dir with [files.stores]
+        let conflicting = base_toml(
+            r#"
+[files]
+blob_dir = "/tmp/old"
+[files.stores.local]
+type = "local"
+blob_dir = "/tmp/new"
+"#,
+        );
+        assert!(
+            Config::from_toml_and_secrets(&conflicting, RuntimeSecrets::default())
+                .err()
+                .is_some_and(|e| e.to_string().contains("conflicting files configuration"))
+        );
+
+        // Reject more than one `type = "local"` store
+        let two_locals = base_toml(
+            r#"
+[files]
+default_store = "local"
+[files.stores.local]
+type = "local"
+blob_dir = "/tmp/a"
+[files.stores.local2]
+type = "local"
+blob_dir = "/tmp/b"
+"#,
+        );
+        assert!(
+            Config::from_toml_and_secrets(&two_locals, RuntimeSecrets::default())
+                .err()
+                .is_some_and(|e| e.to_string().contains("at most one plaintext local store"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn multi_store_s3_config_parses_canonicalizes_and_computes_keys() -> anyhow::Result<()> {
+        let pq1 = myctx_test_basics::test_pq_age_recipient(1)?;
+        let pq2 = myctx_test_basics::test_pq_age_recipient(2)?;
+        let id1 = StoreId::now_v7().to_string();
+        let id2 = StoreId::now_v7().to_string();
+        let toml = base_toml(&format!(
+            r#"
+[files]
+default_store = "myb2"
+max_blob_bytes = 5368709120
+upload_cutoff_bytes = 8388608
+multipart_chunks_per_part = 16
+max_proxied_chunks_per_part = 64
+
+[files.stores.local]
+type = "local"
+blob_dir = "/var/lib/myctx/blobs"
+{}
+{}
+"#,
+            s3_store_block(
+                "myb2",
+                "https://S3.US-West-004.BackblazeB2.com:443/",
+                "myctx-blobs",
+                "/prod/",
+                &id1,
+                &pq1,
+            ),
+            s3_store_block(
+                "my_r2",
+                "https://s3.example.com/objects///",
+                "myctx-blobs",
+                "prod2",
+                &id2,
+                &pq2,
+            ),
+        ));
+
+        let cfg = Config::from_toml_and_secrets(&toml, store_test_secrets(&["myb2", "my_r2"])?)?;
+        assert_eq!(cfg.files.default_store.as_str(), "myb2");
+        assert_eq!(cfg.files.stores.len(), 3);
+        let other = cfg
+            .files
+            .s3_store(&StoreName::try_new("my_r2")?)
+            .context("my_r2 store")?;
+        assert_eq!(other.endpoint.as_str(), "https://s3.example.com/objects");
+        let myb2_name = StoreName::try_new("myb2")?;
+        let myb2 = cfg.files.s3_store(&myb2_name).context("myb2 store")?;
+        assert_eq!(
+            myb2.canonical_endpoint(),
+            "https://s3.us-west-004.backblazeb2.com"
+        );
+        assert_eq!(myb2.prefix.as_str(), "prod");
+        assert_eq!(myb2.provider_max_chunks_per_part(), 5114);
+        assert_eq!(myb2.effective_upload_cutoff_bytes(&cfg.files), 8_388_608);
+        assert_eq!(myb2.effective_chunks_per_part(&cfg.files), 16);
+
+        // AWS 5 GiB part cap -> 5119 chunks/part
+        let mut aws = myb2.clone();
+        aws.provider_max_part_bytes = ProviderPartBytes::try_new(5 * 1024 * 1024 * 1024)?;
+        assert_eq!(aws.provider_max_chunks_per_part(), 5119);
+        aws.provider_max_part_bytes = ProviderPartBytes::try_new(u64::MAX)?;
+        assert_eq!(aws.provider_max_chunks_per_part(), u32::MAX);
+        Ok(())
+    }
+
+    #[test]
+    fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<()> {
+        let pq = myctx_test_basics::test_pq_age_recipient(71)?;
+        let id_a = StoreId::now_v7().to_string();
+        let id_b = StoreId::now_v7().to_string();
+
+        let two_local_toml = |dir_a: &str, id1: &str, dir_b: &str, id2: &str| {
+            wrap_files_toml(&format!(
+                "[files]\ndefault_store = \"enc_a\"\n{}\n{}",
+                local_enc_store_block("enc_a", dir_a, id1, &pq, "pq-required"),
+                local_enc_store_block("enc_b", dir_b, id2, &pq, "pq-required"),
+            ))
+        };
+
+        // 1. Duplicate store_id across LocalEncrypted + S3Encrypted rejected
+        let dup_cross = wrap_files_toml(&format!(
+            "[files]\ndefault_store = \"local_enc\"\n{}\n{}",
+            local_enc_store_block("local_enc", "/tmp/lc-dup-local", &id_a, &pq, "pq-required"),
+            s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id_a, &pq),
+        ));
+        let secrets = store_test_secrets(&["local_enc", "myb2"])?;
+        assert!(
+            Config::from_toml_and_secrets(&dup_cross, secrets)
+                .err()
+                .is_some_and(|e| e.to_string().contains("duplicate encryption.store_id"))
+        );
+
+        // 2. Duplicate store_id across two LocalEncrypted stores rejected
+        let dup_local = two_local_toml("/tmp/lc-dup-a", &id_a, "/tmp/lc-dup-b", &id_a);
+        assert!(
+            Config::from_toml_and_secrets(&dup_local, store_test_secrets(&["enc_a", "enc_b"])?)
+                .err()
+                .is_some_and(|e| e.to_string().contains("duplicate encryption.store_id"))
+        );
+
+        // 3. Lexical normalization: equal, trailing slash, .., and nested paths rejected; sibling allowed
+        [
+            ("/tmp/lc-ov-same", "/tmp/lc-ov-same/", false),
+            ("/tmp/lc-ov-dot/./x/../y", "/tmp/lc-ov-dot/y", false),
+            ("/tmp/lc-ov-parent", "/tmp/lc-ov-parent/child", false),
+            ("/tmp/lc-ov-parent/child", "/tmp/lc-ov-parent", false),
+            ("/tmp/lc-ov-sib", "/tmp/lc-ov-sib2", true),
+        ]
+        .into_iter()
+        .try_for_each(|(dir_a, dir_b, allowed)| {
+            let toml = two_local_toml(dir_a, &id_a, dir_b, &id_b);
+            let res =
+                Config::from_toml_and_secrets(&toml, store_test_secrets(&["enc_a", "enc_b"])?);
+            assert_eq!(
+                res.is_ok(),
+                allowed,
+                "unexpected overlap result for ({dir_a}, {dir_b}): {res:?}"
+            );
+            anyhow::Ok(())
+        })?;
+
+        let same = two_local_toml("/tmp/DEMO", &id_a, "/tmp/DEMO/child", &id_b);
+        let same = Config::from_toml_and_secrets(&same, store_test_secrets(&["enc_a", "enc_b"])?);
+        refused_without_the_secret(same, "equal or nested blob_dir")?;
+
+        // 4. LocalPlaintext + LocalEncrypted overlap rejected (equal & nested)
+        let cas_overlap = wrap_files_toml(&format!(
+            "[files]\ndefault_store = \"local_enc\"\n\
+         [files.stores.local]\ntype = \"local\"\nblob_dir = \"/tmp/lc-cas-root\"\n{}",
+            local_enc_store_block(
+                "local_enc",
+                "/tmp/lc-cas-root/encrypted",
+                &id_a,
+                &pq,
+                "pq-required"
+            ),
+        ));
+        assert!(
+            Config::from_toml_and_secrets(&cas_overlap, store_test_secrets(&["local_enc"])?)
+                .err()
+                .is_some_and(|e| e.to_string().contains("equal or nested blob_dir"))
+        );
+
+        // 5. Deepest-existing-ancestor canonicalization through a symlinked parent detects overlap
+        //    even when the leaf store directories do NOT exist yet (pre-`keys init`).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let base = tempfile::Builder::new()
+                .prefix("lc-stage1-sym-")
+                .tempdir()?;
+            let real_parent = base.path().join("real");
+            let link_parent = base.path().join("link");
+            fs::create_dir_all(&real_parent)?;
+            symlink(&real_parent, &link_parent)?;
+
+            let path_a = real_parent.join("not-created-yet");
+            let path_b = link_parent.join("not-created-yet").join("nested");
+            let toml = two_local_toml(
+                &path_a.display().to_string(),
+                &id_a,
+                &path_b.display().to_string(),
+                &id_b,
+            );
+            let res =
+                Config::from_toml_and_secrets(&toml, store_test_secrets(&["enc_a", "enc_b"])?);
+            assert!(
+                res.err()
+                    .is_some_and(|e| e.to_string().contains("equal or nested blob_dir")),
+                "symlinked ancestor overlap must be caught pre-init"
+            );
+        }
+
+        // 6. Case sensitivity helper check
+        assert!(local_paths_overlap_with_case(
+            Path::new("/Var/Lib/Blobs"),
+            Path::new("/var/lib/blobs/sub"),
+            true
+        ));
+        assert!(!local_paths_overlap_with_case(
+            Path::new("/Var/Lib/Blobs"),
+            Path::new("/var/lib/blobs/sub"),
+            false
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn download_links_last_at_most_an_hour() {
+        let resolve = |snippet: &str| {
+            let raw = parse_toml::<RawFilesConfig>(snippet)?;
+            resolve_raw_files(raw, FilesValidationMode::Strict)
+        };
+        assert!(resolve("download_ttl = \"1h\"").is_ok());
+        assert!(resolve("download_ttl = \"PT3600S\"").is_ok());
+        assert!(resolve("download_ttl = \"1h 1s\"").is_err());
+        assert!(resolve("download_ttl = \"0s\"").is_err());
+        assert!(resolve("download_ttl = \"500ms\"").is_err());
+        assert!(resolve("download_ttl_secs = 3600").is_err());
     }
 }

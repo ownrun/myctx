@@ -15,6 +15,9 @@ mod duration;
 mod embeddings;
 mod entered;
 mod files;
+#[cfg(test)]
+#[path = "../tests/config/fixtures.rs"]
+mod fixtures;
 mod limits;
 mod old_variables;
 mod prereqs;
@@ -25,8 +28,6 @@ mod secret_file;
 mod secrets;
 mod server;
 pub mod stores;
-#[cfg(test)]
-mod tests;
 
 use std::fs;
 use std::io::Read as _;
@@ -400,6 +401,245 @@ impl Config {
             })?;
         }
 
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use rstest::rstest;
+
+    use super::*;
+    use crate::fixtures::{base_toml, secret_file, toml_with};
+
+    #[test]
+    fn settings_come_from_the_file_or_the_variable_but_never_from_both() -> Result<()> {
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../self-hosting/config.toml"
+        );
+        let from_file =
+            Config::read_config_from(Err(std::env::VarError::NotPresent), Some(file.into()))?;
+        assert_eq!(from_file.source, file);
+        assert_eq!(from_file.contents, fs::read_to_string(file)?);
+        let inline = Config::read_config_from(Ok(from_file.contents.clone()), None)?;
+        assert_eq!(inline.source, "MYCTX_CONFIG_TOML");
+        assert_eq!(inline.contents, from_file.contents);
+        assert!(matches!(
+            Config::read_config_from(Ok(from_file.contents), Some(file.into())),
+            Err(ConfigReadError::TwoSources)
+        ));
+        assert!(matches!(
+            Config::read_config_from(Ok(" ".into()), None),
+            Err(ConfigReadError::EmptyInline)
+        ));
+        assert!(matches!(
+            Config::read_config_from(
+                Err(std::env::VarError::NotUnicode("invalid".into())),
+                Some(file.into())
+            ),
+            Err(ConfigReadError::NonUnicodeInline)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_config_preserves_file_path_and_io_error() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let missing = tmp.path().join("absent.toml").display().to_string();
+        assert!(matches!(
+            Config::read_config_from(Err(std::env::VarError::NotPresent), Some(missing.clone())),
+            Err(ConfigReadError::File { path, source })
+                if path == missing && source.kind() == io::ErrorKind::NotFound
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn settings_in_place_of_their_path_are_not_repeated() -> Result<()> {
+        let settings = "[auth]\nclient_secret = \"horse\"".to_owned();
+        let not_set = Err(std::env::VarError::NotPresent);
+        let Err(err) = Config::read_config_from(not_set, Some(settings)) else {
+            anyhow::bail!("settings are not a path");
+        };
+        let shown = format!("{err} {err:?}");
+        assert!(shown.contains("MYCTX_CONFIG_TOML"), "{shown}");
+        assert!(!shown.contains("horse"), "{shown}");
+        Ok(())
+    }
+
+    #[test]
+    fn config_path_resolution_uses_only_myctx_config() -> Result<()> {
+        let chosen = |name: &str, value: &str| {
+            chosen_config_path(|asked| (asked == name).then(|| value.to_owned()))
+        };
+        assert_eq!(
+            chosen("MYCTX_CONFIG", "  /custom/config.toml ").as_deref(),
+            Some("/custom/config.toml")
+        );
+        assert_eq!(chosen("MYCTX_CONFIG", " "), None);
+        assert_eq!(chosen("MYCTX_MCP_CONFIG", "/legacy/mcp.toml"), None);
+        assert_eq!(or_default_path(None)?, "/etc/myctx/config.toml");
+        assert_eq!(
+            or_default_path(Some("/custom/config.toml".into()))?,
+            "/custom/config.toml"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_old_names_of_the_connected_account_settings_mean_the_new_ones() -> anyhow::Result<()> {
+        let load = |connectors: &str| {
+            let toml = format!(
+                "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n{connectors}"
+            );
+            Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())
+        };
+        let rest = "enabled = false\npoll_tick = \"45s\"\nallowed_private_hosts = [\"mail.example.com\"]\n";
+        let new = load(&format!(
+            "[connectors]\nmax_connected_accounts_per_user = 7\n{rest}"
+        ))?;
+        assert_eq!(
+            new.connectors.max_connected_accounts_per_user.into_inner(),
+            7
+        );
+        ["plugins", "sources"].into_iter().try_for_each(|name| {
+            let old = load(&format!("[{name}]\nmax_{name}_per_user = 7\n{rest}"))?;
+            assert_eq!(
+                format!("{:?}", old.connectors),
+                format!("{:?}", new.connectors)
+            );
+            let both = format!(
+                "[connectors]\nmax_connected_accounts_per_user = 7\nmax_{name}_per_user = 7\n"
+            );
+            assert!(load(&both).is_err(), "{name}");
+            anyhow::Ok(())
+        })?;
+
+        [
+            ["connectors", "sources"],
+            ["connectors", "plugins"],
+            ["plugins", "sources"],
+        ]
+        .into_iter()
+        .for_each(|[one, other]| {
+            let both = load(&format!(
+                "[{one}]\nenabled = true\n[{other}]\nenabled = true\n"
+            ));
+            let error = both.err().map(|err| err.to_string()).unwrap_or_default();
+            assert!(
+                error.contains(&format!("both [{one}] and [{other}]")),
+                "{error}"
+            );
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn an_allowed_private_host_that_is_none_is_refused_without_showing_it() -> anyhow::Result<()> {
+        let load = |hosts: &str| {
+            let toml = format!(
+                "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[connectors]\nallowed_private_hosts = {hosts}"
+            );
+            Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())
+        };
+        let good = load(r#"[" Mail.Example ", "10.0.0.7", "[fd00::1]", "fd00::2"]"#)?;
+        assert_eq!(good.connectors.allowed_private_hosts.len(), 4);
+        [
+        "",
+        "[mail.example]",
+        "mail.example:993",
+        "10.0.0.0/24",
+        "https://alice:made-up-secret@paperless.example",
+    ]
+    .into_iter()
+    .for_each(|host| {
+        let error = load(&format!("[\"10.0.0.7\", \"{host}\"]"))
+            .err()
+            .map(|err| format!("{err:#}"))
+            .unwrap_or_default();
+        assert!(
+            error.contains("line 7, column 38: connectors.allowed_private_hosts, entry 2: a host must be a name"),
+            "{error}"
+        );
+        assert!(!error.contains("made-up-secret"), "{error}");
+        assert!(host.is_empty() || !error.contains(host), "{error}");
+    });
+        Ok(())
+    }
+
+    #[test]
+    fn connected_accounts_are_on_with_a_key_unless_the_settings_say_otherwise() {
+        [
+            (None, true, true),
+            (None, false, false),
+            (Some(false), true, false),
+            (Some(true), false, true),
+        ]
+        .into_iter()
+        .for_each(|(enabled, database_has_key, on)| {
+            let connectors = ConnectorsConfig {
+                enabled,
+                ..Default::default()
+            };
+            assert_eq!(connectors.are_on(database_has_key), on, "{enabled:?}");
+        });
+    }
+
+    /// The cases below add tables, and these two are always there.
+    #[test]
+    fn the_address_of_the_database_and_the_secret_of_the_first_provider_count() -> Result<()> {
+        let with_address = base_toml("").replace("[server]", "[server]\ndb_url = \"DEMO-address\"");
+        assert!(parse_toml::<RawConfig>(&with_address)?.has_secret());
+        let has_secret =
+            |client| anyhow::Ok(parse_toml::<RawConfig>(&toml_with(client, ""))?.has_secret());
+        assert!(has_secret("client_secret = \"DEMO-secret\"")?);
+        assert!(!has_secret("")?);
+        Ok(())
+    }
+
+    const TOKEN: &str =
+        "[embeddings.profiles.default]\nprovider='bge-m3'\nhost='novita'\ntoken='DEMO-token'";
+
+    #[cfg(unix)]
+    #[rstest]
+    #[case::only_the_owner(0o600, TOKEN, true)]
+    #[case::the_group(0o640, TOKEN, true)]
+    #[case::everybody(0o644, TOKEN, false)]
+    #[case::everybody_can_write(0o602, TOKEN, false)]
+    #[case::s3(
+        0o644,
+        "[files.stores.myb2]\ntype='s3'\nendpoint='https://s3.example.com'\nregion='r'\nbucket='bkt'\nsecret_access_key='DEMO-secret'\n[files.stores.myb2.encryption]\nmode='encrypted'\nrecipients=[]",
+        false
+    )]
+    #[case::introspection(0o644, "introspection_client_secret='DEMO-secret'", false)]
+    #[case::sign_in(
+        0o644,
+        "[[auth.providers]]\nissuer='https://id.example.com'\nclient_id='two'\nclient_secret='DEMO-secret'",
+        false
+    )]
+    #[case::no_secret(0o644, "", true)]
+    fn a_config_with_a_secret_is_not_open_to_everybody(
+        #[case] mode: u32,
+        #[case] settings: &str,
+        #[case] allowed: bool,
+    ) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir()?;
+        let path = secret_file(&dir, "config.toml", &base_toml(settings))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+        let config =
+            Config::read_config_from(Err(std::env::VarError::NotPresent), Some(path.clone()))?;
+        let raw: RawConfig = parse_toml(&config.contents)?;
+        let checked = config.refuse_open_secret(raw.has_secret());
+        assert_eq!(checked.is_ok(), allowed);
+        if let Err(error) = checked {
+            let shown = format!("{error:#}");
+            assert!(shown.contains(&path) && !shown.contains("DEMO"), "{shown}");
+        }
         Ok(())
     }
 }

@@ -221,7 +221,7 @@ mod tests {
             store_identities: identities,
             ..Default::default()
         };
-        crate::tests::test_config("", files, secrets)
+        crate::fixtures::test_config("", files, secrets)
     }
 
     /// The stores `local`, `local_enc` and `myb2` (S3), all with settings that are not the defaults.
@@ -285,11 +285,11 @@ recipients = ["{recipient}"]
             HashMap::from([
                 (
                     StoreName::try_new("local_enc")?,
-                    crate::tests::test_identities()?,
+                    crate::fixtures::test_identities()?,
                 ),
                 (
                     StoreName::try_new("myb2")?,
-                    crate::tests::test_identities()?,
+                    crate::fixtures::test_identities()?,
                 ),
             ]),
         )

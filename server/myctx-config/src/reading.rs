@@ -383,3 +383,109 @@ fn visit_integer<'de, V: Visitor<'de>>(
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use anyhow::{Context, Result};
+    use rstest::rstest;
+
+    use super::*;
+    use crate::RawConfig;
+    use crate::fixtures::base_toml;
+
+    #[rstest]
+    #[case::client_id(
+        "[auth.provider]\nclient_id = ' '",
+        "line 2, column 13: auth.provider.client_id: "
+    )]
+    #[case::console_scope(
+        "[auth.external_as]\ndefault_scopes = ['console:full']",
+        "line 2, column 19: auth.external_as.default_scopes, entry 1: must be one of "
+    )]
+    #[case::folder(
+        "[files]\nblob_dir = ''",
+        "line 2, column 12: files.blob_dir: must be the path of a folder."
+    )]
+    #[case::folder_of_a_store(
+        "[files.stores.one]\ntype = 'local'\nblob_dir = ''",
+        "line 3, column 12: files.stores.one.blob_dir: must be the path of a folder."
+    )]
+    #[case::generation(
+        "[[files.stores.one.encryption.generations]]\nid = 0",
+        "line 2, column 6: files.stores.one.encryption.generations[0].id: must be at least 1, not 0."
+    )]
+    #[case::active_generation(
+        "[files.stores.one.encryption]\nactive_gen = 0",
+        "line 2, column 14: files.stores.one.encryption.active_gen: must be at least 1, not 0."
+    )]
+    fn a_wrong_setting_is_named_by_its_place(
+        #[case] toml: &str,
+        #[case] reason: &str,
+    ) -> Result<()> {
+        let error = parse_toml::<RawConfig>(toml)
+            .err()
+            .context("it was accepted")?;
+        let shown = format!("{error:#}");
+        assert!(shown.starts_with(reason), "{shown}");
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::capitals("ONE")]
+    #[case::whitespace("' one '")]
+    fn repeated_store_points_to_the_second_name(#[case] second: &str) -> Result<()> {
+        let settings =
+            format!("[files.stores.one]\ntype = 'local'\n[files.stores.{second}]\ntype = 'local'");
+        let error = parse_toml::<RawConfig>(&settings)
+            .err()
+            .context("one store replaced another")?;
+        assert_eq!(
+            format!("{error:#}"),
+            "line 3, column 15: files.stores, entry 2: two stores have the same name after trimming whitespace and ignoring case"
+        );
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::user("alice", "' alice'")]
+    #[case::user_trimmed_first("' alice'", "alice")]
+    fn repeated_quota_user_points_to_the_second_name(
+        #[case] first: &str,
+        #[case] second: &str,
+    ) -> Result<()> {
+        let settings = format!(
+            "[quotas.users.{first}]\ndocuments = 0\n[quotas.users.{second}]\ndocuments = 200\n{}",
+            base_toml("")
+        );
+        let error = parse_toml::<RawConfig>(&settings)
+            .err()
+            .context("one quota replaced another")?;
+        assert_eq!(
+            format!("{error:#}"),
+            "line 3, column 15: quotas.users, entry 2: two users have the same name after trimming whitespace"
+        );
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::profile("default", "' default'")]
+    #[case::profile_trimmed_first("' default'", "default")]
+    fn repeated_profile_points_to_the_second_name(
+        #[case] first: &str,
+        #[case] second: &str,
+    ) -> Result<()> {
+        let settings = format!(
+            "[embeddings.profiles.{first}]\nprovider='bge-m3'\nhost='novita'\ntoken='DEMO-token'\n\
+         [embeddings.profiles.{second}]\nprovider='bge-m3'\nhost='ovhcloud'\ntoken='DEMO-other'\n{}",
+            base_toml("")
+        );
+        let error = parse_toml::<RawConfig>(&settings)
+            .err()
+            .context("one profile replaced another")?;
+        assert_eq!(
+            format!("{error:#}"),
+            "line 5, column 22: embeddings.profiles, entry 2: two profiles have the same name after trimming whitespace"
+        );
+        Ok(())
+    }
+}

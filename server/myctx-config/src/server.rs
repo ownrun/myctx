@@ -235,3 +235,43 @@ fn origin_with_explicit_port(raw: &str) -> Result<String> {
         .context("origin missing port")?;
     Ok(format!("{scheme}://{host}:{port}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+    use crate::fixtures::refused_without_the_secret;
+    use crate::{Config, RuntimeSecrets};
+
+    /// Everything after the address would land behind it, as in `https://ctx.example.com/?a/mcp`.
+    #[rstest]
+    #[case(
+        "https://ctx.example.com/?a=DEMO",
+        "must not have a query or a fragment."
+    )]
+    #[case("https://ctx.example.com/?", "must not have a query or a fragment.")]
+    #[case(
+        "https://ctx.example.com/#DEMO",
+        "must not have a query or a fragment."
+    )]
+    #[case("https://DEMO@ctx.example.com", "must not have a login.")]
+    #[case("https://:DEMO@ctx.example.com", "must not have a login.")]
+    #[case(
+        "https://ctx.example.com/DEMO",
+        "must not have a path, because myctx needs a host name of its own."
+    )]
+    #[case("http://demo.example.com", "must start with https://")]
+    #[case("DEMO", "must be an address that starts with https://")]
+    fn the_public_address_is_only_an_address(
+        #[case] address: &str,
+        #[case] reason: &str,
+    ) -> Result<()> {
+        let toml = format!(
+            "[server]\npublic_base_url = \"{address}\"\n[auth.provider]\nissuer = \"https://id.example.com\"\nclient_id = \"myctx\"\n"
+        );
+        let loaded = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default());
+        let reason = format!("line 2, column 19: server.public_base_url: {reason}");
+        refused_without_the_secret(loaded, &reason)
+    }
+}
