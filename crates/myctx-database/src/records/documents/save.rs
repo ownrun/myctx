@@ -13,7 +13,6 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use crate::access::approvals::read_approved_text;
 use crate::access::{MemberOrder, load_document_acl_rows};
 use crate::records::documents::edits::{TextReplacement, replace_pieces};
 use crate::records::texts::{StoredText, stored_text, text};
@@ -291,8 +290,13 @@ async fn text_to_change(
     if let Some(row) = readable {
         return Ok((text(keys, id, &row)?.unwrap_or_default(), false));
     }
-    let approved = read_approved_text(tx, id)
-        .await?
+    // Only the description of a file, never its contents. The approval read stays in the log
+    // even if the match fails or another field of the save is refused.
+    let approved = sqlx::query("SELECT body, sealed FROM context.read_approved($1)")
+        .bind(id.as_uuid())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(from_sqlx)?
         .ok_or_else(|| ServiceError::approval_required(&[id], RecordLevel::Edit))?;
     let text = text(keys, id, &approved)?.unwrap_or_default();
     sqlx::query("SAVEPOINT text_read")

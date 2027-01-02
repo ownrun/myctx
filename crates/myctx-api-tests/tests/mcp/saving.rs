@@ -290,6 +290,17 @@ pub async fn a_part_of_a_long_text(env: &TestServer) -> Result<()> {
         .search_records(&jwt, json!({ "query": "lighthouse" }))
         .await?;
     assert_eq!(json_arr(&found, "records")?[0]["id"], json!(id));
+    // An edit at the old revision must fail even if the piece is there.
+    let stale = env
+        .tool_err(
+            &jwt,
+            "save_record",
+            replace(id, 1, row, ""),
+            "VERSION_CONFLICT",
+        )
+        .await?;
+    assert_eq!(stale["error"]["details"]["expected_revision"], 1);
+    assert_eq!(stale["error"]["details"]["current_revision"], 2);
     let remove = replace(id, 2, row, "");
     env.tool_ok(&jwt, "save_record", remove).await?;
     assert!(stored().await? == text, "more than the row went away");
@@ -445,6 +456,16 @@ pub async fn a_part_of_a_sensitive_text(env: &TestServer) -> Result<()> {
     let edits = ["tulip", "snapdragon"].map(|old| replace(id, 2, old, "gone"));
     only_one_wins(env, &jwt, edits).await?;
     assert_eq!(alice.get_json(&path).await?["version"], 3);
+    assert_eq!(reads().await?, 8);
+
+    // Ending the approval takes effect even for another edit by the same assistant.
+    let agents = alice.get_json("/api/agents").await?;
+    let grant = format!("/api/agents/{}/approvals/{id}", json_str(&agents[0], "id")?);
+    alice.delete_json(&grant, None, StatusCode::OK).await?;
+    let ended = refuse(replace(id, 3, "PIN", "tulip"), "APPROVAL_REQUIRED").await?;
+    assert_eq!(ended["error"]["details"]["level"], "edit");
+    assert_eq!(reads().await?, 8);
+    assert_eq!(alice.get_json(&path).await?["revision"], 3);
     for word in ["marigold", "snapdragon", "tulip"] {
         assert_eq!(tables_with(env, word).await?, [""; 0], "{word}");
     }
@@ -479,6 +500,11 @@ pub async fn who_may_save(env: &TestServer) -> Result<()> {
         let refused = save(&weak, 1, "INSUFFICIENT_SCOPE").await?;
         let needed = &refused["error"]["details"]["required_scopes"];
         assert!(json_arr(&json!({ "s": needed }), "s")?.contains(&json!(missing)));
+        let edit = replace(id, 1, "absent", "new");
+        let refused_edit = env
+            .tool_err(&weak, "save_record", edit, "INSUFFICIENT_SCOPE")
+            .await?;
+        assert_eq!(&refused_edit["error"]["details"]["required_scopes"], needed);
         save(&bob, 9, "VERSION_CONFLICT").await?;
 
         let saved = env.tool_ok(&bob, "save_record", new_title(id, 1)).await?;
