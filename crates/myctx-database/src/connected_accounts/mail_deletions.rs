@@ -101,7 +101,7 @@ pub async fn ask_mail_delete<P: Serialize>(
 ) -> Result<AskedAction, ServiceError> {
     let id = MailChangeUuid::now_v7();
     let json = serde_json::to_vec(mails).map_err(|err| ServiceError::Internal(err.into()))?;
-    let digest = Sha256Hex::try_from_bytes(Sha256::digest(&json).into())?;
+    let digest = item_digest(mails)?;
     let sealed = keys.seal_mail_change(id, &json.into()).map_err(key_error)?;
     let references: Vec<_> = mails.iter().map(|one| one.key.as_str()).collect();
     let mut tx = pools.begin_write_tx(caller).await?;
@@ -122,6 +122,14 @@ pub async fn ask_mail_delete<P: Serialize>(
         ends_at: row.opt_timestamp("ends_at"),
         id: row.opt_entity_uuid("request_id")?,
     })
+}
+
+// Keep readable mail details out of the question, including its fingerprint. Copies have the same
+// import key, so include the item ID. The owner confirms the sealed bytes separately.
+fn item_digest<P>(mails: &[MailToDelete<P>]) -> Result<Sha256Hex, ServiceError> {
+    let items: Vec<_> = mails.iter().map(|one| (&one.item, &one.key)).collect();
+    let ids = serde_json::to_vec(&items).map_err(|err| ServiceError::Internal(err.into()))?;
+    Ok(Sha256Hex::try_from_bytes(Sha256::digest(ids).into())?)
 }
 
 /// The console opens the immutable snapshot through the row rules of the question.
@@ -370,6 +378,12 @@ mod tests {
             date: None,
             trash: SyncPart::try_new("Trash")?,
         };
+        let same = item_digest(std::slice::from_ref(&one))?;
+        one.mail.sender = "bob@example.com".into();
+        one.mail.subject = "Changed".into();
+        assert_eq!(item_digest(std::slice::from_ref(&one))?, same);
+        one.item = ConnectedAccountItem::try_new("b")?;
+        assert_ne!(item_digest(std::slice::from_ref(&one))?, same);
         one.mail.before = 3;
         assert_eq!(one.archive(&changes), Some(changes[1].id));
         one.mail.before = 4;
