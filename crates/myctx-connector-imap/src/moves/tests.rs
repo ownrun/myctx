@@ -766,7 +766,7 @@ async fn a_mail_in_the_trash_cannot_be_deleted_again() -> Result<()> {
 }
 
 #[rstest]
-#[case::move(MOVE, r"\Trash", 42, false, "done Old mails 71")]
+#[case::moves_to_trash(MOVE, r"\Trash", 42, false, "done Old mails 71")]
 #[case::lost_move("UIDPLUS", r"\Trash", 42, false, "failed")]
 #[case::lost_marker(MOVE, "", 42, false, "failed")]
 #[case::lost_access(MOVE, r"\Trash \NoSelect", 42, false, "failed")]

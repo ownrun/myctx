@@ -94,7 +94,10 @@ pub(crate) async fn find_to_move<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
     request: &FindToMove<'_>,
 ) -> Result<Vec<Result<MovableMail, ConnectorError>>, ConnectorError> {
     let found = timeout_at(request.deadline, async {
-        let capabilities = session.capabilities().await.map_err(Failed::at("CAPABILITY"))?;
+        let capabilities = session
+            .capabilities()
+            .await
+            .map_err(Failed::at("CAPABILITY"))?;
         let can = Abilities {
             moves: capabilities.has_str("MOVE"),
             uid_plus: capabilities.has_str("UIDPLUS"),
