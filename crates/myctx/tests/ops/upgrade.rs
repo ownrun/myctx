@@ -284,11 +284,13 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
                INSERT INTO context.agents (user_id, agent_id, default_name)
                VALUES ($1::uuid, repeat('c', 64), 'Mail reader') RETURNING user_id, agent_id, access_revision)
              INSERT INTO context.action_requests (id, user_id, agent_id, access_revision, action, records, mail_list, mail_revision)
-             SELECT $2::uuid, user_id, agent_id, access_revision, jsonb_build_object('do', 'delete_mail'), '{}', $3, now() FROM assistant",
+             SELECT $2::uuid, user_id, agent_id, access_revision, jsonb_build_object('do', 'delete_mail', 'connected_account_id', $4::uuid),
+                    '{}', $3, now() FROM assistant",
         )
             .bind(MOM)
             .bind(MAIL_LIST)
             .bind(asked.as_bytes())
+            .bind(SOURCE)
             .execute(&db.admin)
             .await?;
         let every_value = SEALED

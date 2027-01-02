@@ -23,6 +23,7 @@ DECLARE
   chosen uuid[] := ARRAY[first, NULL, last_mail];
   mails bytea[] := ARRAY[sealed, sealed];
   ask text;
+  malformed text;
   claim text;
   answer record;
 BEGIN
@@ -49,6 +50,12 @@ BEGIN
   PERFORM pg_temp.assistant(bob, 'app');
   PERFORM pg_temp.same('a mailbox of somebody else', pg_temp.refusal(ask), 'P0002');
   PERFORM pg_temp.assistant(alice, 'app');
+  malformed := format('SELECT * FROM context.ask_mail_delete(%L, %L, %%L::text[], ''test'', uuidv7(), %L, repeat(''a'', 64))',
+    box, revision, sealed);
+  PERFORM pg_temp.same('no mails', pg_temp.refusal(format(malformed, '{}'::text[])), '42501');
+  PERFORM pg_temp.same('too many mails', pg_temp.refusal(format(malformed, array_fill(keys[1], ARRAY[101]))), '42501');
+  PERFORM pg_temp.same('key of another mailbox', pg_temp.refusal(format(malformed,
+    ARRAY['email:' || replace(uuidv7()::text, '-', '') || ':' || repeat('a', 24)])), '42501');
   PERFORM pg_temp.same('no direct move to trash', pg_temp.refusal(format(
     'SELECT context.begin_mail_changes(%L, ''delete'', %L, %L, NULL, %L, 60)', box, chosen, keys, mails)), '42501');
   PERFORM pg_temp.console(alice);
@@ -78,8 +85,20 @@ BEGIN
     'SELECT context.claim_mail_delete(%L, ARRAY[NULL,NULL,NULL]::uuid[], ''{}'', ''{}'', 60)', question)), '22023');
   with_kept := format('SELECT context.claim_mail_delete(%L, ARRAY[NULL,uuidv7(),NULL], ARRAY[%L::bytea], ''{}'', 60)',
     question, sealed);
+  PERFORM pg_temp.same('short list', pg_temp.refusal(format(
+    'SELECT context.claim_mail_delete(%L, ARRAY[uuidv7()], ARRAY[%L::bytea], ''{}'', 60)', question, sealed)), '22023');
   PERFORM pg_temp.sensitive(original);
   PERFORM pg_temp.same('original became sensitive', pg_temp.attempt(with_kept), 'original_no_longer_available');
+  RESET ROLE;
+  INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at, ends_at)
+  SELECT alice, q.agent_id, original, 'read', 'read', now(), now() + interval '1 hour'
+  FROM context.action_requests q WHERE q.id = question;
+  SET LOCAL ROLE myctx_request;
+  PERFORM pg_temp.same('an approval still holds', pg_temp.attempt(with_kept), 'allowed');
+  RESET ROLE;
+  UPDATE context.record_grants SET ends_at = now() - interval '1 minute' WHERE record_id = original;
+  SET LOCAL ROLE myctx_request;
+  PERFORM pg_temp.same('an approval ended', pg_temp.attempt(with_kept), 'original_no_longer_available');
   PERFORM pg_temp.sensitive(original, false);
   PERFORM context.move_to_trash(original, 3, 30);
   PERFORM pg_temp.same('original went to the trash', pg_temp.attempt(with_kept), 'original_no_longer_available');
@@ -103,7 +122,8 @@ BEGIN
   ASSERT context.answer_request(question, false) IS NULL, 'denied an action already started';
   ASSERT (SELECT count(*) FROM ingest.mail_changes WHERE state = 'unknown' AND action = 'delete') = 2, 'wrong number of changes';
   ASSERT NOT EXISTS (SELECT FROM ingest.mail_changes WHERE external_key = keys[2]), 'moved the mail that the person kept';
-  ASSERT (SELECT count(*) FROM context.assistant_actions() WHERE action = 'delete_mail') = 1, 'the call is missing from the log';
+  ASSERT (SELECT count(*) FROM context.assistant_actions() a JOIN context.action_requests q ON q.agent_id = a.agent_id
+    WHERE q.id = question AND a.action = 'delete_mail' AND a.allowed AND a.reason = 'test') = 1, 'who asked and why';
   PERFORM pg_temp.assistant(alice, 'app');
   SELECT * INTO STRICT answer FROM context.mail_delete_answer(question);
   ASSERT answer.mail_changes IS NOT DISTINCT FROM chosen, 'wrong order or lost kept mail';
@@ -153,6 +173,18 @@ BEGIN
   SET LOCAL ROLE myctx_request;
   ASSERT NOT EXISTS (SELECT FROM context.mail_delete_answer(another)), 'expired question';
   EXECUTE ask INTO answer;
+  another := answer.request_id;
+  RESET ROLE;
+  UPDATE ingest.connected_accounts SET enabled = false WHERE id = box;
+  SET LOCAL ROLE myctx_request;
+  PERFORM pg_temp.console(alice);
+  ASSERT NOT context.claim_mail_delete(another, chosen, mails, '{}', 60), 'paused account';
+  RESET ROLE;
+  UPDATE ingest.connected_accounts SET enabled = true WHERE id = box RETURNING updated_at INTO revision;
+  SET LOCAL ROLE myctx_request;
+  ASSERT NOT context.claim_mail_delete(another, chosen, mails, '{}', 60), 'resuming revived an old request';
+  PERFORM pg_temp.assistant(alice, 'app');
+  SELECT * INTO STRICT answer FROM context.ask_mail_delete(box, revision, keys, 'test', uuidv7(), sealed, repeat('a', 64));
   another := answer.request_id;
   RESET ROLE;
   UPDATE ingest.connected_accounts SET login = decode('02' || repeat('11', 48), 'hex') WHERE id = box;

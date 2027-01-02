@@ -44,6 +44,7 @@ pub enum MailDelete {
 
 pub enum MailDeleteResult {
     Pending(Timestamp),
+    Running,
     Denied(Timestamp),
     /// In the order of the request. None means the person left that mail out.
     Done(Vec<(ConnectedAccountItem, Option<ChangedMail>)>),
@@ -126,6 +127,7 @@ impl ConnectedAccountSyncEngine {
         };
         Ok(Some(match answer {
             MailDeleteAnswer::Pending(end) => MailDeleteResult::Pending(end),
+            MailDeleteAnswer::Running => MailDeleteResult::Running,
             MailDeleteAnswer::Denied(end) => MailDeleteResult::Denied(end),
             MailDeleteAnswer::Done {
                 connected_account_id,
