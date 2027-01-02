@@ -13,7 +13,6 @@ use axum::handler::Handler;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use myctx_database::Database;
 use myctx_transfers::{FileTransfers, TransferError};
 
 use self::multipart::{
@@ -32,7 +31,6 @@ const MULTIPART_OVERHEAD_BYTES: usize = 1_048_576;
 #[derive(Clone)]
 struct LinksState {
     transfers: Arc<FileTransfers>,
-    database: Database,
     /// The address of the server without a slash at the end. Uploads of a browser have to come from there.
     public_base_url: Arc<str>,
 }
@@ -52,17 +50,12 @@ impl FromRef<LinksState> for Arc<FileTransfers> {
 /// - `/u/{tok}/multipart/*`: 5 resumable S3 multipart upload endpoints (init, parts, status, complete, abort)
 ///
 /// The second router has the addresses that take the bytes of a file, because they can take longer than the others.
-pub fn split_routers(
-    transfers: Arc<FileTransfers>,
-    database: Database,
-    public_base_url: &str,
-) -> (Router, Router) {
+pub fn split_routers(transfers: Arc<FileTransfers>, public_base_url: &str) -> (Router, Router) {
     let max_body_bytes = usize::try_from(transfers.options().max_blob_bytes)
         .unwrap_or(usize::MAX)
         .saturating_add(MULTIPART_OVERHEAD_BYTES);
     let state = LinksState {
         transfers,
-        database,
         public_base_url: public_base_url.into(),
     };
     // Raw Body streams enforce file limits as they read. Only the multipart

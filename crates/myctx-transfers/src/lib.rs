@@ -27,6 +27,7 @@ mod link_uploads;
 mod links;
 mod multipart;
 pub mod options;
+mod receive;
 mod store;
 #[cfg(test)]
 mod test_support;
@@ -54,6 +55,7 @@ use myctx_sealing::Keys;
 use myctx_types::blob::BlobError;
 use myctx_types::{UploadUuid, VersionUuid};
 use options::FileOptions;
+pub use receive::{AllowedTypes, IncomingFile, ReceivedFile};
 pub use store::{FileStore, Staged};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub use upload::{DirectUploadRequest, publish_staged, store_direct_upload};

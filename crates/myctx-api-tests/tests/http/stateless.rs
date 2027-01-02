@@ -16,7 +16,7 @@ use myctx_database::{Caller, Database, TokenHash};
 use myctx_sealing::Keys;
 use myctx_server::options::pool_options;
 use myctx_server::{ServerComponents, build_app};
-use myctx_test_server::fixtures::{TestServer, json_str, with_fixture};
+use myctx_test_server::fixtures::{TestServer, json_str};
 use myctx_transfers::{FileStore, FileTransfers, NewUploadLink, UploadState, UploadToken};
 use myctx_types::{AgentId, AuthScope, EffectiveScopes};
 use rstest::rstest;
@@ -80,7 +80,7 @@ async fn file_routes<F>(#[case] scenario: F) -> anyhow::Result<()>
 where
     F: AsyncFnOnce(&TestServer, &Arc<FileTransfers>) -> anyhow::Result<()>,
 {
-    with_fixture("", Default::default(), None, async |env| {
+    with_server(async |env| {
         let (transfers, ..) = replica(env).await?;
         scenario(env, &transfers).await
     })
@@ -170,26 +170,15 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     let app = replica_app(env, transfers, (&env.pools, &env.keys))?;
     let links = transfers.links();
 
-    let request = NewUploadLink {
-        place: UploadPlace::New {
-            space: None,
-            prefix: myctx_types::RecordPrefix::default(),
-            sensitive: false,
-            attach_to: Some(myctx_types::RecordUuid::now_v7()),
-            details: Default::default(),
-        },
-        caller: alice_with(
-            env,
-            myctx_types::EffectiveScopes::from_scopes([
-                myctx_types::AuthScope::VaultRead,
-                myctx_types::AuthScope::VaultWrite,
-            ])?,
-        ),
-        db_role: DbRole::parse("alice")?,
-        description: myctx_types::RecordText::try_new("Scan".into())?,
-        reason: Some(myctx_types::AuditReason::try_new("Upload")?),
-    };
-    let (tok, _) = links.mint_upload(request).await?;
+    // A real one: the rights are checked before a slot, and both before the first byte.
+    let link = env
+        .tool_ok(
+            &env.alice_jwt()?,
+            "create_upload_link",
+            serde_json::json!({"reason": "Upload"}),
+        )
+        .await?;
+    let tok = upload_token(&link)?;
     let text = tok.as_ref().expose();
 
     // 1. Any Origin header -> 403 Forbidden, zero CORS headers, token stays Idle
@@ -435,6 +424,7 @@ async fn shared_state(
     (peer_pools, peer_keys): (&DbPools, &Keys),
 ) -> anyhow::Result<()> {
     use myctx_test_server::fixtures::json_uuid;
+    use myctx_transfers::AllowedTypes;
     use serde_json::json;
 
     let owner = env.alice_id;
@@ -619,19 +609,16 @@ async fn shared_state(
             .await?;
     assert_eq!(left, digests[..1]);
     assert!(issuer.reserve_upload(&late_token).await.is_err());
-    let bytes = b"%PDF-1.4\n%slow upload\n%%EOF\n".to_vec();
-    let staged = peer
-        .store()
-        .stage(Box::pin(std::io::Cursor::new(bytes)), 1024)
-        .await?;
     let published = accepted
-        .run(accepted.publish(
-            "late.pdf".into(),
-            None,
-            "application/pdf".into(),
-            staged,
-            "Slow upload",
-        ))
+        .run(async {
+            let pdf = "%PDF-1.4\n%slow upload\n%%EOF\n";
+            let bytes = futures_util::stream::iter([Ok(pdf.into())]);
+            let incoming = accepted.begin_upload().await?;
+            let file = incoming
+                .receive("late.pdf", None, AllowedTypes::Any, bytes)
+                .await?;
+            accepted.publish(file, None, "Slow upload").await
+        })
         .await?;
     assert_eq!(
         published.document_id.context("document")?.into_uuid(),
