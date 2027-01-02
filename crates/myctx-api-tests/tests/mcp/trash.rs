@@ -735,8 +735,8 @@ pub async fn an_assistant_never_deletes_for_good(env: &TestServer) -> Result<()>
         ids: vec![id],
         version: None,
     };
-    let shown = RecordsToChange::from([(id, Some(1))]);
-    let look = change_in_console(&days(0), &person, &delete, &shown, None).await?;
+    let shown = RecordsToChange::new(&[id], [(id, 1)].into())?;
+    let look = change_in_console(&days(0), &person, &delete, Some(&shown), None).await?;
     let ConsoleAnswer::Look { change, .. } = look else {
         anyhow::bail!("it did not ask: {look:?}");
     };

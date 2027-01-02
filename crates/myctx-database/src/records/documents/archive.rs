@@ -2,7 +2,7 @@
 use myctx_types::RecordUuid;
 
 use crate::access::rights::{
-    ChangedRecords, RecordsToChange, check_assistant_all, check_seen, lock_owned,
+    ChangedRecords, RecordsToChange, ShownRevisions, check_assistant_all, check_seen, lock_owned,
 };
 use crate::from_sqlx;
 use crate::records::files::{AttachedRecord, own_attached_in_tx};
@@ -19,14 +19,14 @@ pub async fn archive_records(
 ) -> Result<ChangedRecords<AttachedRecord>, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
-            Box::pin(async move { archive_records_in_tx(tx, &records, archive).await })
+            Box::pin(async move { archive_records_in_tx(tx, records.shown(), archive).await })
         })
         .await
 }
 
 async fn archive_records_in_tx(
     tx: &mut UserTx,
-    records: &RecordsToChange,
+    records: &ShownRevisions,
     archive: bool,
 ) -> Result<ChangedRecords<AttachedRecord>, ServiceError> {
     let owned = lock_owned(tx, records).await?;

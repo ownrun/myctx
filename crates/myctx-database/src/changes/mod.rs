@@ -27,7 +27,7 @@ pub async fn change_access(
     caller: &Caller,
     action: &AssistantAction,
 ) -> Result<AccessChanged, ServiceError> {
-    let (tx, ran) = begin(database, caller, action, &RecordsToChange::new()).await?;
+    let (tx, ran) = begin(database, caller, action, None).await?;
     tx.commit().await?;
     Ok(ran.done)
 }
@@ -44,12 +44,13 @@ pub enum ConsoleAnswer {
 }
 
 /// Make a change for the person in the console, if an assistant could make it without a click, or if `seen` is the
-/// digest of what the person confirmed. `shown` has the revisions that the page showed.
+/// digest of what the person confirmed. `shown` has the records with the revisions that the page showed, if
+/// it changes records.
 pub async fn change_in_console(
     database: &Database,
     caller: &Caller,
     action: &AssistantAction,
-    shown: &RecordsToChange,
+    shown: Option<&RecordsToChange>,
     seen: Option<&Sha256Hex>,
 ) -> Result<ConsoleAnswer, ServiceError> {
     let (mut tx, mut ran) = begin(database, caller, action, shown).await?;
@@ -84,7 +85,7 @@ async fn begin(
     database: &Database,
     caller: &Caller,
     action: &AssistantAction,
-    shown: &RecordsToChange,
+    shown: Option<&RecordsToChange>,
 ) -> Result<(UserTx, Ran), ServiceError> {
     let mut tx = database.pools.begin_write_tx(caller).await?;
     let days = database.trash_days;

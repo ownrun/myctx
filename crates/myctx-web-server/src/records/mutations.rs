@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -21,7 +21,7 @@ use myctx_identity::WebSessionUser;
 use myctx_types::{AuditReason, RecordUuid};
 
 use crate::ConsoleState;
-use crate::access::sharing::{change, check_count};
+use crate::access::sharing::change;
 use crate::access::views::cannot_see_view;
 use crate::error::reload_first;
 use crate::http::ConsoleRouter;
@@ -53,24 +53,15 @@ pub(crate) fn reason_or_default(reason: Option<&AuditReason>, default: &'static 
 /// The records of a call that changes several, with the revisions that the page showed.
 pub(crate) fn records_to_change(
     ids: &[RecordUuid],
-    mut shown: BTreeMap<RecordUuid, i32>,
+    shown: BTreeMap<RecordUuid, i32>,
     all_shown: bool,
 ) -> Result<RecordsToChange, ApiErr> {
-    check_count(ids)?;
-    // Each once, or the second one would find no revision.
-    let ids: BTreeSet<_> = ids.iter().copied().collect();
-    let records: RecordsToChange = ids.into_iter().map(|id| (id, shown.remove(&id))).collect();
-    if all_shown && records.values().any(Option::is_none) {
+    if all_shown && !ids.iter().all(|id| shown.contains_key(id)) {
         return Err(bad_request(
             "`expected_revisions` must name the revision of each record.",
         ));
     }
-    if !shown.is_empty() {
-        return Err(bad_request(
-            "`expected_revisions` names a record that is not in `ids`.",
-        ));
-    }
-    Ok(records)
+    Ok(RecordsToChange::new(ids, shown)?)
 }
 
 fn changed_records<F>(done: ChangedRecords<F>) -> axum::response::Response {
@@ -214,10 +205,8 @@ async fn put_records_sensitive(
         .caller()
         .with_reason(reason_or_default(req.reason.as_ref(), default_reason));
     if !req.sensitive {
-        let action = AssistantAction::MarkOrdinary {
-            ids: records.keys().copied().collect(),
-        };
-        let done = change(&state, &caller, &action, &records, req.seen).await?;
+        let action = AssistantAction::MarkOrdinary { ids: records.ids() };
+        let done = change(&state, &caller, &action, Some(&records), req.seen).await?;
         let records = done.records.into_iter().filter_map(|record| {
             let found = record.found?;
             Some(RecordChangeView {

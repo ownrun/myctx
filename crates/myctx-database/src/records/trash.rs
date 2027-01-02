@@ -6,7 +6,9 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::access::readers::who_can_open_in_tx;
-use crate::access::rights::{RecordsToChange, check_assistant_all, check_seen, read_owned};
+use crate::access::rights::{
+    RecordsToChange, ShownRevisions, check_assistant_all, check_seen, read_owned,
+};
 use crate::access::sharing::{FileLeftOut, RecordName};
 use crate::tx::UserTx;
 use crate::{Caller, Database, ErrorCode, ServiceError};
@@ -157,7 +159,7 @@ pub(crate) async fn lock_to_delete(
 /// Delete records, all or none, after [`lock_to_delete`]. Returns when they will be gone for good.
 pub(crate) async fn delete_in_tx(
     tx: &mut UserTx,
-    records: &RecordsToChange,
+    records: &ShownRevisions,
     days: u16,
 ) -> Result<Timestamp, ServiceError> {
     let owned = read_owned(tx, records).await?;
@@ -176,7 +178,7 @@ pub async fn check_ask_to_delete(
     records: &RecordsToChange,
 ) -> Result<(), ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
-    let owned = read_owned(tx, records).await?;
+    let owned = read_owned(tx, records.shown()).await?;
     check_assistant_all(tx, &owned, false, |_| true).await
 }
 
@@ -188,7 +190,7 @@ pub(crate) async fn delete_version_in_tx(
     days: u16,
     version: i32,
 ) -> Result<Timestamp, ServiceError> {
-    read_owned(tx, &RecordsToChange::from([(id, None)])).await?;
+    read_owned(tx, &ShownRevisions::from([(id, None)])).await?;
     let version: Uuid = sqlx::query_scalar(
         "SELECT version_id FROM context.record_history WHERE record_id = $1 AND version = $2",
     )
