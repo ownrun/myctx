@@ -7,8 +7,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use myctx_age_keys::{AgeRecipient, ClassicalKeys};
 use myctx_blobs::options::{
-    MAX_STORE_RECIPIENTS, PinnedGeneration, S3AccessKeyId, S3Credentials, S3Limits,
-    S3SecretAccessKey, S3SessionToken, max_chunks_per_part,
+    MAX_STORE_RECIPIENTS, PinnedGeneration, RecipientPolicy, S3AccessKeyId, S3Credentials,
+    S3Limits, S3SecretAccessKey, S3SessionToken, S3SseMode, max_chunks_per_part,
 };
 use myctx_blobs::{LCB2_MAX_PLAINTEXT_BYTES, lcb2_ciphertext_len};
 use myctx_types::{
@@ -62,39 +62,11 @@ pub struct LocalEncryptedConfig {
     pub encryption: StoreEncryptionConfig,
 }
 
-/// Optional S3 server-side encryption header policy (`sse = "none"` or `"aes256"`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum S3SseMode {
-    #[default]
-    None,
-    Aes256,
-}
-
 /// The setting `mode` is required, so that a later version can add another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum EncryptionMode {
     Encrypted,
-}
-
-/// Recipient cryptography policy for an encrypted store (hybrid PQ required by default).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RecipientPolicy {
-    #[default]
-    PqRequired,
-    LegacyReadOnly,
-}
-
-impl RecipientPolicy {
-    /// Only an old store that is read and no longer written may still have classical keys.
-    pub fn classical_keys(self) -> ClassicalKeys {
-        match self {
-            Self::LegacyReadOnly => ClassicalKeys::Allowed,
-            Self::PqRequired => ClassicalKeys::Refused,
-        }
-    }
 }
 
 /// Application-layer encryption settings for an encrypted blob store (`[files.stores.<name>.encryption]`).
@@ -252,8 +224,7 @@ struct RawStoreEncryptionConfig {
     mode: EncryptionMode,
     #[serde(default, deserialize_with = "none_if_empty")]
     store_id: Option<StoreId>,
-    #[serde(default)]
-    recipient_policy: RecipientPolicy,
+    recipient_policy: Option<RecipientPolicy>,
     #[serde(default, deserialize_with = "active_generation")]
     active_gen: Option<GenerationId>,
     #[serde(default)]
@@ -561,7 +532,8 @@ fn validate_store_encryption(
             "{label}.encryption.recipients must not mix post-quantum (age1pq1...) and classical (age1...) recipients"
         );
     }
-    if raw.recipient_policy == RecipientPolicy::PqRequired && has_classical {
+    let recipient_policy = raw.recipient_policy.unwrap_or(RecipientPolicy::PqRequired);
+    if recipient_policy == RecipientPolicy::PqRequired && has_classical {
         anyhow::bail!(
             "{label}.encryption.recipients contains a classical age1... recipient, which is forbidden under recipient_policy = \"pq-required\""
         );
@@ -625,7 +597,7 @@ fn validate_store_encryption(
     let EncryptionMode::Encrypted = raw.mode;
     Ok(StoreEncryptionConfig {
         store_id: raw.store_id,
-        recipient_policy: raw.recipient_policy,
+        recipient_policy,
         active_gen: raw.active_gen,
         min_next_gen: raw.min_next_gen,
         generations,
@@ -753,7 +725,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             provider_max_object_bytes: raw_store
                                 .provider_max_object_bytes
                                 .unwrap_or(DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES),
-                            sse: raw_store.sse.unwrap_or_default(),
+                            sse: raw_store.sse.unwrap_or(S3SseMode::None),
                             request_timeout: raw_store
                                 .request_timeout
                                 .unwrap_or(DEFAULT_S3_REQUEST_TIMEOUT),

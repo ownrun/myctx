@@ -1,7 +1,8 @@
 //! What `myctx keys` prints for `config.toml`.
 
 use myctx_blobs::maintenance::{FinishedInit, InspectedKey, NewGeneration};
-use myctx_config::{RecipientPolicy, StoreEncryptionConfig};
+use myctx_blobs::options::RecipientPolicy;
+use myctx_config::StoreEncryptionConfig;
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 
 /// One above this generation. `inspect` can show an older one, so its note says to keep the higher number.

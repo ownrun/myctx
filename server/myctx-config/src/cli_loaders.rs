@@ -2,13 +2,14 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
+use myctx_blobs::options::RecipientPolicy;
 use myctx_types::StoreName;
 use serde::Deserialize;
 
 use crate::embeddings::{EmbeddingsConfig, RawEmbeddingsConfig, resolve_raw_embeddings};
 use crate::files::{
-    FilesConfig, FilesValidationMode, LocalEncryptedConfig, RawFilesConfig, RecipientPolicy,
-    S3StoreConfig, StoreConfig, StoreEncryptionConfig, resolve_raw_files,
+    FilesConfig, FilesValidationMode, LocalEncryptedConfig, RawFilesConfig, S3StoreConfig,
+    StoreConfig, StoreEncryptionConfig, resolve_raw_files,
 };
 use crate::old_variables::refuse_old_variables;
 use crate::secrets::{RuntimeSecrets, find_all_store_identities, find_store_identities};

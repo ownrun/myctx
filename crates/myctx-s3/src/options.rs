@@ -9,7 +9,8 @@ use nutype::nutype;
 use url::Url;
 
 /// Whether S3 is asked to encrypt the objects again on its side.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum S3SseMode {
     None,
     Aes256,

@@ -215,6 +215,14 @@ client_id = "myctx"
     "[server]\ntrash_days = 7341.5",
     "line 2, column 14: server.trash_days: has a value of the wrong kind"
 )]
+#[case::sse(
+    "[files.stores.one]\nsse = 'DEMO'",
+    "line 2, column 7: files.stores.one.sse: must be one of: none, aes256"
+)]
+#[case::recipient_policy(
+    "[files.stores.one.encryption]\nrecipient_policy = 'DEMO'",
+    "line 2, column 20: files.stores.one.encryption.recipient_policy: must be one of: pq-required, legacy-read-only"
+)]
 fn a_secret_in_the_file_is_named_by_its_place(
     #[case] toml: &str,
     #[case] reason: &str,
