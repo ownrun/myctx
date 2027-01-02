@@ -20,16 +20,12 @@ pub fn parse_config_duration(raw: &str) -> Result<Duration> {
         )
     })?;
     if span.is_negative() {
-        anyhow::bail!("duration {raw:?} must not be negative");
+        anyhow::bail!("a duration must not be negative");
     }
     let signed = span
         .to_duration(SpanRelativeTo::days_are_24_hours())
-        .with_context(|| {
-            format!(
-                "duration {raw:?} uses unsupported calendar units (use fixed units up to days or weeks, e.g. \"30d\")"
-            )
-        })?;
-    Duration::try_from(signed).with_context(|| format!("duration {raw:?} must not be negative"))
+        .context("a duration has unsupported calendar units (use fixed units up to days or weeks, e.g. \"30d\")")?;
+    Duration::try_from(signed).context("a duration must not be negative")
 }
 
 /// Serde deserializer for TOML duration string fields.

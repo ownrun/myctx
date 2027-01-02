@@ -442,7 +442,7 @@ fn validate_and_build_oidc_provider(
             }
             if is_public_consumer_issuer(issuer.as_str()) {
                 anyhow::bail!(
-                    "{label}: registration = \"anyone\" is forbidden for public consumer issuer {issuer:?}; use registration = \"invite_only\" or \"group\""
+                    "{label}: registration = \"anyone\" is forbidden for an issuer where everybody can get an account; use registration = \"invite_only\" or \"group\""
                 );
             }
         }

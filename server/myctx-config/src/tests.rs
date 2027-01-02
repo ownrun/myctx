@@ -371,6 +371,8 @@ fn refused_without_the_secret<T>(loaded: Result<T>, reason: &str) -> Result<()> 
 )]
 #[case("mcp_request_timeout = 'DEMO'", "", "invalid duration")]
 #[case("mcp_request_timeout = '5m DEMO'", "", "invalid duration")]
+#[case("mcp_request_timeout = '-7341s'", "", "must not be negative")]
+#[case("mcp_request_timeout = 'P7341Y'", "", "unsupported calendar units")]
 fn a_secret_in_the_wrong_setting_is_not_shown(
     #[case] server: &str,
     #[case] provider_and_sections: &str,
@@ -466,6 +468,18 @@ client_id = "lc"
             "expected {bad_issuer} to fail under registration = anyone"
         );
     });
+    // A provider of your own, or one company at Microsoft.
+    [
+        "https://auth.example.com/auth/v1",
+        "https://login.microsoftonline.com/01234567-89ab-cdef-0123-456789abcdef/v2.0",
+    ]
+    .into_iter()
+    .flat_map(|issuer| [(issuer, ""), (issuer, "allowed_groups = []")])
+    .try_for_each(|(issuer, groups)| {
+        let provider = format!("registration = \"anyone\"\n{groups}");
+        let toml = make(issuer, &provider, "");
+        Config::from_toml_and_secrets(&toml, RuntimeSecrets::default()).map(drop)
+    })?;
 
     // Everybody in is the opposite of only some groups.
     let groups = "allowed_groups = [\"family\"]";
@@ -2605,6 +2619,23 @@ required_scopes = ["context:read"]
     Config::from_toml_and_secrets(&toml, secrets)
 }
 
+#[test]
+fn the_id_and_the_folder_of_an_encrypted_store_are_not_shown() -> Result<()> {
+    let recipient = myctx_test_basics::test_pq_age_recipient(42)?;
+    let load = |folder: &str, id: &str| {
+        let store = local_enc_store_block("local_enc", folder, id, &recipient, "pq-required");
+        test_config("", &store, RuntimeSecrets::default())
+    };
+    let id = StoreId::now_v7().to_string();
+    let wrong_id = load("/tmp/demo", "DEMO");
+    refused_without_the_secret(
+        wrong_id,
+        "invalid files.stores.local_enc.encryption.store_id",
+    )?;
+    let folder = "files.stores.local_enc.blob_dir must be an absolute path";
+    refused_without_the_secret(load("DEMO", &id), folder)
+}
+
 /// What the administrator sees when the server does not start.
 fn refusal(sections: &str) -> Result<String> {
     let refused = test_config("", sections, RuntimeSecrets::default()).err();
@@ -2667,8 +2698,8 @@ fn a_setting_has_a_limit(
 #[case("db_statement_timeout", &["'0s'", "'1ms'", "'24h'"], &[("'999us'", "must be between 1ms and 24h, or 0s for no limit, not 999µs."), ("'24h 1ms'", "must be between 1ms and 24h, or 0s for no limit, not 24h 1ms.")])]
 #[case("db_file_statement_timeout", &["'0s'", "'1ms'", "'24h'"], &[("'999us'", "must be between 1ms and 24h, or 0s for no limit, not 999µs."), ("'24h 1ms'", "must be between 1ms and 24h, or 0s for no limit, not 24h 1ms.")])]
 #[case("mcp_max_concurrent", &["1"], &[("0", "must be at least 1, not 0.")])]
-#[case("mcp_request_timeout", &["'1ms'"], &[("'0s'", "must be more than 0, not 0s.")])]
-#[case("file_request_timeout", &["'1ms'"], &[("'0s'", "must be more than 0, not 0s.")])]
+#[case("mcp_request_timeout", &["'1ns'"], &[("'0s'", "must be more than 0, not 0s.")])]
+#[case("file_request_timeout", &["'1ns'"], &[("'0s'", "must be more than 0, not 0s.")])]
 fn a_setting_of_the_server_has_a_limit(
     #[case] setting: &str,
     #[case] accepted: &[&str],

@@ -243,6 +243,7 @@ fn groups_without_an_effect_give_a_warning(
         "[auth.external_as]",
         &format!("{provider}\n[auth.external_as]"),
     );
+    let config = format!("{config}\n[files]\ndefault_store = \"missing\"\n");
     let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
         .env_clear()
         .env("MYCTX_CONFIG_TOML", config)
@@ -250,6 +251,9 @@ fn groups_without_an_effect_give_a_warning(
         .arg("doctor")
         .output()?;
     let stderr = String::from_utf8(output.stderr)?;
+    // The files are read after the sign-in, so the warning had its chance.
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains("files.default_store"), "{stdout}");
     let warning = "auth.provider.allowed_groups is ignored";
     assert_eq!(stderr.contains(warning), warns, "{stderr}");
     Ok(())

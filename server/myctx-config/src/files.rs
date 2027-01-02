@@ -971,8 +971,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                         }
                         if !blob_dir.is_absolute() {
                             anyhow::bail!(
-                                "{label}.blob_dir ({}) must be an absolute path for encrypted local stores",
-                                blob_dir.display()
+                                "{label}.blob_dir must be an absolute path for encrypted local stores"
                             );
                         }
                         let encryption = validate_store_encryption(raw_encryption, &label, mode)?;
