@@ -50,8 +50,8 @@ RUN set -eu; \
 FROM base AS web
 ARG TARGETARCH
 COPY Cargo.toml Cargo.lock ./
-COPY --parents crates/*/Cargo.toml server/*/Cargo.toml ./
-RUN for crate in crates/* server/*; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
+COPY --parents crates/*/Cargo.toml ./
+RUN for crate in crates/*; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
     rm crates/myctx-console/src/lib.rs && \
     mkdir -p crates/myctx-api-tests/benches/search && touch crates/myctx-api-tests/benches/search/main.rs
 COPY crates/myctx-console-api ./crates/myctx-console-api
@@ -81,14 +81,13 @@ ARG TARGETARCH
 # Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
 COPY --exclude=**/dist crates ./crates
-COPY server ./server
 COPY --from=web-dist / ./crates/myctx-console/dist
 
 # Embed the console bundle into the server binary.
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
-    find crates server -type f -exec touch {} + && \
+    find crates -type f -exec touch {} + && \
     CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p myctx --bin myctx && \
     install -D -m 0755 target/release/myctx /out/bin/myctx && \
     ln -s /usr/local/bin/myctx /out/bin/myctx-mcp && \

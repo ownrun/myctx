@@ -57,7 +57,7 @@ myctx needs its own PostgreSQL 18 database and three logins. Only the last one b
 | `context` | `myctx db` and other administration commands, through `DATABASE_URL` | Owns the database. The setup arranges this. You set how it logs in | Each command |
 | `myctx_mcp` | The server, through `db_url` in `[server]` of `config.toml` | Only what the setup and `myctx db migrate` grant. You set how it logs in | The server, at every start |
 
-All three need a direct connection or a pooler in session mode, because myctx uses prepared statements and session locks. The setup limits how many connections the server login may open. The [configuration](../server/myctx-config/src/) refuses pool sizes above that limit.
+All three need a direct connection or a pooler in session mode, because myctx uses prepared statements and session locks. The setup limits how many connections the server login may open. The [configuration](../crates/myctx-config/src/) refuses pool sizes above that limit.
 
 <a name="protect-config"></a>
 
