@@ -783,7 +783,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 
 **Semantic search** covers only people and circles that an operator has enrolled, and never records tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching.
 
-- A mail sync uses its own scopes. An assistant that starts one with `manage_connected_account` therefore needs the level Edit and the scopes for what the sync creates: `context:write`, and `vault:write` if the connected account saves attachments. The server asks for both before it starts, and the sync itself does not check them again.
+- A mail sync uses its own scopes. An assistant that starts one with `manage_connected_account` therefore needs the level Edit and the scopes for what the sync creates: `context:write`, and `vault:write` if the connected account saves attachments. The server checks before claiming the account and again with the settings it will use. The sync then runs for the owner.
 - Background work has no assistant, so assistant limits do not apply to it. The server labels it, and PostgreSQL trusts the label.
 - `myctx gc` and the daily job use `myctx_runtime`. A live claim permits bounded purges, search maintenance and a complete list of stored addresses. The runtime login has `MAINTAIN` on application tables. The request role cannot do this work.
 

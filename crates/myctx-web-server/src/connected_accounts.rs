@@ -553,7 +553,7 @@ async fn post_api_sync_connected_account(
     let auth = web_session_auth_user(&session);
     let assistants = assistant_settings(&state.database, &auth.caller).await?;
     let outcome = sync
-        .sync_connected_account_record_with_audit(&src, ui_sync_audit(&auth))
+        .sync_connected_account_record_with_audit(&auth, &src, ui_sync_audit(&auth))
         .await?;
     // The sync is done, so an error here must not look as if it failed.
     let refreshed =

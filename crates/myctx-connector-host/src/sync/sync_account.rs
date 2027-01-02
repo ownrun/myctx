@@ -14,7 +14,7 @@ use myctx_database::connected_accounts::syncs::{
     get_place, record_sync_error, record_sync_success, save_place,
 };
 use myctx_database::records::quotas::UploadTarget;
-use myctx_database::{Caller, ServiceError};
+use myctx_database::{AuthUser, Caller, ServiceError};
 use myctx_types::{
     AuthScope, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, EffectiveScopes,
     SpaceName, SyncPart, UserId, Username,
@@ -69,10 +69,22 @@ impl ConnectedAccountSyncEngine {
     }
 
     /// The connected account as it is now, because it can have changed since the caller saw it.
-    pub(super) async fn load_claimed(&self, claim: &SyncClaim) -> Result<ConnectedAccountRecord> {
-        let caller = sync_caller(claim.owner)?;
+    pub(super) async fn load_claimed(
+        &self,
+        claim: &SyncClaim,
+        requested_by: Option<&AuthUser>,
+    ) -> Result<ConnectedAccountRecord> {
+        // An assistant may have lost access since its first read.
+        let background;
+        let caller = match requested_by {
+            Some(auth) => &auth.caller,
+            None => {
+                background = sync_caller(claim.owner)?;
+                &background
+            }
+        };
         let connected_account =
-            get_user_connected_account(&self.connections, &caller, claim.account.id)
+            get_user_connected_account(&self.connections, caller, claim.account.id)
                 .await?
                 .filter(|s| s.enabled)
                 .ok_or_else(turned_off)?;

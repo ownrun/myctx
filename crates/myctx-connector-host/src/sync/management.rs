@@ -1,9 +1,8 @@
 use myctx_connector_api::{Settings, Tested};
+use myctx_database::AuthUser;
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
-use myctx_database::connected_accounts::syncs::check_may_sync;
-use myctx_database::{AuthUser, ServiceError};
 use myctx_types::{ConnectedAccountUuid, ConnectorKind};
 
 use crate::accounts::{self, ConnectedAccountChange, ConnectedAccountRecord, open_login};
@@ -66,11 +65,6 @@ impl ConnectedAccountSyncEngine {
         .ok_or_else(|| ConnectedAccountError::NotFound("Connected account not found.".into()))?;
         self.invalidate_feed_cache(updated.0.owner_user_id);
         Ok(updated)
-    }
-
-    /// Refuse an assistant that may not add itself what a sync adds. The sync has the rights of the person.
-    pub async fn check_may_sync(&self, auth: &AuthUser, files: bool) -> Result<(), ServiceError> {
-        check_may_sync(&self.database, &auth.caller, files).await
     }
 
     /// The username in the login. `None` if logins of this kind have none.
