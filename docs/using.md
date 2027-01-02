@@ -9,19 +9,25 @@
 
 ## 1. Save a decision and find it in a new chat
 
-Ask an agent with permission to save notes.
+Connect two agents to the same myctx account. Check that they appear separately under **Assistants** in the console. Chats under the same entry share its [access limits](permissions.md#limits-set-by-the-person).
+
+The first agent needs permission to create and edit notes. Ask it to save a decision.
 
 > Save a private note in myctx called "CSV export". Keep the old id column alongside invoice_id until the importer is updated. Tag it billing.
 
-Open a new chat with a different agent connected to the same account.
+The second agent only needs to read this note. To try that with a dedicated agent, [set its access](sharing.md#agent-access) to **Read** and select only **CSV export**. Open a fresh chat with the second agent.
 
 > Check myctx. Can I remove id from the next CSV export? Cite the note.
 
-The agent should find **CSV export** and explain why the importer still needs `id`. To change the decision, update the same note.
+The second agent should cite **CSV export** and explain why the importer still needs `id`. The saved note gives it the reason without a copy of the first chat.
+
+When the importer changes, ask the first agent to update the same note.
 
 > The importer now uses invoice_id. Update "CSV export" in myctx so the next export drops id.
 
-Ask the question again. The answer should now be yes. If two agents edit the same version, the second agent must reread the note before retrying. The web console's **Version history** shows who changed it and why.
+Ask the second agent to check myctx again. It should now say yes and cite the updated note. The web console's **Version history** shows who changed it and why.
+
+If two agents with write access try to edit the same version, the second must reread the note before retrying.
 
 <a name="share"></a>
 <a name="links"></a>

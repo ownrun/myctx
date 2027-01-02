@@ -8,7 +8,7 @@ use myctx_database::records::files::contents::NewContents;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::records::quotas::{QuotaResource, UploadBudget, upload_budget};
 use myctx_database::{Caller, ServiceError};
-use myctx_types::{BlobError, RecordText, UploadFilename, format_bytes};
+use myctx_types::{BlobError, RecordText, UploadFilename};
 use tokio::sync::mpsc;
 use tokio_util::io::StreamReader;
 
@@ -170,7 +170,7 @@ impl IncomingFile<'_> {
                     Some(chunk) => chunk.and_then(|chunk| {
                         size = size.saturating_add(chunk.len() as u64);
                         if size > limit {
-                            return Err(too_large(limit));
+                            return Err(TransferError::file_too_large(limit));
                         }
                         Ok(chunk)
                     }),
@@ -200,13 +200,6 @@ impl IncomingFile<'_> {
     }
 }
 
-fn too_large(limit: u64) -> TransferError {
-    TransferError::TooLarge(format!(
-        "File exceeds maximum allowed size of {}.",
-        format_bytes(limit)
-    ))
-}
-
 /// A file that is too large, also if the store says so, is over the quota if that allows less than the server.
 fn quota_or_maximum(err: TransferError, limit: u64, maximum: u64) -> TransferError {
     match err {
@@ -230,7 +223,7 @@ async fn read_start(
     {
         let chunk = chunk?;
         if (start.len() as u64).saturating_add(chunk.len() as u64) > limit {
-            return Err(too_large(limit));
+            return Err(TransferError::file_too_large(limit));
         }
         start.extend_from_slice(&chunk);
     }
@@ -360,9 +353,9 @@ mod tests {
             _ => false,
         };
         assert!(over(store(), 512));
-        assert!(over(too_large(512), 512));
+        assert!(over(TransferError::file_too_large(512), 512));
         assert!(!over(store(), 1024));
-        assert!(!over(too_large(1024), 1024));
+        assert!(!over(TransferError::file_too_large(1024), 1024));
         assert!(!over(TransferError::Invalid("empty".into()), 512));
     }
 

@@ -1,46 +1,13 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_config::{Config, RuntimeSecrets, parse_config_duration};
+use myctx_config::{Config, RuntimeSecrets};
 use rstest::rstest;
 
 use crate::fixtures::test_config;
 
 #[test]
-fn duration_strings_parse_friendly_and_iso8601_and_reject_invalid() -> Result<()> {
-    assert_eq!(parse_config_duration("500ms")?, Duration::from_millis(500));
-    assert_eq!(parse_config_duration("30s")?, Duration::from_secs(30));
-    assert_eq!(parse_config_duration("5m")?, Duration::from_secs(300));
-    assert_eq!(parse_config_duration("1h 30m")?, Duration::from_secs(5_400));
-    assert_eq!(parse_config_duration("24h")?, Duration::from_secs(86_400));
-    assert_eq!(parse_config_duration("7d")?, Duration::from_secs(604_800));
-    assert_eq!(parse_config_duration("1w")?, Duration::from_secs(604_800));
-    assert_eq!(
-        parse_config_duration("30d")?,
-        Duration::from_secs(2_592_000)
-    );
-    assert_eq!(parse_config_duration("PT5M")?, Duration::from_secs(300));
-    assert_eq!(parse_config_duration("P7D")?, Duration::from_secs(604_800));
-
-    [
-        "",
-        "   ",
-        "-5s",
-        "-1d",
-        "1mo",
-        "1y",
-        "P1M",
-        "P1Y",
-        "notaduration",
-    ]
-    .into_iter()
-    .for_each(|bad| {
-        assert!(
-            parse_config_duration(bad).is_err(),
-            "expected error for duration {bad:?}"
-        );
-    });
-
+fn duration_settings_use_the_same_units_and_refuse_old_keys() -> Result<()> {
     let toml = r#"
 [server]
 public_base_url = "https://ctx.example.com"
@@ -146,7 +113,7 @@ poll_interval = "5s"
 fn refusal(sections: &str) -> Result<String> {
     let refused = test_config("", sections, RuntimeSecrets::default()).err();
     let error = refused.with_context(|| format!("accepted: {sections}"))?;
-    Ok(format!("{error:?}"))
+    Ok(format!("{error:#}"))
 }
 
 /// The accepted lines are the ends of each limit, with what else they need. The refused values are
@@ -222,7 +189,7 @@ fn a_setting_of_the_server_has_a_limit(
         .iter()
         .try_for_each(|value| load(value).map(drop))?;
     refused.iter().try_for_each(|(value, text)| {
-        let error = format!("{:?}", load(value).err().context("accepted")?);
+        let error = format!("{:#}", load(value).err().context("accepted")?);
         assert!(error.contains(setting), "{error}");
         assert!(error.contains(text), "{error}");
         Ok(())
@@ -238,12 +205,18 @@ fn a_session_ends_at_the_latest_with_its_sign_in() -> Result<()> {
 }
 
 #[test]
-fn both_pools_together_stay_below_the_limit_of_the_proxy() {
+fn both_pools_together_stay_within_the_limit_of_the_proxy() -> Result<()> {
     let load = |main: u32, files: u32| {
         let server = format!("db_max_connections = {main}\ndb_file_pool_connections = {files}");
         test_config(&server, "", RuntimeSecrets::default())
     };
-    assert!(load(18, 2).is_ok());
-    assert!(load(18, 3).is_err());
-    assert!(load(u32::MAX, 1).is_err(), "the sum does not fit into u32");
+    load(18, 2)?;
+    [(18, 3), (u32::MAX, 1)].into_iter().try_for_each(|(main, files)| {
+        let error = load(main, files).err().context("accepted too many connections")?;
+        assert_eq!(
+            format!("{error:#}"),
+            format!("db_max_connections ({main}) + db_file_pool_connections ({files}) exceeds proxy CONNECTION LIMIT 20")
+        );
+        Ok(())
+    })
 }

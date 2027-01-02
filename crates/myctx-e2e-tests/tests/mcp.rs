@@ -31,13 +31,14 @@ async fn a_note_from_one_chat_is_found_in_another(#[future] stack: Result<Stack>
 
 #[rstest]
 #[tokio::test]
-async fn another_person_finds_a_note_only_while_it_is_shared(
+async fn another_person_finds_and_reads_a_note_only_while_it_is_shared(
     #[future] stack: Result<Stack>,
 ) -> Result<()> {
     let _stack = stack.await?;
     let alice = Agent::connect(ALICE, &["sharing:write"]).await?;
     let bob = Agent::connect(BOB, &[]).await?;
-    let id = save(&alice, "Tent", "The poles are in the attic.").await?;
+    let body = "The poles are in the attic.";
+    let id = save(&alice, "Tent", body).await?;
     let access = async |change: Value| {
         let mut arguments = json!({"ids": [id], "member": "bob", "reason": "test"});
         arguments
@@ -47,12 +48,21 @@ async fn another_person_finds_a_note_only_while_it_is_shared(
         alice.call("manage_record_access", arguments).await
     };
 
-    assert_eq!(search(&bob, "attic").await?, [] as [Value; 0]);
+    let hidden_from_bob = async || {
+        assert_eq!(search(&bob, "attic").await?, [] as [Value; 0]);
+        let refusal = bob.call_refused("get_record", json!({"id": id})).await?;
+        assert_eq!(refusal, "NOT_FOUND");
+        anyhow::Ok(())
+    };
+
+    hidden_from_bob().await?;
     access(json!({"action": "share", "role": "read"})).await?;
     assert_eq!(search(&bob, "attic").await?, std::slice::from_ref(&id));
+    let note = bob.call("get_record", json!({"id": id})).await?;
+    assert_eq!(note["text"], body);
+
     access(json!({"action": "unshare"})).await?;
-    assert_eq!(search(&bob, "attic").await?, [] as [Value; 0]);
-    Ok(())
+    hidden_from_bob().await
 }
 
 #[rstest]

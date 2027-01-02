@@ -298,21 +298,42 @@ async fn settings_connected_accounts_fix_button_opens_edit_focuses_password_and_
     let page = env.new_page().await?;
     let src_id = ConnectedAccountUuid::parse("01950000-0000-7000-8000-00000000e101")?;
 
-    let mut connected_account =
-        mail_connected_account_view(src_id, "Personal Mail", vec!["INBOX"], |mail| {
+    let mut connected_account = mail_connected_account_view(
+        src_id,
+        "Personal Mail",
+        vec!["INBOX", "Tax, receipts", "Archive", "archive"],
+        |mail| {
             mail.host = "imap.gmail.com".to_string();
-        });
+        },
+    );
     connected_account.last_sync_at =
         Some(myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
     connected_account.consecutive_errors = 1;
     connected_account.last_error = Some("Authentication failed".to_string());
 
-    let me = signed_in_me_builder()
-        .with_connected_accounts(vec![connected_account])
-        .build()?;
-    page.route_json("**/api/me", me).await?;
-    page.route_json("**/api/content/overview*", empty_overview()?)
-        .await?;
+    setup_connected_accounts_base_routes(&page, vec![connected_account.clone()]).await?;
+    let expected = connected_account.folders().to_vec();
+    let saved = Arc::new(Mutex::new(None));
+    let received = Arc::clone(&saved);
+    page.route(format!("**/api/connected-accounts/{src_id}"), move |req| {
+        let received = Arc::clone(&received);
+        let mut connected_account = connected_account.clone();
+        async move {
+            if req.method != "PUT" {
+                return RouteAction::method_not_allowed(&req.method);
+            }
+            let Ok(payload) = req.post_data_as::<ConnectedAccountPayload>() else {
+                return RouteAction::json_status(400, api_error("Missing settings"));
+            };
+            let ConnectedAccountForm::Imap { settings, .. } = payload.system else {
+                return RouteAction::json_status(400, api_error("Expected a mailbox"));
+            };
+            *received.lock().await = Some(settings.folders.clone());
+            connected_account.settings = ConnectorSettings::Imap(settings);
+            RouteAction::json(ConnectedAccountEnvelope { connected_account })
+        }
+    })
+    .await?;
 
     // Red Fix button opens edit, focuses password, shows edit-mode presets & connectionChanged warning.
     page.goto(&env.url("/?tab=connected-accounts")).await?;
@@ -330,10 +351,27 @@ async fn settings_connected_accounts_fix_button_opens_edit_focuses_password_and_
         .filter_has_text("Server settings")
         .click()
         .await?;
-    page.locator("#src-host").fill("imap.fastmail.com").await?;
+    let host = page.locator("#src-host");
+    let original_host = host.input_value().await?;
+    host.fill("imap.fastmail.com").await?;
     page.get_by_text("Re-enter password because host, port, or TLS mode changed.")
         .wait_for()
         .await?;
+    assert_eq!(
+        page.locator("#src-folders").input_value().await?,
+        "INBOX\nTax, receipts\nArchive\narchive"
+    );
+
+    // Saving an unrelated edit must keep all four folders.
+    host.fill(&original_host).await?;
+    page.locator("#src-tags").fill("family").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Save changes")))
+        .click()
+        .await?;
+    page.get_by_text("Saved \"Personal Mail\" (Triage in Feed).")
+        .wait_for()
+        .await?;
+    assert_eq!(*saved.lock().await, Some(expected));
 
     page.close().await
 }

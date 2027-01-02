@@ -27,7 +27,7 @@
 | Set up my own server | [Install myctx](server-installation.md) |
 | Try myctx with fictional data | [Run the local demo](../demo/README.md) |
 | Use an existing server | [Connect my agent](connect-assistant.md) |
-| Save, find and share notes | [Use myctx across chats](using.md) |
+| Save a decision with one agent and check it with another | [Try shared memory](using.md#save-a-note) |
 | See or limit what an assistant can access | [Assistants](sharing.md#agent-access) |
 | Keep a password, and let an assistant ask for it | [Sensitive notes and files](using.md#keep-a-password) |
 | Delete something, or get it back | [Trash](using.md#delete-and-restore) |

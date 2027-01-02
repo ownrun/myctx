@@ -16,8 +16,8 @@ use sqlx::query::Query;
 use crate::access::{check_access_each, check_access_once};
 use crate::search::catalog::TagSummary;
 use crate::search::documents::{
-    DocumentListRow, MAX_EXPIRING_FILTER_DAYS, SEARCH_CANDIDATES, SearchDocumentsQuery, SearchHits,
-    load_file_counts, load_files, map_document_list_row,
+    DocumentListRow, SEARCH_CANDIDATES, SearchDocumentsQuery, SearchHits, load_file_counts,
+    load_files, map_document_list_row,
 };
 use crate::tx::UserTx;
 use crate::{Caller, Database, ErrorCode, ServiceError, from_sqlx};
@@ -104,6 +104,7 @@ impl RecordFilter {
     }
 
     fn check(&self) -> Result<(), ServiceError> {
+        const MAX_DAYS: i32 = 3_650;
         let only_files =
             self.file_type.is_some() || self.document_id.is_some() || self.attached.is_some();
         let error = if self.shared_with.is_some()
@@ -118,11 +119,10 @@ impl RecordFilter {
             "`file_type`, `document_id` and `attached` find only files, so omit `kind`.".to_owned()
         } else if self.attached == Some(false) && self.document_id.is_some() {
             "`attached: false` finds files on no document, so omit `document_id`.".to_owned()
-        } else if self
-            .expiring_within_days
-            .is_some_and(|days| !(1..=MAX_EXPIRING_FILTER_DAYS).contains(&days))
+        } else if let Some(days) = self.expiring_within_days
+            && !(1..=MAX_DAYS).contains(&days)
         {
-            format!("`expiring_within_days` must be between 1 and {MAX_EXPIRING_FILTER_DAYS}.")
+            format!("`expiring_within_days` must be between 1 and {MAX_DAYS}, not {days}.")
         } else {
             return Ok(());
         };
@@ -183,13 +183,11 @@ impl Plan {
             .query
             .map(|words| words.trim().to_owned())
             .filter(|words| !words.is_empty());
-        if query
-            .as_ref()
-            .is_some_and(|words| words.chars().count() > MAX_QUERY_CHARS)
-        {
+        let chars = query.as_deref().map_or(0, |words| words.chars().count());
+        if chars > MAX_QUERY_CHARS {
             return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
-                format!("`query` exceeds maximum length of {MAX_QUERY_CHARS} characters."),
+                format!("`query` must have at most {MAX_QUERY_CHARS} characters, not {chars}."),
             ));
         }
         if (query.is_some() || q.sort.is_some()) && q.filter.shared_with.is_some() {
@@ -674,6 +672,41 @@ mod tests {
         Ok(())
     }
 
+    #[rstest]
+    #[case(1, 0)]
+    #[case(3650, 3651)]
+    fn expiry_limits_report_days(#[case] valid: i32, #[case] invalid: i32) -> Result<()> {
+        let days = |n| RecordFilter {
+            expiring_within_days: Some(n),
+            ..RecordFilter::default()
+        };
+        days(valid).check()?;
+        let Err(err) = days(invalid).check() else {
+            anyhow::bail!("accepted {invalid} days");
+        };
+        assert_eq!(err.code(), ErrorCode::InvalidInput);
+        assert_eq!(
+            err.public_message(),
+            format!("`expiring_within_days` must be between 1 and 3650, not {invalid}.")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_query_reports_only_the_trimmed_character_count() -> Result<()> {
+        let words = "雪".repeat(MAX_QUERY_CHARS);
+        Plan::new(query(&format!("  {words}  "), None))?;
+        let Err(err) = Plan::new(query(&format!("  {words}雪  "), None)) else {
+            anyhow::bail!("accepted a query one character too long");
+        };
+        assert_eq!(err.code(), ErrorCode::InvalidInput);
+        assert_eq!(
+            err.public_message(),
+            "`query` must have at most 500 characters, not 501."
+        );
+        Ok(())
+    }
+
     #[test]
     fn filters_that_exclude_each_other_are_refused() -> anyhow::Result<()> {
         let id = Some(RecordUuid::now_v7());
@@ -692,10 +725,6 @@ mod tests {
             RecordFilter {
                 shared_with: with.clone(),
                 kind: Some(RecordKind::File),
-                ..RecordFilter::default()
-            },
-            RecordFilter {
-                expiring_within_days: Some(0),
                 ..RecordFilter::default()
             },
         ];

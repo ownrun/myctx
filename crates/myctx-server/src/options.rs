@@ -2,7 +2,8 @@
 //!
 //! What the commands of the owner need too is in `myctx-config`.
 
-use myctx_config::ServerConfig;
+use myctx_config::{Config, ServerConfig};
+use tokio::sync::Semaphore;
 
 mod files;
 mod http;
@@ -10,6 +11,27 @@ mod mcp;
 mod oauth;
 mod pools;
 mod sync;
+
+/// Startup and doctor must agree before the server opens the database or the stores.
+pub(crate) fn check_runtime_settings(config: &Config) -> anyhow::Result<()> {
+    config.verify_runtime_prereqs()?;
+
+    // Both the transfer slots and Tower's MCP limit use a Tokio semaphore.
+    let max = Semaphore::MAX_PERMITS;
+    let requests = config.server.mcp_max_concurrent.into_inner();
+    let transfers = config.files.max_concurrent_transfers.into_inner();
+    [
+        ("server.mcp_max_concurrent", requests),
+        ("files.max_concurrent_transfers", transfers),
+    ]
+    .into_iter()
+    .try_for_each(|(setting, entered)| {
+        if entered > max {
+            anyhow::bail!("{setting} must be at most {max}, not {entered}");
+        }
+        Ok(())
+    })
+}
 
 /// HTTP discovery and OAuth access tokens must name the same resource.
 fn mcp_resource_uri(server: &ServerConfig) -> String {

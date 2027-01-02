@@ -61,16 +61,7 @@ fn paperless(base_url: &str, save_pdf: bool) -> ConnectorSettings {
 }
 
 #[test]
-fn csv_presets_rules_and_url_helpers_work_cleanly() {
-    assert_eq!(
-        parse_csv_list(" Tax, medical, tax ,  ", true),
-        vec!["tax".to_string(), "medical".to_string()]
-    );
-    assert_eq!(
-        parse_csv_list("INBOX, Archive, inbox", false),
-        vec!["INBOX".to_string(), "Archive".to_string()]
-    );
-
+fn presets_rules_and_url_helpers_work_cleanly() {
     assert_eq!(
         detect_preset_from_email("alice@gmail.com"),
         Some(ImapPreset::Gmail)
@@ -109,11 +100,6 @@ fn csv_presets_rules_and_url_helpers_work_cleanly() {
     assert_eq!(
         validate_paperless_url("not a url"),
         Err(ConnectedAccountFormError::InvalidBaseUrlSyntax)
-    );
-
-    assert_eq!(
-        noisy_selected_folders("INBOX, Junk Mail, Work, Trash"),
-        vec!["Junk Mail".to_string(), "Trash".to_string()]
     );
 }
 
@@ -214,7 +200,7 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
         tls_mode: ImapTlsModeWire::Implicit,
         username: "alice@gmail.com".to_string(),
         password: "super-secret-app-password".to_string(),
-        folders_csv: String::new(),
+        folders_raw: String::new(),
         default_tags_csv: "Email, Work".to_string(),
         rules: vec![
             RuleRow {
@@ -283,7 +269,15 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     // Edit without connection change permits blank password.
     let mut edit_keep_pw = missing_pw;
     edit_keep_pw.is_edit = true;
-    assert!(build_imap_payload(&edit_keep_pw).is_ok());
+    edit_keep_pw.folders_raw = "inbox\nArchive\narchive\nINBOX\nArchive\nTax, receipts".to_string();
+    let edit = build_imap_payload(&edit_keep_pw)?;
+    let ConnectedAccountForm::Imap { settings, .. } = edit.system else {
+        anyhow::bail!("expected a mailbox");
+    };
+    assert_eq!(
+        settings.folders,
+        vec!["INBOX", "Archive", "archive", "Tax, receipts"]
+    );
 
     // Edit WITH connection change requires password.
     let mut edit_host_changed = edit_keep_pw;

@@ -10,7 +10,8 @@ use crate::schema::connected_accounts::NotSearched;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SearchPasswordsInput {
-    pub query: String,
+    pub query: Option<String>,
+    pub kind: Option<PasswordItemKind>,
 }
 
 #[derive(Debug, Serialize)]

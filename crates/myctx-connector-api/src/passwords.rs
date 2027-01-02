@@ -3,6 +3,7 @@ use jiff::Timestamp;
 use myctx_secret::{SecretBytes, SecretText};
 use myctx_types::BoxFuture;
 use nutype::nutype;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -119,8 +120,9 @@ pub struct PasswordItem {
     pub secrets: Vec<SecretInfo>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum PasswordItemKind {
     Login,
     Note,

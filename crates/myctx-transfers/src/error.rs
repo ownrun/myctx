@@ -1,6 +1,6 @@
 use myctx_database::ServiceError;
 use myctx_types::blob::BlobError;
-use myctx_types::{AuditReasonError, RecordTextError, UploadFilenameError};
+use myctx_types::{AuditReasonError, RecordTextError, UploadFilenameError, format_bytes};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -91,6 +91,15 @@ pub enum TransferError {
     Internal(#[from] anyhow::Error),
 }
 
+impl TransferError {
+    pub fn file_too_large(limit: u64) -> Self {
+        Self::TooLarge(format!(
+            "File exceeds maximum allowed size of {}.",
+            format_bytes(limit)
+        ))
+    }
+}
+
 macro_rules! invalid_from {
     ($($err:ty),* $(,)?) => {
         $(
@@ -164,13 +173,11 @@ transfer_from!(
 
 #[cfg(test)]
 mod tests {
-    use myctx_database::ServiceError;
-
-    use super::{TransferError, UploadError, UploadErrorCode, UploadErrorKind};
+    use super::*;
 
     #[test]
     fn upload_error_codes_map_to_expected_kinds_and_wire_names() -> anyhow::Result<()> {
-        use UploadErrorCode::*;
+        use crate::error::UploadErrorCode::*;
 
         let cases = [
             (
