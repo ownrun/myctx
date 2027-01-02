@@ -4,7 +4,9 @@ use axum::http::StatusCode;
 use futures_util::StreamExt as _;
 use myctx_console_api::transfers::NewFileDetails;
 use myctx_database::records::files::place::UploadPlace;
-use myctx_transfers::{AllowedTypes, FileTransfers, IncomingFile, ReceivedFile, TransferError};
+use myctx_transfers::{
+    AllowedTypes, FileTransfers, IncomingFile, ReceivedFile, TransferError, UploadName,
+};
 use myctx_types::{AuditReason, RecordText, format_bytes};
 
 use crate::transfers::upload::file_details;
@@ -249,7 +251,11 @@ pub async fn parse_and_stage_multipart_upload(
                     };
                     let bytes = next_field
                         .map(|chunk| chunk.map_err(|err| map_multipart_error(err, max_bytes)));
-                    file = Some(incoming.receive(name, declared, allowed, bytes).await?);
+                    file = Some(
+                        incoming
+                            .receive(UploadName::Path(name), declared, allowed, bytes)
+                            .await?,
+                    );
                 }
                 _ => {
                     return Err(TransferError::Invalid(

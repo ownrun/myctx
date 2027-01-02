@@ -167,6 +167,11 @@ async fn only_a_wrong_upload_uses_up_a_try_of_the_link(
             _ => StatusCode::BAD_REQUEST,
         };
         assert_eq!(response.status(), status, "{what}");
+        if status == StatusCode::PAYLOAD_TOO_LARGE {
+            let body = axum::body::to_bytes(response.into_body(), 4096).await?;
+            let expected = myctx_types::format_bytes(maximum as u64);
+            assert!(std::str::from_utf8(&body)?.contains(&expected), "{what}");
+        }
         let link = transfers.links().get_upload(&token).await?;
         let state = link.context("upload link")?.state;
         assert_eq!(state, UploadState::Idle { failed_attempts }, "{what}");
@@ -453,7 +458,7 @@ async fn shared_state(
     (peer_pools, peer_keys): (&DbPools, &Keys),
 ) -> anyhow::Result<()> {
     use myctx_test_server::fixtures::json_uuid;
-    use myctx_transfers::AllowedTypes;
+    use myctx_transfers::{AllowedTypes, UploadName};
     use serde_json::json;
 
     let owner = env.alice_id;
@@ -644,7 +649,7 @@ async fn shared_state(
             let bytes = futures_util::stream::iter([Ok(pdf.into())]);
             let incoming = accepted.begin_upload().await?;
             let file = incoming
-                .receive("late.pdf", None, AllowedTypes::Any, bytes)
+                .receive(UploadName::Path("late.pdf"), None, AllowedTypes::Any, bytes)
                 .await?;
             accepted.publish(file, None, "Slow upload").await
         })

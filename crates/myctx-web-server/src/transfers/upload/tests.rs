@@ -10,8 +10,8 @@ use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
 use myctx_database::{Caller, Database, ServiceError};
 use myctx_sealing::Keys;
+use myctx_transfers::FileStore;
 use myctx_transfers::options::FileOptions;
-use myctx_transfers::{FileStore, resolve_and_enforce_upload_policy};
 use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes, Sha256Hex};
 use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
@@ -79,75 +79,79 @@ fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[test]
-fn single_shot_mime_and_filename_policy_matches_multipart_contract() -> anyhow::Result<()> {
-    let pdf_prefix = b"%PDF-1.4\n1 0 obj\n";
-    let png_prefix: &[u8] = &[
-        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
-    ];
-    let text_prefix = b"hello plain text attachment";
+#[tokio::test]
+async fn console_forms_apply_the_configured_mime_policy() -> anyhow::Result<()> {
+    use axum::body::to_bytes;
+    use myctx_blobs::LocalPlaintextBlobStore;
+    use myctx_test_basics::TestTempDir;
 
-    // Empty / traversal-only filenames fail closed with 400.
-    ["", "   ", "../..", "..."]
-        .into_iter()
-        .try_for_each(|bad| {
-            let Err(err) = resolve_and_enforce_upload_policy(bad, None, pdf_prefix, false) else {
-                anyhow::bail!("bad filename `{bad}` must fail");
-            };
-            assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-            anyhow::Ok(())
-        })?;
-
-    // Non-strict mode: upgrades octet-stream PDF and enforces safe extension.
-    let (name, mime) = resolve_and_enforce_upload_policy(
-        "../../evil.html",
-        Some("application/octet-stream"),
-        pdf_prefix,
-        false,
-    )?;
-    assert_eq!(mime, "application/pdf");
-    assert_eq!(name, "evil.html.pdf");
-
-    // Non-strict mode: allows text/plain and arbitrary valid MIME types.
-    let (txt_name, txt_mime) =
-        resolve_and_enforce_upload_policy("notes.txt", Some("text/plain"), text_prefix, false)?;
-    assert_eq!(txt_name, "notes.txt");
-    assert_eq!(txt_mime, "text/plain");
-
-    // Malformed declared MIME fails with 400.
-    let Err(bad_mime) =
-        resolve_and_enforce_upload_policy("notes.txt", Some("not a mime"), text_prefix, false)
-    else {
-        anyhow::bail!("malformed MIME must fail");
+    let dir = TestTempDir::new("console-mime")?;
+    let store = Arc::new(LocalPlaintextBlobStore::open(dir.path().to_path_buf())?);
+    let router = |strict| -> anyhow::Result<_> {
+        Ok(single_shot_test_router(SingleShotTestHarness {
+            transfers: transfers_to(store.clone(), 1024, strict)?,
+            captured: None,
+        }))
     };
-    assert_eq!(bad_mime.status_code(), StatusCode::BAD_REQUEST);
-
-    // Strict mode: accepts real PDF / PNG when sniffed matches resolved.
-    let (strict_pdf_name, strict_pdf_mime) =
-        resolve_and_enforce_upload_policy("scan.pdf", Some("application/pdf"), pdf_prefix, true)?;
-    assert_eq!(strict_pdf_name, "scan.pdf");
-    assert_eq!(strict_pdf_mime, "application/pdf");
-
-    let (strict_png_name, strict_png_mime) =
-        resolve_and_enforce_upload_policy("photo.png", None, png_prefix, true)?;
-    assert_eq!(strict_png_name, "photo.png");
-    assert_eq!(strict_png_mime, "image/png");
-
-    // Strict mode: rejects text/plain, spoofed PDF header, and declared/sniffed mismatch with 415.
-    [
-        ("notes.txt", Some("text/plain"), text_prefix.as_slice()),
-        ("fake.pdf", Some("application/pdf"), text_prefix.as_slice()),
-        ("mismatch.png", Some("image/png"), pdf_prefix.as_slice()),
-    ]
-    .into_iter()
-    .try_for_each(|(raw_name, declared, bytes)| {
-        let Err(err) = resolve_and_enforce_upload_policy(raw_name, declared, bytes, true) else {
-            anyhow::bail!("strict MIME mismatch `{raw_name}` must fail");
-        };
-        assert_eq!(err.status_code(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
-        anyhow::Ok(())
-    })?;
-
+    let strict = router(true)?;
+    let ordinary = router(false)?;
+    let send = async |app: &axum::Router, name: &str, declared: Option<&str>, data: &[u8]| {
+        let body = build_multipart_body("mime", &[("file", Some(name), declared, data)]);
+        post_multipart(app, "multipart/form-data; boundary=mime", Body::from(body)).await
+    };
+    let pdf = &b"%PDF-1.4\n1 0 obj\n"[..];
+    let png = &b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0d"[..];
+    let plain = &b"hello plain text attachment"[..];
+    for name in ["", "   ", "../..", "..."] {
+        let response = send(&ordinary, name, None, pdf).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+    }
+    for (app, name, declared, data, filename, mime) in [
+        (
+            &ordinary,
+            "../../evil.html",
+            Some("application/octet-stream"),
+            pdf,
+            "evil.html.pdf",
+            "application/pdf",
+        ),
+        (
+            &ordinary,
+            "notes.txt",
+            Some("text/plain"),
+            plain,
+            "notes.txt",
+            "text/plain",
+        ),
+        (
+            &strict,
+            "scan.pdf",
+            Some("application/pdf"),
+            pdf,
+            "scan.pdf",
+            "application/pdf",
+        ),
+        (&strict, "photo.png", None, png, "photo.png", "image/png"),
+    ] {
+        let response = send(app, name, declared, data).await?;
+        assert_eq!(response.status(), StatusCode::CREATED, "{name}");
+        let result: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(result["filename"], filename);
+        assert_eq!(result["mime_type"], mime);
+    }
+    for (name, declared, data) in [
+        ("notes.txt", "text/plain", plain),
+        ("fake.pdf", "application/pdf", plain),
+        ("mismatch.png", "image/png", pdf),
+    ] {
+        let response = send(&strict, name, Some(declared), data).await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{name}"
+        );
+    }
     Ok(())
 }
 

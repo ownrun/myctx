@@ -11,7 +11,9 @@ use myctx_test_server::fixtures::{
     json_str, protect, shown,
 };
 use myctx_transfers::text::Extractor;
-use myctx_transfers::{AllowedTypes, TransferError, UploadState, UploadToken, publish_staged};
+use myctx_transfers::{
+    AllowedTypes, TransferError, UploadName, UploadState, UploadToken, publish_staged,
+};
 use myctx_types::{
     ApprovalTime, EffectiveScopes, RecordPrefix, RecordText, RecordUuid, SpaceName, VersionUuid,
 };
@@ -1099,7 +1101,7 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         .await?;
     let bytes = futures_util::stream::iter([Ok("by a link".into())]);
     let file = incoming
-        .receive("late.txt", None, AllowedTypes::Any, bytes)
+        .receive(UploadName::Path("late.txt"), None, AllowedTypes::Any, bytes)
         .await?;
     let refused = link.run(link.publish(file, None, "Upload")).await;
     assert!(matches!(

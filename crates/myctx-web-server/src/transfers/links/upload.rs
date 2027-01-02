@@ -11,7 +11,8 @@ use myctx_database::ServiceError;
 use myctx_database::records::files::contents::UploadedFileResult;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_transfers::{
-    AllowedTypes, FileTransfers, IncomingFile, ReservedUpload, TransferError, UploadToken,
+    AllowedTypes, FileTransfers, IncomingFile, ReservedUpload, TransferError, UploadName,
+    UploadToken,
 };
 use myctx_types::{MimeType, RecordText, UploadFilename, format_bytes};
 use serde::Deserialize;
@@ -224,7 +225,7 @@ enum LinkBody {
     Form(Multipart),
     Raw {
         body: Body,
-        filename: String,
+        filename: UploadFilename,
         mime_type: Option<String>,
         description: Option<RecordText>,
     },
@@ -243,8 +244,7 @@ impl LinkBody {
                 )
             })?,
         };
-        // Checked before the link is reserved. The name is cleaned only once, when the file comes.
-        UploadFilename::try_from_path(&name)?;
+        let filename = UploadFilename::try_from_path(&name)?;
         let description = if let Some(value) = headers.get("x-description") {
             if value.as_bytes().len() > MAX_DESCRIPTION_BYTES {
                 return Err(TransferError::TooLarge(format!(
@@ -280,7 +280,7 @@ impl LinkBody {
         };
         Ok(Self::Raw {
             body,
-            filename: name,
+            filename,
             mime_type,
             description,
         })
@@ -316,7 +316,12 @@ async fn upload_from_link(
                 .into_data_stream()
                 .map(move |chunk| chunk.map_err(|err| map_body_stream_error(err, maximum)));
             let file = incoming
-                .receive(&filename, mime_type.as_deref(), AllowedTypes::Any, bytes)
+                .receive(
+                    UploadName::Checked(filename),
+                    mime_type.as_deref(),
+                    AllowedTypes::Any,
+                    bytes,
+                )
                 .await?;
             (file, description, "Programmatic file upload")
         }

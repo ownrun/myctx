@@ -27,7 +27,7 @@ pub(crate) fn parse_declared_mime(raw: Option<&str>) -> Result<Option<MimeType>,
 ///   (PDF/JPEG/PNG/GIF/WebP/HEIC), upgrade to the sniffed MIME type.
 /// - Otherwise fall back to magic-byte `sniff_mime(head)`, then `text/plain` when `is_text`,
 ///   else `application/octet-stream`.
-pub fn resolve_upload_mime(
+pub(super) fn resolve_upload_mime(
     explicit_mime: Option<&str>,
     head: &[u8],
     is_text: bool,
@@ -86,26 +86,6 @@ pub(crate) fn enforce_upload_mime_policy(
     Ok((adjusted_filename, resolved_mime))
 }
 
-/// Apply the complete upload MIME & filename policy:
-/// 1. Validate `raw_filename` via [`UploadFilename::try_from_path`].
-/// 2. Enforce MIME allowlist & canonical extension via [`enforce_upload_mime_policy`].
-///
-/// Returns `(adjusted_filename, resolved_mime)`.
-pub fn resolve_and_enforce_upload_policy(
-    raw_filename: &str,
-    declared_mime: Option<&str>,
-    prefix: &[u8],
-    strict_mime_allowlist: bool,
-) -> Result<(UploadFilename, String), TransferError> {
-    let validated_filename = UploadFilename::try_from_path(raw_filename)?;
-    enforce_upload_mime_policy(
-        validated_filename.as_str(),
-        declared_mime,
-        prefix,
-        strict_mime_allowlist,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,35 +122,6 @@ mod tests {
             resolve_upload_mime(Some("not a mime"), plain, false),
             Err(TransferError::Invalid(_))
         ));
-        Ok(())
-    }
-
-    #[test]
-    fn resolve_and_enforce_upload_policy_enforces_strict_allowlist_and_extension()
-    -> anyhow::Result<()> {
-        let pdf_prefix = b"%PDF-1.7\nhello world";
-        let (fname, mime) = resolve_and_enforce_upload_policy(
-            "report.txt",
-            Some("application/pdf"),
-            pdf_prefix,
-            true,
-        )?;
-        assert_eq!(mime, "application/pdf");
-        assert_eq!(fname, "report.txt.pdf");
-
-        let plain_prefix = b"just plain text without magic";
-        assert!(matches!(
-            resolve_and_enforce_upload_policy("notes.txt", Some("text/plain"), plain_prefix, true),
-            Err(TransferError::WrongFileType(_))
-        ));
-        let (txt_name, txt_mime) = resolve_and_enforce_upload_policy(
-            "notes.txt",
-            Some("text/plain"),
-            plain_prefix,
-            false,
-        )?;
-        assert_eq!(txt_name, "notes.txt");
-        assert_eq!(txt_mime, "text/plain");
         Ok(())
     }
 

@@ -8,16 +8,22 @@ use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::records::quotas::{QuotaResource, UploadBudget, upload_budget};
 use myctx_database::{Caller, ServiceError};
-use myctx_types::{BlobError, RecordText, format_bytes};
+use myctx_types::{BlobError, RecordText, UploadFilename, format_bytes};
 use tokio::sync::mpsc;
 use tokio_util::io::StreamReader;
 
-use crate::file_type::resolve_and_enforce_upload_policy;
+use crate::file_type::enforce_upload_mime_policy;
 use crate::upload::publish_staged;
 use crate::{FileTransfers, Staged, TransferError, TransferSlot};
 
 /// As many as the longest signature of a file type has.
 const SIGNATURE_BYTES: usize = 12;
+
+/// The name in a form is checked after the first bytes. A raw upload checks it before reserving the link.
+pub enum UploadName<'a> {
+    Path(&'a str),
+    Checked(UploadFilename),
+}
 
 /// Which files an upload takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,13 +43,28 @@ pub struct IncomingFile<'a> {
 /// A file in the store that nobody can see yet. Give it to [`FileTransfers::publish`],
 /// [`ReservedUpload::publish`](crate::ReservedUpload::publish) or [`FileTransfers::discard`]. It keeps its slot until then.
 pub struct ReceivedFile {
-    pub(crate) filename: String,
-    pub(crate) mime_type: String,
-    pub(crate) staged: Staged,
-    pub(crate) _slot: TransferSlot,
+    filename: String,
+    mime_type: String,
+    staged: Staged,
+    slot: TransferSlot,
 }
 
 impl ReceivedFile {
+    /// Both publish paths keep the slot until their database call returns.
+    pub(super) fn into_upload(
+        self,
+        place: UploadPlace,
+        description: RecordText,
+    ) -> (NewContents, Staged, TransferSlot) {
+        let new = NewContents {
+            place,
+            filename: self.filename,
+            description,
+            mime_type: self.mime_type,
+        };
+        (new, self.staged, self.slot)
+    }
+
     pub fn filename(&self) -> &str {
         &self.filename
     }
@@ -90,18 +111,7 @@ impl FileTransfers {
         description: RecordText,
         file: ReceivedFile,
     ) -> Result<UploadedFileResult, ServiceError> {
-        let ReceivedFile {
-            filename,
-            mime_type,
-            staged,
-            _slot,
-        } = file;
-        let new = NewContents {
-            place,
-            filename,
-            description,
-            mime_type,
-        };
+        let (new, staged, _slot) = file.into_upload(place, description);
         publish_staged(self, caller, new, staged).await
     }
 
@@ -115,7 +125,7 @@ impl IncomingFile<'_> {
     /// Read and store the file. It stops at the limit, at the first error of `bytes`, and when the store fails.
     pub async fn receive(
         self,
-        name: &str,
+        name: UploadName<'_>,
         declared_type: Option<&str>,
         allowed: AllowedTypes,
         bytes: impl Stream<Item = Result<Bytes, TransferError>> + Send,
@@ -129,8 +139,12 @@ impl IncomingFile<'_> {
                 return Err(TransferError::Invalid("Uploaded file is empty.".into()));
             }
             let strict = allowed == AllowedTypes::OnlyKnown;
+            let name = match name {
+                UploadName::Path(path) => UploadFilename::try_from_path(path)?,
+                UploadName::Checked(name) => name,
+            };
             let (filename, mime_type) =
-                resolve_and_enforce_upload_policy(name, declared_type, &start, strict)?;
+                enforce_upload_mime_policy(name.as_str(), declared_type, &start, strict)?;
             let start = futures_util::stream::iter([Ok(Bytes::from(start))]);
             let staged = self.store(start.chain(bytes), limit).await?;
             Ok((filename.into_inner(), mime_type, staged))
@@ -142,7 +156,7 @@ impl IncomingFile<'_> {
             filename,
             mime_type,
             staged,
-            _slot: self.slot,
+            slot: self.slot,
         })
     }
 
@@ -298,7 +312,12 @@ mod tests {
                 .collect();
             let incoming = self.transfers.begin_upload_within(budget).await?;
             incoming
-                .receive(name, declared_type, allowed, stream::iter(chunks))
+                .receive(
+                    UploadName::Path(name),
+                    declared_type,
+                    allowed,
+                    stream::iter(chunks),
+                )
                 .await
         }
 
@@ -397,6 +416,22 @@ mod tests {
             .await;
         assert!(matches!(wrong_type, Err(TransferError::WrongFileType(_))));
         assert_eq!(files.stored().await?, stored);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_checked_name_keeps_its_leading_dot() -> anyhow::Result<()> {
+        let files = Fixture::new(1024)?;
+        let name = UploadFilename::try_from_path(". .report.pdf")?;
+        let incoming = files
+            .transfers
+            .begin_upload_within(UploadBudget::default())
+            .await?;
+        let bytes = stream::iter([Ok(Bytes::from_static(PDF))]);
+        let file = incoming
+            .receive(UploadName::Checked(name), None, AllowedTypes::Any, bytes)
+            .await?;
+        assert_eq!(file.filename(), ".report.pdf");
         Ok(())
     }
 

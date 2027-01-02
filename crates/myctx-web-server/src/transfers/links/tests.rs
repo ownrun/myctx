@@ -10,15 +10,15 @@ use myctx_database::{Caller, ServiceError};
 use myctx_transfers::TransferError;
 use myctx_types::{EffectiveScopes, SpaceName, UploadFilename, UserId, Username, VersionUuid};
 
-use super::download::gateway_download;
-use super::multipart::verify_link_multipart_origin;
-use super::page::{UploadPageRenderParams, place_notice, render_upload_page};
-use super::upload::{map_body_stream_error, parse_and_stage_gateway_multipart};
 use super::*;
 use crate::error::HttpError as _;
 use crate::test_support::{local_files, stored_files};
 use crate::transfers::download::{Download, ManagedBlob};
 use crate::transfers::form::{MAX_DESCRIPTION_BYTES, read_bounded_multipart_text_field};
+use crate::transfers::links::download::gateway_download;
+use crate::transfers::links::multipart::verify_link_multipart_origin;
+use crate::transfers::links::page::{UploadPageRenderParams, place_notice, render_upload_page};
+use crate::transfers::links::upload::{map_body_stream_error, parse_and_stage_gateway_multipart};
 
 async fn extract_first_field_text(
     body_value: &str,
@@ -50,7 +50,7 @@ async fn bounded_description_reads_empty_and_rejects_oversized() -> anyhow::Resu
     let ok = extract_first_field_text("Passport bio page", MAX_DESCRIPTION_BYTES).await??;
     assert_eq!(ok, "Passport bio page");
 
-    // Oversized description (> 4 KiB) is rejected before unbounded allocation
+    // Oversized description is rejected before unbounded allocation
     let oversized = "a".repeat(MAX_DESCRIPTION_BYTES + 1);
     let err = extract_first_field_text(&oversized, MAX_DESCRIPTION_BYTES)
         .await?
