@@ -456,7 +456,7 @@ impl Drop for MultiIdpServer {
     }
 }
 
-pub async fn external_as(env: &TestServer) -> Result<()> {
+async fn external_as(env: &TestServer) -> Result<()> {
     let srv = MultiIdpServer::start(env).await?;
 
     // 1. PRM advertises external AS and removed broker/admin routes return 404.
@@ -728,7 +728,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-pub async fn console_providers(env: &TestServer) -> Result<()> {
+async fn console_providers(env: &TestServer) -> Result<()> {
     let srv = MultiIdpServer::start(env).await?;
 
     // 1. Browser OIDC login under group gate creates durable `mcp.web_sessions` row.
