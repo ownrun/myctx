@@ -22,7 +22,7 @@ fn folder_list(folders: &[ImapFolder]) -> String {
         .iter()
         .map(ImapFolder::as_str)
         .collect::<Vec<_>>()
-        .join(", ")
+        .join("\n")
 }
 
 fn toggled_folders(mut current: Vec<ImapFolder>, folder: &ImapFolder) -> String {
@@ -135,7 +135,7 @@ pub(super) fn ImapConnectedAccountEditor(
     let base_port_raw = init_port.to_string();
     let base_tls_mode = init_tls;
     let base_username = init_username.clone();
-    let base_folders_csv = init_folders.clone();
+    let base_folders_raw = init_folders.clone();
     let base_default_tags_csv = init_tags.clone();
     let base_rules = init_rules.clone();
     let base_only_matching = init_only_matching;
@@ -154,8 +154,8 @@ pub(super) fn ImapConnectedAccountEditor(
     let (tls_mode, set_tls_mode) = signal(init_tls);
     let (username, set_username) = signal(init_username);
     let (password, set_password) = signal(String::new());
-    let (folders_csv, set_folders_csv) = signal(init_folders);
-    let selected_folders = Memo::new(move |_| parse_folders_csv(&folders_csv.get()));
+    let (folders_raw, set_folders_raw) = signal(init_folders);
+    let selected_folders = Memo::new(move |_| parse_folders(&folders_raw.get()));
     let (default_tags_csv, set_default_tags_csv) = signal(init_tags);
     let (rules, set_rules) = signal(init_rules);
     let (next_rule_id, set_next_rule_id) = signal(next_rule_seed);
@@ -182,7 +182,7 @@ pub(super) fn ImapConnectedAccountEditor(
             || tls_mode.get() != base_tls_mode
             || username.get() != base_username
             || !password.get().is_empty()
-            || folders_csv.get() != base_folders_csv
+            || folders_raw.get() != base_folders_raw
             || default_tags_csv.get() != base_default_tags_csv
             || rules.get() != base_rules
             || only_matching.get() != base_only_matching
@@ -259,7 +259,7 @@ pub(super) fn ImapConnectedAccountEditor(
 
     let toggle_folder = move |folder: &ImapFolder| {
         if let Ok(current) = selected_folders.get_untracked() {
-            set_folders_csv.set(toggled_folders(current, folder));
+            set_folders_raw.set(toggled_folders(current, folder));
         }
     };
 
@@ -284,7 +284,7 @@ pub(super) fn ImapConnectedAccountEditor(
             tls_mode: tls_mode.get(),
             username: username.get(),
             password: password.get(),
-            folders_csv: folders_csv.get(),
+            folders_raw: folders_raw.get(),
             default_tags_csv: default_tags_csv.get(),
             rules: rules.get(),
             only_matching_rules: only_matching.get(),
@@ -698,15 +698,15 @@ pub(super) fn ImapConnectedAccountEditor(
                     <section class="editor-section">
                         <div class="form-grid">
                             <div class="field">
-                                <label for="src-folders">"Folders"</label>
-                                <input
+                                <label for="src-folders">"Folders (one per line)"</label>
+                                <textarea
                                     id="src-folders"
-                                    type="text"
-                                    placeholder="INBOX, myctx"
+                                    rows="3"
+                                    placeholder="INBOX"
                                     disabled=is_busy
-                                    prop:value=move || folders_csv.get()
-                                    on:input=move |ev| set_folders_csv.set(event_target_value(&ev))
-                                />
+                                    prop:value=move || folders_raw.get()
+                                    on:input=move |ev| set_folders_raw.set(event_target_value(&ev))
+                                ></textarea>
                                 {move || {
                                     let selected = selected_folders.get().ok()?;
                                     let noisy = noisy_selected_folders(&selected);
@@ -1105,25 +1105,42 @@ mod tests {
 
     #[test]
     fn mailbox_edit_keeps_folder_order_and_case_except_for_inbox() -> anyhow::Result<()> {
-        let selected = parse_folders_csv("inbox, Archive, archive, , INBOX, Archive")?;
-        assert_eq!(folder_list(&selected), "INBOX, Archive, archive");
-        assert_eq!(parse_folders_csv(&folder_list(&selected))?, selected);
+        let selected = parse_folders("inbox\r\n Archive\narchive\n \n INBOX\n Archive")?;
+        assert_eq!(folder_list(&selected), "INBOX\nArchive\narchive");
+        assert_eq!(parse_folders(&folder_list(&selected))?, selected);
+        Ok(())
+    }
+
+    #[test]
+    fn saving_and_toggling_keep_commas_in_folder_names() -> anyhow::Result<()> {
+        let saved = vec![
+            ImapFolder::try_new("INBOX")?,
+            ImapFolder::try_new("Tax, receipts")?,
+        ];
+        let edit = parse_folders(&folder_list(&saved))?;
+        assert_eq!(edit, saved);
+
+        let folder = ImapFolder::try_new("Home, family")?;
+        let added = toggled_folders(edit, &folder);
+        assert_eq!(added, "INBOX\nTax, receipts\nHome, family");
+        let removed = toggled_folders(parse_folders(&added)?, &folder);
+        assert_eq!(parse_folders(&removed)?, saved);
         Ok(())
     }
 
     #[test]
     fn toggling_a_folder_keeps_its_case_variant() -> anyhow::Result<()> {
-        let selected = parse_folders_csv("INBOX, Archive")?;
+        let selected = parse_folders("INBOX\nArchive")?;
         let added = toggled_folders(selected, &ImapFolder::try_new("archive")?);
-        assert_eq!(added, "INBOX, Archive, archive");
-        let removed = toggled_folders(parse_folders_csv(&added)?, &ImapFolder::try_new("Archive")?);
-        assert_eq!(removed, "INBOX, archive");
+        assert_eq!(added, "INBOX\nArchive\narchive");
+        let removed = toggled_folders(parse_folders(&added)?, &ImapFolder::try_new("Archive")?);
+        assert_eq!(removed, "INBOX\narchive");
         Ok(())
     }
 
     #[test]
     fn warn_about_noisy_folders_in_the_selection() -> anyhow::Result<()> {
-        let selected = parse_folders_csv("INBOX, Junk Mail, Work, Trash")?;
+        let selected = parse_folders("INBOX\nJunk Mail\nWork\nTrash")?;
         assert_eq!(noisy_selected_folders(&selected), ["Junk Mail", "Trash"]);
         Ok(())
     }

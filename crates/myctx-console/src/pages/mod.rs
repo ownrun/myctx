@@ -8,13 +8,11 @@ pub mod settings;
 pub mod shared;
 pub(crate) mod transfers;
 
-fn comma_separated(raw: &str) -> impl Iterator<Item = &str> {
-    raw.split(',').map(str::trim).filter(|s| !s.is_empty())
-}
-
 fn parse_tags_csv(raw: &str) -> Vec<String> {
     let mut seen = HashSet::new();
-    comma_separated(raw)
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase)
         .filter(|tag| seen.insert(tag.clone()))
         .collect()

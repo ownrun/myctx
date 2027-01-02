@@ -16,7 +16,7 @@ use myctx_types::{
 use strum::VariantArray;
 use url::Url;
 
-use crate::pages::{comma_separated, parse_tags_csv};
+use crate::pages::parse_tags_csv;
 use crate::routes::ConnectedAccountRouteTarget;
 
 /// Typed validation errors for connected account forms and setup drafts.
@@ -321,11 +321,12 @@ pub fn validate_paperless_url(raw: &str) -> Result<String, ConnectedAccountFormE
     Ok(trimmed.to_string())
 }
 
-pub(super) fn parse_folders_csv(raw: &str) -> Result<Vec<ImapFolder>, ImapFolderError> {
+pub(super) fn parse_folders(raw: &str) -> Result<Vec<ImapFolder>, ImapFolderError> {
     let mut seen = HashSet::new();
-    comma_separated(raw).try_fold(Vec::new(), |mut folders, name| {
-        let folder = ImapFolder::try_new(name)?;
-        if seen.insert(folder.clone()) {
+    raw.lines().try_fold(Vec::new(), |mut folders, name| {
+        if let Some(folder) = ImapFolder::try_optional(Some(name))?
+            && seen.insert(folder.clone())
+        {
             folders.push(folder);
         }
         Ok(folders)
@@ -343,7 +344,7 @@ pub struct ImapFormInput {
     pub tls_mode: ImapTlsModeWire,
     pub username: String,
     pub password: String,
-    pub folders_csv: String,
+    pub(super) folders_raw: String,
     pub default_tags_csv: String,
     pub rules: Vec<RuleRow>,
     pub only_matching_rules: bool,
@@ -366,7 +367,7 @@ impl fmt::Debug for ImapFormInput {
             .field("tls_mode", &self.tls_mode)
             .field("username", &self.username)
             .field("password", &"[REDACTED]")
-            .field("folders_csv", &self.folders_csv)
+            .field("folders_raw", &self.folders_raw)
             .field("default_tags_csv", &self.default_tags_csv)
             .field("rules", &self.rules)
             .field("only_matching_rules", &self.only_matching_rules)
@@ -448,7 +449,7 @@ pub fn build_imap_payload(
     })?;
 
     let mut folders =
-        parse_folders_csv(&input.folders_csv).map_err(ConnectedAccountFormError::InvalidFolder)?;
+        parse_folders(&input.folders_raw).map_err(ConnectedAccountFormError::InvalidFolder)?;
     if folders.is_empty() {
         folders
             .push(ImapFolder::try_new("INBOX").map_err(ConnectedAccountFormError::InvalidFolder)?);
@@ -625,7 +626,7 @@ mod tests {
     #[test]
     fn an_invalid_folder_is_not_dropped() {
         assert_eq!(
-            parse_folders_csv("INBOX, Bad\nName, Archive"),
+            parse_folders("INBOX\nBad\tName\nArchive"),
             Err(ImapFolderError::ControlCharacters)
         );
     }

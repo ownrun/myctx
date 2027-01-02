@@ -200,7 +200,7 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
         tls_mode: ImapTlsModeWire::Implicit,
         username: "alice@gmail.com".to_string(),
         password: "super-secret-app-password".to_string(),
-        folders_csv: String::new(),
+        folders_raw: String::new(),
         default_tags_csv: "Email, Work".to_string(),
         rules: vec![
             RuleRow {
@@ -269,12 +269,15 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     // Edit without connection change permits blank password.
     let mut edit_keep_pw = missing_pw;
     edit_keep_pw.is_edit = true;
-    edit_keep_pw.folders_csv = "inbox, Archive, archive, INBOX, Archive".to_string();
+    edit_keep_pw.folders_raw = "inbox\nArchive\narchive\nINBOX\nArchive\nTax, receipts".to_string();
     let edit = build_imap_payload(&edit_keep_pw)?;
     let ConnectedAccountForm::Imap { settings, .. } = edit.system else {
         anyhow::bail!("expected a mailbox");
     };
-    assert_eq!(settings.folders, vec!["INBOX", "Archive", "archive"]);
+    assert_eq!(
+        settings.folders,
+        vec!["INBOX", "Archive", "archive", "Tax, receipts"]
+    );
 
     // Edit WITH connection change requires password.
     let mut edit_host_changed = edit_keep_pw;

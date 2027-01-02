@@ -298,10 +298,14 @@ async fn settings_connected_accounts_fix_button_opens_edit_focuses_password_and_
     let page = env.new_page().await?;
     let src_id = ConnectedAccountUuid::parse("01950000-0000-7000-8000-00000000e101")?;
 
-    let mut connected_account =
-        mail_connected_account_view(src_id, "Personal Mail", vec!["INBOX"], |mail| {
+    let mut connected_account = mail_connected_account_view(
+        src_id,
+        "Personal Mail",
+        vec!["INBOX", "Tax, receipts", "Archive", "archive"],
+        |mail| {
             mail.host = "imap.gmail.com".to_string();
-        });
+        },
+    );
     connected_account.last_sync_at =
         Some(myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
     connected_account.consecutive_errors = 1;
@@ -334,6 +338,10 @@ async fn settings_connected_accounts_fix_button_opens_edit_focuses_password_and_
     page.get_by_text("Re-enter password because host, port, or TLS mode changed.")
         .wait_for()
         .await?;
+    assert_eq!(
+        page.locator("#src-folders").input_value().await?,
+        "INBOX\nTax, receipts\nArchive\narchive"
+    );
 
     page.close().await
 }
