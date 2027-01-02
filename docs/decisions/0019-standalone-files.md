@@ -230,7 +230,7 @@ stateDiagram-v2
     Trash --> InUse: Restore, if it was in use
     Trash --> Archived: Restore, if it was archived
     Trash --> Due: 30 days are over, or Delete now
-    Due --> [*]: Next run of myctx gc
+    Due --> [*]: Next clean-up
 ```
 
 - A record or one of its earlier versions can be deleted.
@@ -259,16 +259,7 @@ stateDiagram-v2
 2. Delete stored contents that nothing uses any more, with the same grace period as today. An upload
    always writes its contents again, so it never depends on an old copy that is about to go.
 
-**[0026](0026-clean-up-in-the-worker.md#4-worker-clean-up) proposes to change the next two paragraphs.** Then the worker cleans up.
-
-Today's rules refuse to remove the last owner of a document, and move it when a circle is taken away.
-So the first step is one function for the database owner. It removes a record with everything that
-belongs to it, and checks again that its days are over. `--dry-run` shows both steps. `gc-blobs`
-stays and does only the second one, so an old timer does not start to delete records.
-
-It runs once a day as the database owner, so neither the server nor the worker gets the right to
-delete. It must not run during a backup. On a host, a timer starts it. The Compose files get a
-service that does. If it does not run, the trash shows how many records are overdue, without their titles.
+**The [worker cleans up daily](0026-clean-up-in-the-worker.md#4-worker-clean-up).** The worker and `myctx gc` use the runtime login. PostgreSQL checks that the record is overdue before removing it and its shares. `--dry-run` estimates both steps. `gc-blobs` does only the second step. If clean-up does not run, the trash shows how many records are overdue without their titles.
 
 The console says what deleting cannot do: backups keep a copy until they expire, people and
 assistants may have copied it, and an import can bring it back. **A password that leaked must still
@@ -496,7 +487,7 @@ An upload in progress no longer needs a document.
 
 ### 2.8 Access rules
 
-The roles of the database stay: the server works as `myctx_user`, and PostgreSQL checks each row.
+The server switches to `myctx_request` for each person's transaction. PostgreSQL checks each row.
 **The rules for people stay too**: read, write or owner, given to a person or through a circle. They
 now look at the record itself, also for a file.
 
@@ -537,7 +528,7 @@ What changes for reading and deleting:
 | A file archived before someone got access | Hidden from them | Opens for them, as a document does today |
 | Archiving a file | Everybody who can write in its document | Only its owners, as for documents |
 | Earlier versions of a document | Rules of the change log | The same rule as for files |
-| Deleting rows for good | Nobody | Only the database owner, with `myctx gc` |
+| Deleting rows for good | Nobody | The worker or `myctx gc` through the purge function |
 
 Each rule gets a test that allows and one that denies. [Permissions](../permissions.md) changes in the
 same pull request.
@@ -633,7 +624,7 @@ or all of them can be ended there. The page of a record shows which of your assi
   history before and after, and that deleting leaves no copy.
 
 **Then everything in one pull request**: the tables and rules, the server, the console, the MCP tools,
-moving the fields, and the trash with `myctx gc` and its service in the Compose files. So there is one
+moving the fields, and the trash with `myctx gc`. So there is one
 upgrade, and no time in which half of the rules are old. With the old console, for example, Bob would
 keep the files of a document that is no longer shared with him, and nobody would notice.
 
@@ -817,8 +808,7 @@ The tables, the two layers and the upgrade work with made-up data. These details
   someone edit a sensitive record who can read it already does not ask again.
 - An import leaves out attachments that the assistant may not save, and says which.
 - Contents that a file no longer uses are deleted by the same daily run, not before it.
-- On Railway the clean-up empties only the trash. The files stay on the volume until someone
-  [deletes them by hand](../../self-hosting/installer/providers/railway/README.md#1-how-the-native-template-works).
+- On Railway the worker has access to the volume and cleans up files too.
 - If the key for the secret fields is lost, the owner of the database can
   [delete the fields](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/secrets.md#if-the-key-is-lost) before the upgrade.
 

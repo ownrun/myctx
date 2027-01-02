@@ -21,7 +21,7 @@ The settings of the server are in `config.toml`, but its secrets are not. Each o
 - **An error does not show a secret that is in its own field,** also if somebody forgot the quotes. If a secret is in the field of another setting, such as `dimensions`, the error can show it. The same is so for a token of embeddings or an S3 key that is a number of about 20 digits or more without quotes.
 - **What belongs to a person stays in the database.** People connect their mailboxes and other accounts while the server runs, and the logins are encrypted there. `[connectors]` has only the rules for the whole server.
 - **The main key stays outside.** The backup has `config.toml` and the database, and the main key opens what is encrypted in that database.
-- **The database owner has its own login.** `DATABASE_URL` and the passwords of the setup are not settings of the server. [0026](0026-clean-up-in-the-worker.md#database-addresses) proposes one database URL override for both logins.
+- **The database owner has its own login.** Keep owner credentials and setup passwords outside the server settings. [0026](0026-clean-up-in-the-worker.md#database-addresses) defines one process override for either login, `MYCTX_DATABASE_URL` or `MYCTX_DATABASE_URL_FILE`.
 
 **The next step is an encrypted part in this file,** which [0025](0025-key-from-outside.md) decides. Then the key for the database is in that part too. One file with everything in it is what makes that simple.
 

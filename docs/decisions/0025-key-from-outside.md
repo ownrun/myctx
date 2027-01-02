@@ -155,7 +155,7 @@ encrypted = """
 `myctx` opens the encrypted part only in memory. Inside is a list with the same names as the settings:
 
 ```toml
-server.db_url = "postgresql://myctx_mcp:made-up-password@db.example.com/context"
+server.db_url = "postgresql://myctx_runtime:made-up-password@db.example.com/context"
 server.database_key = "made-up-database-key"
 files.stores.photos.access_key_id = "made-up-id"
 files.stores.photos.secret_access_key = "made-up-secret"
@@ -170,7 +170,7 @@ So the server works as if each mark was the value from the list, and the file on
 ```toml
 [server]
 public_base_url = "https://ctx.example.com"
-db_url = "postgresql://myctx_mcp:made-up-password@db.example.com/context"
+db_url = "postgresql://myctx_runtime:made-up-password@db.example.com/context"
 database_key = "made-up-database-key"
 ```
 
@@ -213,7 +213,7 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 
 <a name="backup-without-main-key"></a>
 
-**The health check and `backup-manifest` need no main key.** They use only settings that are not encrypted. [0026](0026-clean-up-in-the-worker.md#53-a-backup-must-finish-before-it-can-be-selected) proposes how to coordinate an unattended backup when the database URL is encrypted.
+**The health check and `backup-manifest` need no main key.** They use only settings that are not encrypted. [0026](0026-clean-up-in-the-worker.md#53-a-backup-must-finish-before-it-can-be-selected) explains how to coordinate an unattended backup when the database URL is encrypted.
 
 <a name="commands"></a>
 
@@ -223,7 +223,7 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 
 ```sh
 # The main key is on your own machine, and the server gets it only for this command
-ssh -T server sudo -u myctx_mcp myctx doctor --key-file /dev/stdin < main.key
+ssh -T server sudo -u myctx_runtime myctx doctor --key-file /dev/stdin < main.key
 # With Docker
 ssh -T server docker compose run --rm -T myctx doctor --key-file /dev/stdin < main.key
 ```
@@ -231,7 +231,7 @@ ssh -T server docker compose run --rm -T myctx doctor --key-file /dev/stdin < ma
 - **The option names a file, never the key itself,** because other users can see the options of a running program.
 - **`--key-file` means the main key everywhere.** `myctx recover-blob` has this name today for the key file of a store. There only `--gen-file` stays, which it knows already. The old use fails and names the new one, because people need this command in an emergency.
 - **The command forgets the key when it ends.**
-- **The main key opens the config.** [0026](0026-clean-up-in-the-worker.md#database-addresses) proposes how to override the database URL for a command. The examples here use today's role names.
+- **The main key opens the config.** [0026](0026-clean-up-in-the-worker.md#database-addresses) explains how to override the database URL for a command.
 - **An upgrade that [encrypts older data](#move) needs the database key.** If it is in the encrypted config, the command needs the main key to open it.
 
 **The encryption protects, not the option.** Root can catch the key while a command runs. Somebody who took over the running myctx may be able to do that too. They have the secrets of the config already, but the key also opens older copies of it. So after such a case, replace it.
@@ -466,7 +466,7 @@ A new main key does not open older backups. So keep the old one as long as you k
 - **Sensitive records are off until a person proves that they can recover them.** They run one command with their copy of the main key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
 - **If the main key leaks together with a copy of the config,** all in the list has to change, and each encrypted store needs a new files key.
 - **In the third way, myctx stays down after a restart** until somebody sends the main key. Also after a crash.
-- **The daily clean-up moves to the worker,** because nobody is there each day to bring the key for a service of its own. 0019 refused that, and [0026](0026-clean-up-in-the-worker.md#4-worker-clean-up) proposes to change that. Until it is built, the third way has no clean-up.
+- **The daily clean-up moves to the worker,** because nobody is there each day to bring the key for a service of its own. [0026](0026-clean-up-in-the-worker.md#4-worker-clean-up) explains how it runs with the runtime login.
 - **The key keeper and the page for the restore key,** which 0019 proposes, wait for a new proposal.
 
 <a name="building"></a>
@@ -477,7 +477,7 @@ A new main key does not open older backups. So keep the old one as long as you k
 2. Waiting at `unlock_listen`, the transport key and the command that shows its public half. Tests cover a key that is not encrypted, one for another server, a server and a worker that make the transport key at the same time, and a backup without it.
 3. The database key, which is the data key of today. [Below](#move) is how it moves.
 4. The store keys, which is step 5 of 0024, also with `{ file = "..." }`. Each store seals its files key again, without the old main key and the restore key. A `legacy-read-only` store cannot do that. It keeps its old key until `myctx migrate-blobs` has moved its files.
-5. `--key-file` for all commands. The clean-up in the worker, after its own decision.
+5. `--key-file` for all commands.
 6. The [guide for a second machine](../operations/key-from-another-machine.md), which has its steps already, and the pages about containers, restoring, swap and the TPM. The page about backups says that the main key is not in them.
 
 <a name="move"></a>

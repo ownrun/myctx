@@ -1,6 +1,6 @@
 # Set up the database once, then leave the administrator out
 
-**Accepted.** `setup.sql` and bootstrap no longer call anything `context` owns, and owner commands require its login. Bootstrap logs in as the owner first, keeps no marker and sends hashed passwords. The server requires its exact schema. `setup.sql` is the one definition of the setup. `db check` and the server share [one access check](../../crates/myctx-schema/sql/check.sql). Verified remote connections are not built
+**Accepted.** `setup.sql` and bootstrap no longer call anything `myctx_owner` owns, and owner commands require its login. Bootstrap logs in as the owner first, keeps no marker and sends hashed passwords. The server requires its exact schema. `setup.sql` is the one definition of the setup. `db check` and the server share [one access check](../../crates/myctx-schema/sql/check.sql). Verified remote connections are not built
 
 ## 1. Context
 
@@ -22,23 +22,21 @@ Three things follow from this:
 
 ## 2. Decision
 
-**The administrator only works on an empty database.** The owner `context`
-does everything after that. The running server uses `myctx_mcp`, which owns
-nothing.
+**The administrator only works on an empty database.** The owner `myctx_owner` runs migrations and restores. The server and worker use `myctx_runtime`, which owns nothing.
 
 | Step | Login | When |
 | --- | --- | --- |
 | Create roles and extensions, set passwords, hand over the database | `postgres` | Once |
-| Migrate, grant, check and restore | `context` | Every release |
-| Serve | `myctx_mcp` | Always |
+| Migrate, grant, check and restore | `myctx_owner` | Every release |
+| Serve and run the worker | `myctx_runtime` | Always |
 
-[0026](0026-clean-up-in-the-worker.md#2-database-roles) proposes to rename the application roles and keep the same two logins.
+[0026](0026-clean-up-in-the-worker.md#2-database-roles) renames the application roles and keeps the same two logins.
 
 - **One definition.** `setup.sql` holds the roles, extensions, database owner
   and search path for every kind of installation. Running it again corrects
-  them. It pins its own `search_path` and calls nothing that `context` owns.
+  them. It pins its own `search_path` and calls nothing that `myctx_owner` owns.
 - **Real logins.** Owner commands require a session that logged in as
-  `context`. They refuse the administrator, also after `SET ROLE`.
+  `myctx_owner`. They refuse the administrator, also after `SET ROLE`.
 - **Bootstrap logs in as the owner first.** If that works, it migrates and
   checks, and the administrator never connects. If the login is refused and an
   administrator password is set, it sets up the database in one transaction,
