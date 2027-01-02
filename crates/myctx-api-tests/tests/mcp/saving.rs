@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
+use myctx_config::ExternalScope;
 use myctx_database::Database;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, assert_no_store_headers, json_arr, json_str,
@@ -479,6 +480,46 @@ pub async fn a_part_of_a_sensitive_text(env: &TestServer) -> Result<()> {
     for word in ["marigold", "snapdragon", "tulip"] {
         assert_eq!(tables_with(env, word).await?, [""; 0], "{word}");
     }
+    Ok(())
+}
+
+/// File scopes alone suffice. A partial edit opens only the description and seals the result again.
+pub async fn a_part_of_a_sensitive_file_description(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let id = add_file(env, "notes.txt", "text/plain", true).await?;
+    let path = format!("/api/content/records/{id}");
+    let initial = json!({"expected_revision": 1, "text": "Bring marigolds"});
+    alice
+        .req_status(Method::PATCH, &path, Some(initial), StatusCode::OK)
+        .await?;
+
+    let mut config = (*env.config).clone();
+    config.auth.external_as.required_scopes = vec![ExternalScope::try_new("vault:read")?];
+    let config = Arc::new(config);
+    let jwt = env.mint_jwt_with_scopes("rauthy-sub-alice", "vault:read vault:write")?;
+    let call =
+        async |tool: &str, args: Value| env.tool_on_replica(config.clone(), &jwt, tool, args).await;
+    let edit = replace(id, 2, "marigolds", "daffodils");
+    let denied = call("save_record", edit.clone()).await?;
+    assert_eq!(denied["error"]["code"], "APPROVAL_REQUIRED");
+    let ask = json!({"edit_ids": [id], "reason": "Update the list"});
+    let asked = call("create_approval_link", ask).await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+
+    let saved = call("save_record", edit).await?;
+    assert_eq!(saved["revision"], 3);
+    assert!(!saved.to_string().contains("daffodils"));
+    let read = call("get_record", json!({"id": id, "text_of": "description"})).await?;
+    assert_eq!(read["text"], "Bring daffodils");
+    let intact: bool = sqlx::query_scalar(
+        "SELECT count(*) = 3 AND count(DISTINCT checksum) = 1 AND bool_and(body = '' AND sealed IS NOT NULL)
+         FROM context.record_versions WHERE record_id = $1",
+    )
+    .bind(id.as_uuid())
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert!(intact, "expected three sealed versions of the same file");
+    assert_eq!(tables_with(env, "daffodils").await?, [""; 0]);
     Ok(())
 }
 

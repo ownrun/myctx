@@ -177,8 +177,10 @@ fn find_once<'a>(
         ));
     }
     let found = start..start + piece.text.len();
-    // Otherwise an accent after the piece would go to the letter before it.
-    if readable.text[found.end..].starts_with(continues_letter) {
+    // Do not split a letter at either end, even if it was already normalized and has no entry in `changed`.
+    if (start > 0 && piece.text.starts_with(continues_letter))
+        || readable.text[found.end..].starts_with(continues_letter)
+    {
         return Err(missing());
     }
     let (differs, new) = without_common_ends(old, new);
@@ -343,6 +345,8 @@ mod tests {
     #[case::starts_left_out("\u{e01}\u{200b}\u{e02}", "\u{200b}\u{e02}", "zero-width space")]
     #[case::nul("one", "o\0", "Entry 1 in `old_texts` must not contain NUL")]
     #[case::a_part_of_a_letter("x\u{a0}\u{301}", " ", "is not in")]
+    #[case::accent_after_composed_letter("\u{e9}\u{308}", "\u{308}", "is not in")]
+    #[case::accent_after_decomposed_letter("e\u{301}\u{308}", "\u{308}", "is not in")]
     #[case::a_letter_without_its_accent(
         "\u{440}\u{443}\u{43a}\u{430}\u{301} 5",
         "\u{440}\u{443}\u{43a}\u{430}",

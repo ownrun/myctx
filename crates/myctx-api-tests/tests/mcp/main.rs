@@ -87,6 +87,11 @@ async fn a_part_of_a_sensitive_text() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_part_of_a_sensitive_file_description() -> Result<()> {
+    with_server(async |env| saving::a_part_of_a_sensitive_file_description(env).await).await
+}
+
+#[tokio::test]
 async fn saving_sensitive_records() -> Result<()> {
     with_server(async |env| saving::sensitive_records_need_an_approval(env).await).await
 }
