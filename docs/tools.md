@@ -336,7 +336,7 @@ If the mail server does not say which folder is for drafts, nothing is saved and
 | --- | --- | --- | --- |
 | `items` | Yes | list of texts | One, or the mails of one thread as one document (max 25). |
 | `reason` | Yes | text | Why. |
-| `attachment_indices` | - | list of numbers | Only these, by `index`, of one mail. |
+| `attachment_indices` | - | list of numbers | Save only these attachments of one mail, by `index` (up to 64 entries). An empty list saves none. With `save_files: false`, omit the list or send an empty one. |
 | `link_note` | - | text | A note on the link to `link_to_id`. |
 | `link_relation` | - | text | The kind of that link. |
 | `link_to_id` | - | text | Document to link. |

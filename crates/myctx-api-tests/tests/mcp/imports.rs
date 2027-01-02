@@ -1184,9 +1184,12 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
         .await?;
     assert_eq!(imported["outcome"], "created");
     assert_eq!(imported["file_ids"], json!([]));
-    let mut none = import(101, json!([]));
+    // Use a different mail with a PDF so the assistant has to create its own copy.
+    let mut none = import(208, json!([]));
     none["save_files"] = json!(false);
-    env.tool_ok(&jwt, "import_connected_items", none).await?;
+    let imported = env.tool_ok(&jwt, "import_connected_items", none).await?;
+    assert_eq!(imported["outcome"], "created");
+    assert_eq!(imported["file_ids"], json!([]));
     let imported = env
         .tool_ok(&jwt, "import_connected_items", import(202, json!([])))
         .await?;

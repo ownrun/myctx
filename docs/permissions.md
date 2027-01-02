@@ -700,7 +700,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | [`search`](tools.md#search) in `mail` and `connected_files`, `get_connected_item` | `context:read`, and the account set to [Allow](#use-connected-accounts) |
 | `search_passwords`, `get_password` | `context:read`, and the account set to [Allow](#use-connected-accounts). For `get_password` also a click and the phone |
-| `import_connected_items` | `context:write`, and the account set to Allow. Attachments that it may not add are left out and named |
+| [`import_connected_items`](tools.md#import_connected_items) | `context:write`, and the account set to Allow. Attachments that it may not add are left out and named |
 | `manage_mail`, `save_mail_draft` | `context:write`, the level Edit, and the account set to [Allow](#use-connected-accounts). [More rules](#move-mails) |
 | `manage_connected_account` | `context:write`, and the account set to Allow, but not to prepare a new connection. To sync, also the level Edit, and `vault:write` if the connected account saves attachments |
 
