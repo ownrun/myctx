@@ -37,6 +37,11 @@ DO $$
 DECLARE
   status record;
 BEGIN
+  BEGIN
+    PERFORM mcp.database_key_status('1234567');
+    RAISE EXCEPTION 'accepted a short database key ID';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
   SELECT * INTO STRICT status FROM mcp.database_key_status('12345678');
   IF status.key_id <> '12345678' OR status.copy_proved OR status.sensitive THEN
     RAISE EXCEPTION 'wrong first key status';

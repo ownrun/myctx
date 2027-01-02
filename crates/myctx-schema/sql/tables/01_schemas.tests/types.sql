@@ -99,6 +99,8 @@ BEGIN
     'token_hash', ARRAY['\x' || repeat('00', 32)],
     ARRAY['', '\x' || repeat('00', 31), '\x' || repeat('00', 33)]
   ),
+  ('key_id', ARRAY['\x' || repeat('00', 8), '\x' || repeat('ff', 8)],
+    ARRAY['', '\x' || repeat('00', 7), '\x' || repeat('00', 9)]),
   ('sealed_value', ARRAY['\x02' || repeat('00', 48), '\x02' || repeat('ff', 60)],
     ARRAY['\x02' || repeat('00', 47), '\x03' || repeat('00', 48), '', repeat('readable ', 9)]),
   (

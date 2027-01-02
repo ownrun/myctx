@@ -8,3 +8,4 @@ END;
 $$;
 
 DROP TABLE mcp.database_key_id;
+DROP DOMAIN context.key_id;

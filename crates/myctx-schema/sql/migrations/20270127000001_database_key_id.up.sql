@@ -1,7 +1,9 @@
+CREATE DOMAIN context.key_id AS bytea CHECK (octet_length(value) = 8);
+
 -- Only the owner can record a proof or move an existing key out of mcp.database_key.
 CREATE TABLE mcp.database_key_id (
   singleton boolean DEFAULT true PRIMARY KEY CHECK (singleton),
-  key_id bytea NOT NULL CHECK (octet_length(key_id) = 8),
+  key_id context.key_id NOT NULL,
   copy_proved boolean DEFAULT false NOT NULL,
   -- Existing sensitive records stay enabled until the first proof.
   sensitive boolean DEFAULT false NOT NULL,

@@ -51,7 +51,7 @@ BEGIN
       IF FOUND THEN PERFORM mcp.require_database_key(candidate); END IF;
     END IF;
   END IF;
-  RETURN QUERY SELECT k.key_id, k.sensitive, k.copy_proved FROM mcp.database_key_id k;
+  RETURN QUERY SELECT k.key_id::bytea, k.sensitive, k.copy_proved FROM mcp.database_key_id k;
 END;
 $$;
 GRANT EXECUTE ON FUNCTION mcp.database_key_status(bytea) TO myctx_runtime;
