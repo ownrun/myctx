@@ -352,7 +352,8 @@ BEGIN
       RAISE EXCEPTION 'This assistant cannot ask to move mails to the trash' USING ERRCODE = '42501';
     END IF;
     PERFORM FROM ingest.connected_accounts c WHERE c.id = (p_action ->> 'connected_account_id')::uuid
-      AND c.kind = 'imap' AND c.enabled AND c.changes_explained_at IS NOT NULL AND p_revision BETWEEN c.requests_since AND c.updated_at
+      AND c.kind = 'imap' AND c.enabled AND c.changes_explained_at IS NOT NULL AND c.account_changes_explained_at IS NOT NULL
+      AND p_revision BETWEEN c.requests_since AND c.updated_at
     FOR NO KEY UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'mailbox changed' USING ERRCODE = 'P0002'; END IF;
   END IF;

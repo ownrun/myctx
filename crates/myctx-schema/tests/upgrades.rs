@@ -1130,7 +1130,8 @@ async fn new_names_for_connected_accounts_keep_every_row() -> Result<()> {
             let all = format!(
                 "SELECT string_agg(r::text, chr(10) ORDER BY r) FROM (
                    SELECT replace(replace(r::text, '{name}_id', 'ID'), 'use_{name}s', 'USE')::jsonb FROM (
-                     SELECT to_jsonb(t) - 'assistant_access' - 'changes_explained_at' FROM ingest.{name}s t UNION ALL SELECT to_jsonb(t) FROM ingest.password_lists t
+                     SELECT to_jsonb(t) - 'assistant_access' - 'changes_explained_at'
+                     - 'requests_since' - 'account_changes_explained_at' FROM ingest.{name}s t UNION ALL SELECT to_jsonb(t) FROM ingest.password_lists t
                      UNION ALL SELECT to_jsonb(t) FROM ingest.password_sign_ins t UNION ALL SELECT to_jsonb(t) FROM mcp.setup_drafts t
                      {switch}) AS t (r)) AS t (r)"
             );
@@ -1176,12 +1177,12 @@ async fn an_old_account_waits_until_the_person_knows_about_changes() -> Result<(
 
         let owner = connect_owner(db).await?;
         sqlx::query(add).bind("New").execute(&owner).await?;
-        let explained: Vec<(String, bool)> = sqlx::query_as(
-            "SELECT name::text, changes_explained_at IS NOT NULL FROM ingest.connected_accounts ORDER BY name",
+        let explained: Vec<(String, bool, bool)> = sqlx::query_as(
+            "SELECT name::text, changes_explained_at IS NOT NULL, account_changes_explained_at IS NOT NULL FROM ingest.connected_accounts ORDER BY name",
         )
         .fetch_all(&owner)
         .await?;
-        assert_eq!(explained, [("New".to_owned(), true), ("Old".to_owned(), false)]);
+        assert_eq!(explained, [("New".to_owned(), true, true), ("Old".to_owned(), false, false)]);
 
         let refuses = async |action: &str, why: &str| {
             sqlx::query(
@@ -1196,6 +1197,7 @@ async fn an_old_account_waits_until_the_person_knows_about_changes() -> Result<(
             sqlx::raw_sql("DELETE FROM ingest.mail_changes").execute(&owner).await?;
             anyhow::Ok(())
         };
+        refuses("delete", "mail deletion requests or actions").await?;
         refuses("draft", "have saved drafts").await?;
         refuses("archive", "has moved mails").await?;
         cmd_revert(&owner, &before).await?;

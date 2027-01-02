@@ -166,6 +166,7 @@ INSERT INTO allowed VALUES
   ('context.explain_mail_changes(uuid)'),
   ('context.check_mail_change(uuid)'),
   ('context.begin_mail_changes(uuid,text,uuid[],text[],uuid[],bytea[],integer)'),
+  ('context.explain_account_changes(uuid)'), ('context.check_mail_delete(uuid)'),
   ('context.ask_mail_delete(uuid,timestamp with time zone,text[],text,uuid,bytea,text)'),
   ('context.claim_mail_delete(uuid,uuid[],bytea[],text[],integer,uuid[])'),
   ('context.mail_delete_answer(uuid)'),
