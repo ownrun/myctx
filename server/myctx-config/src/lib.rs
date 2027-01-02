@@ -48,7 +48,6 @@ pub use files::{
 };
 pub use limits::{FreshAuthTtl, InitialMessages, PollInterval, PoolConnections, RequestTimeout};
 use myctx_net_guard::Host;
-use myctx_types::StoreName;
 pub use myctx_types::{DbRole, Username};
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
 use reading::parse_toml;
@@ -324,24 +323,30 @@ impl Config {
     pub fn load_from_env() -> Result<Self> {
         refuse_old_variables()?;
         let raw = Self::read_raw()?;
-        Self::resolve(raw, |files| {
+        Self::resolve(raw, true, |files| {
             RuntimeSecrets::load_from_env_for_stores(&files.encrypted_stores())
         })
     }
 
     pub fn from_toml_and_secrets(toml_str: &str, secrets: RuntimeSecrets) -> Result<Self> {
         let raw: RawConfig = parse_toml(toml_str).context("failed to parse config.toml")?;
-        Self::resolve(raw, |_| Ok(secrets))
+        Self::resolve(raw, true, |_| Ok(secrets))
     }
 
     fn resolve(
         raw: RawConfig,
+        require_identities: bool,
         load_secrets: impl FnOnce(&FilesConfig) -> Result<RuntimeSecrets>,
     ) -> Result<Self> {
         let server = resolve_raw_server(raw.server)?;
         let auth = resolve_raw_auth(raw.auth)?;
         let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
-        let secrets = load_secrets(&files)?;
+        let secrets = if require_identities {
+            load_secrets(&files)?
+        } else {
+            // Garbage collection needs the stores but never opens private keys.
+            RuntimeSecrets::default()
+        };
         let cfg = Self {
             server,
             auth,
@@ -352,12 +357,11 @@ impl Config {
             quotas: raw.quotas,
             secrets,
         };
-        cfg.validate(true, None)?;
+        cfg.validate(require_identities)?;
         Ok(cfg)
     }
 
-    /// `target_store` is the only store that needs its private keys. Without it, all of them do.
-    fn validate(&self, require_identities: bool, target_store: Option<&StoreName>) -> Result<()> {
+    fn validate(&self, require_identities: bool) -> Result<()> {
         let connections = self.server.db_max_connections.into_inner();
         let file_connections = self.server.db_file_pool_connections.into_inner();
         if connections.saturating_add(file_connections) > 20 {
@@ -376,11 +380,6 @@ impl Config {
 
         if require_identities {
             self.files.encrypted_stores().into_keys().try_for_each(|name| {
-                if let Some(filter) = target_store
-                    && &name != filter
-                {
-                    return anyhow::Ok(());
-                }
                 if self.secrets.store_identities(&name).is_none() {
                     let upper = name.env_suffix();
                     anyhow::bail!(

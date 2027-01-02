@@ -1705,7 +1705,6 @@ default_store = "my_gc"
         let gc_missing_store_cfg = Config::from_toml_for_blobs_cli_with_env(
             &gc_only_toml,
             false,
-            Some(&gc_name),
             |_| None,
         )?;
         let uncfg_err = run_gc_blobs_with_options(
@@ -1732,7 +1731,7 @@ default_store = "my_gc"
 
         // 3b. Build a truly identity-FREE Config with ALL stores declared (`myb2`, `my_r2`, `my_gc`)
         //     AND deliberately point `*_IDENTITIES_FILE` at a nonexistent/unreadable path ->
-        //     proves `load_for_blobs_cli(..., false, Some(&gc_name))` NEVER opens age identity files!
+        //     proves `load_for_blobs_cli(false)` NEVER opens age identity files!
         let gc_full_cli_toml = format!(
             r#"
 [server]
@@ -1760,7 +1759,6 @@ default_store = "my_gc"
         let gc_identity_free_cfg = Config::from_toml_for_blobs_cli_with_env(
             &gc_full_cli_toml,
             false,
-            Some(&gc_name),
             |v| match v {
                 "MYCTX_STORE_MY_GC_IDENTITIES_FILE" => {
                     Some("/nonexistent/unreadable-by-gc.key".to_string())

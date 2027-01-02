@@ -2,7 +2,6 @@ use anyhow::{Context, Result};
 use myctx_types::StoreName;
 use serde::Deserialize;
 
-use crate::auth::resolve_raw_auth;
 use crate::embeddings::{EmbeddingsConfig, RawEmbeddingsConfig, resolve_raw_embeddings};
 use crate::files::{
     EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig,
@@ -11,8 +10,7 @@ use crate::files::{
 };
 use crate::old_variables::refuse_old_variables;
 use crate::secrets::{RuntimeSecrets, find_all_store_identities, find_store_identities};
-use crate::server::resolve_raw_server;
-use crate::{Config, RawConfig, one_table};
+use crate::{Config, RawConfig};
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawFilesOnlyConfig {
@@ -279,63 +277,38 @@ impl Config {
             .into_s3(store_name)
     }
 
-    /// Load configuration + store secrets for offline blob administration CLIs (`gc-blobs`,
-    /// `migrate-blobs`, `verify-blobs --all-stores`) without requiring OAuth signing keys or
-    /// `server.db_url`.
-    ///
-    /// - When `require_identities == false` (`gc-blobs`), `age` private identities are NOT
-    ///   required (preserving least-privilege identity-free orphan sweeping).
-    /// - When `target_store` is `Some(name)`, only the private keys of that store are read
-    ///   (while full `[files.stores]` namespace validation still runs across all configured stores).
-    pub fn load_for_blobs_cli(
-        require_identities: bool,
-        target_store: Option<&StoreName>,
-    ) -> Result<Self> {
+    /// Load the full settings for offline blob commands. Migration and verification need the
+    /// identities of all encrypted stores. Garbage collection needs none, even for one store.
+    pub fn load_for_blobs_cli(require_identities: bool) -> Result<Self> {
         refuse_old_variables()?;
-        let raw = Self::read_raw()?;
-        Self::for_blobs_cli(raw, require_identities, target_store, |k| {
+        Self::for_blobs_cli(Self::read_raw()?, require_identities, |k| {
             std::env::var(k).ok()
         })
     }
 
-    /// Pure/testable loader for offline blob administration CLIs (no OAuth signing key required).
+    /// Read the same settings from text with a caller-provided environment.
     pub fn from_toml_for_blobs_cli_with_env(
         toml_str: &str,
         require_identities: bool,
-        target_store: Option<&StoreName>,
         lookup_var: impl Fn(&str) -> Option<String>,
     ) -> Result<Self> {
         let raw = crate::parse_toml(toml_str).context("failed to parse config.toml")?;
-        Self::for_blobs_cli(raw, require_identities, target_store, lookup_var)
+        Self::for_blobs_cli(raw, require_identities, lookup_var)
     }
 
     fn for_blobs_cli(
         raw: RawConfig,
         require_identities: bool,
-        target_store: Option<&StoreName>,
         lookup_var: impl Fn(&str) -> Option<String>,
     ) -> Result<Self> {
-        let server = resolve_raw_server(raw.server)?;
-        let auth = resolve_raw_auth(raw.auth)?;
-        let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
-        let mut secrets = RuntimeSecrets::default();
-        // `gc` runs without the private keys, so nobody has to give it the right to read them.
-        if require_identities {
-            let mut stores = files.encrypted_stores();
-            stores.retain(|name, _| target_store.is_none_or(|target| name == target));
-            secrets.store_identities = find_all_store_identities(&stores, &lookup_var)?;
-        }
-        let cfg = Self {
-            server,
-            auth,
-            files,
-            connectors: one_table(raw.connectors, raw.plugins, raw.sources)?,
-            worker: raw.worker,
-            embeddings: resolve_raw_embeddings(raw.embeddings)?,
-            quotas: raw.quotas,
-            secrets,
-        };
-        cfg.validate(require_identities, target_store)?;
-        Ok(cfg)
+        Self::resolve(raw, require_identities, |files| {
+            Ok(RuntimeSecrets {
+                store_identities: find_all_store_identities(
+                    &files.encrypted_stores(),
+                    &lookup_var,
+                )?,
+                ..Default::default()
+            })
+        })
     }
 }
