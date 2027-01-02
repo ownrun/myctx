@@ -650,6 +650,7 @@ pub fn question_view(id: QuestionUuid, record_ids: [RecordUuid; 3]) -> Result<Qu
         answer_until: future_expiry(600),
         records,
         change: None,
+        mail_delete: None,
         password: None,
         allowed: false,
     })

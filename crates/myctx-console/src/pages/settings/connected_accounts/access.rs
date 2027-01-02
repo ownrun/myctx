@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use myctx_console_api::connected_accounts::ConnectedAccountView;
 use myctx_types::{AccountAccess, AgentId, ConnectorKind};
 
-use super::model::BusyAction;
+use crate::pages::settings::connected_accounts::model::BusyAction;
 use crate::systems::access_label;
 use crate::ui::{RadioLine, SectionHead};
 
@@ -45,7 +45,7 @@ pub(super) fn NewForAssistants(on_shown: Callback<()>) -> impl IntoView {
     view! {
         <p class="security-note" role="note">
             <strong>"New: "</strong>
-            "Assistants with the level Edit that may use this mailbox can now also move mails to the archive and back, and save drafts. They do not ask each time, and they cannot send a mail. You see each move and draft under What assistants did, and can move the mails back there. If you do not want that, choose another setting below."
+            "Assistants with the level Edit that may use this mailbox can now also move mails to the archive and back, and save drafts. They do not ask each time, and they cannot send a mail. Moving mail to the trash needs your click each time. You see moves and drafts under What assistants did, and can move archived mails back there. If you do not want that, choose another setting below."
         </p>
     }
 }

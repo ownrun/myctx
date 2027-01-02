@@ -2,11 +2,12 @@ use myctx_console_api::access::{
     AccessChangedResponse, ActionsQuery, ActionsResponse, AgentApprovalsQuery,
     AgentApprovalsResponse, AgentLimitsRequest, AgentNameRequest, AgentRecordsQuery,
     AgentRecordsView, AgentView, AnswerQuestionRequest, AnswerQuestionResponse,
-    ChangeAccessRequest, CircleEnvelope, CirclesListQuery, CirclesListResponse,
-    ConfirmCircleRequest, CreateCircleRequest, EndedApprovalsResponse, InactiveAgentView,
-    InviteCircleMemberRequest, LeaveRecordsRequest, MoveRecordsRequest, MovedBackResponse,
-    NewAgentDefaults, OpenQuestionView, OptionalReasonRequest, QuestionView, RecordAgentView,
-    RecordReadView, RemoveCircleMemberResponse, SetRoleRequest, UpdateCircleRequest,
+    ApproveMailDeleteRequest, ChangeAccessRequest, CircleEnvelope, CirclesListQuery,
+    CirclesListResponse, ConfirmCircleRequest, CreateCircleRequest, EndedApprovalsResponse,
+    InactiveAgentView, InviteCircleMemberRequest, LeaveRecordsRequest, MoveRecordsRequest,
+    MovedBackResponse, NewAgentDefaults, OpenQuestionView, OptionalReasonRequest, QuestionView,
+    RecordAgentView, RecordReadView, RemoveCircleMemberResponse, SetRoleRequest,
+    UpdateCircleRequest,
 };
 use myctx_console_api::connected_accounts::PasswordRequestView;
 use myctx_console_api::endpoint::EmptyJson;
@@ -15,12 +16,12 @@ use myctx_types::{
     AgentId, AgentName, AuditReason, CallUuid, CircleName, QuestionUuid, RecordUuid, Username,
 };
 
-use super::request::{ApiRequest, RouteGroup};
-use super::{ApiCall, ConsoleApi};
+use crate::api::request::{ApiRequest, RouteGroup};
+use crate::api::{ApiCall, ConsoleApi};
 
 impl ConsoleApi {
     /// Each of these is for one or several records, all or none. The error can have a question of the server, see
-    /// [`ApiClientError::to_confirm`](super::ApiClientError::to_confirm).
+    /// [`ApiClientError::to_confirm`](crate::api::ApiClientError::to_confirm).
     pub fn share_records(&self, req: &ChangeAccessRequest) -> ApiCall<AccessChangedResponse> {
         self.call(ApiRequest::send(endpoints::SHARE_RECORDS, (), req))
     }
@@ -66,6 +67,16 @@ impl ConsoleApi {
         req: &AnswerQuestionRequest,
     ) -> ApiCall<AnswerQuestionResponse> {
         self.call(ApiRequest::send(endpoints::ANSWER_QUESTION, id, req))
+    }
+
+    pub(crate) fn approve_mail_delete(
+        &self,
+        id: QuestionUuid,
+        req: &ApproveMailDeleteRequest,
+    ) -> ApiCall<EmptyJson> {
+        self.call(
+            ApiRequest::send(endpoints::APPROVE_MAIL_DELETE, id, req).route_group(RouteGroup::Slow),
+        )
     }
 
     /// The words that the phone shows too.

@@ -134,6 +134,7 @@ pub fn question_view(row: approvals::Question) -> QuestionView {
             })
             .collect(),
         change: None,
+        mail_delete: None,
         password: None,
         allowed: false,
     }
@@ -206,8 +207,25 @@ fn file_left_out_view(left: FileLeftOut) -> FileLeftOutView {
 }
 
 pub fn request_view(request: OpenRequest) -> Result<QuestionView, ServiceError> {
-    let (row, password) = match request {
-        OpenRequest::Change(row) => (row, None),
+    let (row, password, mail_delete) = match request {
+        OpenRequest::Change(row) => (row, None, None),
+        OpenRequest::DeleteMail(row, asked) => {
+            let mail_delete = wire::MailDeleteView {
+                connected_account: asked.connected_account,
+                seen: asked.seen,
+                mails: asked
+                    .mails
+                    .into_iter()
+                    .map(|mail| wire::MailToDeleteView {
+                        folder: mail.folder,
+                        sender: mail.sender,
+                        subject: mail.subject,
+                        date: mail.date,
+                    })
+                    .collect(),
+            };
+            (row, None, Some(mail_delete))
+        }
         OpenRequest::Secret(row, secret) => {
             let password = AskedPasswordView {
                 connected_account: secret.connected_account_name.into_inner(),
@@ -216,16 +234,17 @@ pub fn request_view(request: OpenRequest) -> Result<QuestionView, ServiceError> 
                 key: secret.key,
                 label: secret.label,
             };
-            (row, Some(password))
+            (row, Some(password), None)
         }
         OpenRequest::SecretGone(mut row) => {
             row.problem = Some("The item changed since the assistant asked, the list of your password manager does not have it any more, or Bitwarden asks for your master password before it shows it. The assistant has to ask again. If you deny this, it cannot ask about this item for a day.".into());
-            (row, None)
+            (row, None, None)
         }
     };
     let change = match row.change {
-        Some(change) => change_view(change)?,
-        None => ChangeView {
+        _ if mail_delete.is_some() => None,
+        Some(change) => Some(change_view(change)?),
+        None => Some(ChangeView {
             title: "This cannot be done any more".into(),
             reason: None,
             records: Vec::new(),
@@ -234,7 +253,7 @@ pub fn request_view(request: OpenRequest) -> Result<QuestionView, ServiceError> 
             })],
             lasting: Vec::new(),
             seen: None,
-        },
+        }),
     };
     Ok(QuestionView {
         id: row.id,
@@ -248,7 +267,8 @@ pub fn request_view(request: OpenRequest) -> Result<QuestionView, ServiceError> 
         asked_at: row.asked_at,
         answer_until: row.answer_until,
         records: Vec::new(),
-        change: Some(change),
+        change,
+        mail_delete,
         password,
         allowed: row.allowed,
     })

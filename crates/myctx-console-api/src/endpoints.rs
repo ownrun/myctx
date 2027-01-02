@@ -110,6 +110,9 @@ endpoints! {
     pub const ANSWER_QUESTION:
         Endpoint<QuestionUuid, (), AnswerQuestionRequest, AnswerQuestionResponse> =
         Endpoint::post("/api/questions/{id}");
+    pub const APPROVE_MAIL_DELETE:
+        Endpoint<QuestionUuid, (), ApproveMailDeleteRequest, EmptyJson> =
+        Endpoint::post("/api/questions/{id}/trash");
     /// After the person allowed a secret of a password manager. Works again until the assistant got it.
     pub const ASK_PHONE_FOR_PASSWORD:
         Endpoint<QuestionUuid, (), EmptyJson, PasswordRequestView> =
