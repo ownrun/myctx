@@ -1,4 +1,4 @@
-//! Moves mails in the mailbox itself, to the archive and back.
+//! Moves mails in the mailbox itself. Only a separate, approved request can move them to the trash.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -70,16 +70,10 @@ impl ConnectedAccountSyncEngine {
         time: Duration,
     ) -> Result<Vec<ChangedMail>, ConnectedAccountError> {
         let deadline = Instant::now() + time;
-        if MailAction::from(action).asks_first() && !auth.caller.scopes().is_console_full() {
+        if MailAction::from(action).asks_first() {
             return Err(ConnectedAccountError::PersonRequired);
         }
-        let (id, places) = open_items_of_one_account(items, MAX_CHANGED_MAILS)?;
-        let twice = |(at, item)| places.iter().skip(at + 1).any(|other| other == item);
-        if places.iter().enumerate().any(twice) {
-            return Err(ConnectedAccountError::invalid(
-                "An item is in `items` twice.",
-            ));
-        }
+        let (id, places) = places_to_move(items)?;
         let (account, _, login) = self.open_connected_account(auth, id).await?;
         let mailbox = self.connections.systems.mail(account.kind).ok_or_else(|| {
             ConnectedAccountError::invalid("Only mails can move to the archive and back.")
@@ -90,12 +84,11 @@ impl ConnectedAccountSyncEngine {
             .iter()
             .map(|item| mailbox.key(id, item))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut archived = match action {
-            MoveAction::Archive => Vec::new(),
-            MoveAction::Unarchive => {
-                let known: Vec<_> = keys.iter().flatten().map(|key| key.as_str()).collect();
-                archived_mails(&self.pools, &self.keys, &auth.caller, id, &known).await?
-            }
+        let mut archived = if action == MoveAction::Unarchive {
+            let known: Vec<_> = keys.iter().flatten().map(|key| key.as_str()).collect();
+            archived_mails(&self.pools, &self.keys, &auth.caller, id, &known).await?
+        } else {
+            Vec::new()
         };
         let (mails, mut undone): (Vec<_>, Vec<_>) = places
             .iter()
@@ -252,6 +245,16 @@ impl ConnectedAccountSyncEngine {
         )
         .await?;
         let moved = move_mails(&plans).await;
+        Ok(self.finish_moves(auth, id, changes, moved).await)
+    }
+
+    pub(super) async fn finish_moves(
+        &self,
+        auth: &AuthUser,
+        id: ConnectedAccountUuid,
+        changes: Vec<MailChange<MovedMail<ItemRef>>>,
+        moved: Vec<Moved>,
+    ) -> Vec<ChangedMail> {
         self.invalidate_feed_cache(auth.caller.user_id());
 
         let (saved, results): (Vec<_>, Vec<_>) = changes
@@ -266,8 +269,21 @@ impl ConnectedAccountSyncEngine {
         if let Err(error) = end_mail_changes(&self.pools, &self.keys, &auth.caller, &saved).await {
             tracing::error!(connected_account_id = %id, %error, "the results of moved mails were not saved");
         }
-        Ok(results)
+        results
     }
+}
+
+pub(super) fn places_to_move(
+    items: &[ConnectedAccountItem],
+) -> Result<(ConnectedAccountUuid, Vec<ItemRef>), ConnectedAccountError> {
+    let (id, places) = open_items_of_one_account(items, MAX_CHANGED_MAILS)?;
+    let twice = |(at, item)| places.iter().skip(at + 1).any(|other| other == item);
+    if places.iter().enumerate().any(twice) {
+        return Err(ConnectedAccountError::invalid(
+            "An item is in `items` twice.",
+        ));
+    }
+    Ok((id, places))
 }
 
 /// What to save of a mail and what to answer, now that the mail server has answered or not.
