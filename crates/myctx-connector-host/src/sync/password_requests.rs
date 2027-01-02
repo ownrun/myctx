@@ -78,7 +78,6 @@ pub async fn open_request(
     let secret = still_listed(sync, caller, asked).await?;
     if secret.is_none() {
         request.change = None;
-        request.problem = Some("The item changed since the assistant asked, the list of your password manager does not have it any more, or Bitwarden asks for your master password before it shows it. The assistant has to ask again. If you deny this, it cannot ask about this item for a day.".into());
     }
     Ok(Some((request, secret)))
 }

@@ -10,6 +10,7 @@ use myctx_console_api::access::{
 };
 use myctx_database::ServiceError;
 use myctx_database::access::actions::{Action, ActionRecord};
+use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::sharing::{CannotSee, FileLeftOut, RecordName};
 use myctx_database::access::{DocumentCircleRow, DocumentMemberRow, agents, approvals};
 use myctx_database::changes::{AccessChanged, Change, Request};
@@ -215,9 +216,16 @@ pub fn request_view(
             title: "This cannot be done any more".into(),
             reason: None,
             records: Vec::new(),
-            effects: vec![row.problem.unwrap_or_else(|| {
-                "Something changed since the assistant asked. Maybe it is done already. Deny it to close it.".into()
-            })],
+            effects: vec![match (&row.action, &secret) {
+                (AssistantAction::ShowPassword(_), None) => {
+                    "The item changed since the assistant asked, the list of your password manager does not have it any more, \
+                     or Bitwarden asks for your master password before it shows it. The assistant has to ask again. \
+                     If you deny this, it cannot ask about this item for a day.".into()
+                }
+                _ => row.problem.unwrap_or_else(|| {
+                    "Something changed since the assistant asked. Maybe it is done already. Deny it to close it.".into()
+                }),
+            }],
             lasting: Vec::new(),
             seen: None,
         },
