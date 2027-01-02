@@ -13,7 +13,7 @@ use myctx_api_tests::with_configured_server;
 use myctx_embeddings::{EmbeddingDimensions, EmbeddingProvider, Endpoint, ModelName};
 use myctx_test_database::{begin_role_tx, enroll_embeddings};
 use myctx_test_server::fixtures::{TestServer, WebClient, json_str};
-use myctx_types::FILE_EXTRACTOR_VERSION;
+use myctx_types::{FILE_EXTRACTOR_VERSION, RecordUuid};
 use serde_json::{Value, json};
 use sqlx::{Executor as _, PgPool};
 use tokio::net::TcpListener;
@@ -223,13 +223,14 @@ async fn load(env: &TestServer, model: &str, docs: i32) -> Result<()> {
     sqlx::query(
         "SELECT set_config('bench.docs',$1,true),set_config('bench.reader',$2,true),
                 set_config('bench.other',$3,true),set_config('bench.model',$4,true),
-                set_config('bench.extractor',$5,true)",
+                set_config('bench.extractor',$5,true),set_config('bench.sealed',encode($6,'hex'),true)",
     )
     .bind(docs.to_string())
     .bind(env.bob_id.as_uuid().to_string())
     .bind(env.kid_id.as_uuid().to_string())
     .bind(model)
     .bind(FILE_EXTRACTOR_VERSION.to_string())
+    .bind(env.keys.seal_text(RecordUuid::now_v7(), &"Survey".parse()?)?.into_inner())
     .execute(&mut *tx)
     .await?;
     tx.execute("RESET ROLE").await?;

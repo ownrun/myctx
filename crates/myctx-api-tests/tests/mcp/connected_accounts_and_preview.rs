@@ -1351,7 +1351,8 @@ async fn check_accounts_that_do_not_open(env: &TestServer) -> Result<()> {
             "Password must be re-entered",
         ),
         (
-            "login = '\\x02' || decode(repeat('00', 48), 'hex')",
+            // Damage the login without changing the registered key ID.
+            "login = substr(login::bytea, 1, octet_length(login::bytea) - 1)",
             "Unable to decrypt",
         ),
     ] {

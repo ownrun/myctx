@@ -21,10 +21,54 @@ mod trash;
 
 use anyhow::Result;
 use myctx_api_tests::{with_configured_server, with_server};
+use myctx_connector_api::Login;
 use myctx_database::Caller;
+use myctx_database::connected_accounts::logins::LoginBinding;
 use myctx_test_server::fixtures::{TestServer, json_str};
-use myctx_types::EffectiveScopes;
+use myctx_types::{ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, EffectiveScopes};
 use serde_json::json;
+use uuid::Uuid;
+
+/// These accounts only give imported records their external keys. No sync runs.
+async fn imported_account(
+    env: &TestServer,
+    name: &str,
+    kind: ConnectorKind,
+    endpoint: &str,
+    config: serde_json::Value,
+) -> Result<Uuid> {
+    let id = ConnectedAccountUuid::now_v7();
+    let binding = LoginBinding::new(
+        id,
+        env.alice_id,
+        &ConnectedAccountEndpoint::of(kind, endpoint),
+    );
+    let login = binding.seal(&env.keys, Login::of(&json!({}))?.as_ref())?;
+    sqlx::query(
+        "INSERT INTO ingest.connected_accounts (id, owner_user_id, name, kind, config, login)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(id.as_uuid())
+    .bind(env.alice_id.as_uuid())
+    .bind(name)
+    .bind(kind.as_str())
+    .bind(config)
+    .bind(login.as_bytes())
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    Ok(id.into_uuid())
+}
+
+async fn imported_mailbox(env: &TestServer) -> Result<Uuid> {
+    imported_account(
+        env,
+        "Mail",
+        ConnectorKind::Imap,
+        "imap.example.com:993:implicit",
+        json!({}),
+    )
+    .await
+}
 
 #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
 fn alice_with(env: &TestServer, scopes: EffectiveScopes) -> Caller {
