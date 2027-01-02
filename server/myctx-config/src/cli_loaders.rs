@@ -41,17 +41,24 @@ fn into_encrypted_bootstrap(bundle: EncryptedStoreCliConfig) -> EncryptedStoreBo
     }
 }
 
+/// For a command that needs no other table.
+fn read_files_table() -> Result<RawFilesConfig> {
+    refuse_old_variables()?;
+    let config = Config::read_config_toml()?;
+    let raw: RawFilesOnlyConfig = crate::parse_toml(&config.contents)
+        .with_context(|| format!("failed to parse [files] from {}", config.source))?;
+    config.refuse_open_secret(raw.files.has_secret())?;
+    Ok(raw.files)
+}
+
 impl Config {
     fn load_encrypted_store(
         store_name: &StoreName,
         opts: EncryptedStoreLoadOpts,
     ) -> Result<EncryptedStoreCliConfig> {
-        refuse_old_variables()?;
-        let config = Self::read_config_toml()?;
-        let raw: RawFilesOnlyConfig = crate::parse_toml(&config.contents)
-            .with_context(|| format!("failed to parse [files] from {}", config.source))?;
-        config.refuse_open_secret(raw.files.has_secret())?;
-        Self::encrypted_store(raw.files, store_name, opts, |k| std::env::var(k).ok())
+        Self::encrypted_store(read_files_table()?, store_name, opts, |k| {
+            std::env::var(k).ok()
+        })
     }
 
     fn from_toml_for_encrypted_store_with_env(
@@ -138,8 +145,7 @@ impl Config {
     /// Load a local store (`LocalPlaintext` or `LocalEncrypted`) in bootstrap mode for `myctx local-qualify --store <name>`.
     /// Works pre-init and post-init without DB URLs, OAuth signing keys or `age` identities.
     pub fn load_for_local_qualify(store_name: &StoreName) -> Result<LocalStoreQualifyConfig> {
-        let toml_str = Self::read_config_toml()?.contents;
-        Self::from_toml_for_local_qualify(&toml_str, store_name)
+        Self::store_for_local_qualify(read_files_table()?, store_name)
     }
 
     /// Pure/testable loader for `local-qualify --store <name>`.
@@ -149,7 +155,14 @@ impl Config {
     ) -> Result<LocalStoreQualifyConfig> {
         let raw: RawFilesOnlyConfig =
             crate::parse_toml(toml_str).context("failed to parse [files] in config.toml")?;
-        let files = resolve_raw_files(raw.files, FilesValidationMode::Bootstrap)?;
+        Self::store_for_local_qualify(raw.files, store_name)
+    }
+
+    fn store_for_local_qualify(
+        raw: RawFilesConfig,
+        store_name: &StoreName,
+    ) -> Result<LocalStoreQualifyConfig> {
+        let files = resolve_raw_files(raw, FilesValidationMode::Bootstrap)?;
         let (blob_dir, is_encrypted) = match files.store(store_name) {
             Some(StoreConfig::LocalPlaintext(local)) => (local.blob_dir.clone(), false),
             Some(StoreConfig::LocalEncrypted(local)) => (local.blob_dir.clone(), true),
@@ -244,14 +257,18 @@ impl Config {
     /// Works pre-init (bootstrap mode), post-init, and on `legacy-read-only` stores without
     /// requiring DB URLs, OAuth signing keys, or `age` private identities.
     pub fn load_for_s3_qualify(store_name: &StoreName) -> Result<S3StoreConfig> {
-        let opts = EncryptedStoreLoadOpts {
-            files_mode: FilesValidationMode::Bootstrap,
-            require_pq_writable: false,
-            load_identities: false,
-        };
-        Self::load_encrypted_store(store_name, opts)?
-            .target
-            .into_s3(store_name)
+        let files = resolve_raw_files(read_files_table()?, FilesValidationMode::Bootstrap)?;
+        match files.store(store_name) {
+            Some(StoreConfig::S3Encrypted(s3)) => Ok((**s3).clone()),
+            Some(StoreConfig::LocalPlaintext(_) | StoreConfig::LocalEncrypted(_)) => {
+                anyhow::bail!(
+                    "store {store_name:?} is configured as type = \"local\"; use `myctx local-qualify --store {store_name}` instead"
+                );
+            }
+            None => {
+                anyhow::bail!("store {store_name:?} is not configured in [files.stores]");
+            }
+        }
     }
 
     /// Load a strictly validated S3 store configuration + credentials WITHOUT reading any `age`

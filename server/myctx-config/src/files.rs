@@ -542,9 +542,9 @@ fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -
                 "{label}.endpoint uses insecure http://; set allow_insecure_http = true ONLY for private LAN/loopback deployments"
             );
         }
-        other => {
+        _ => {
             anyhow::bail!(
-                "{label}.endpoint must use https:// (or http:// with allow_insecure_http = true), got {other:?}"
+                "{label}.endpoint must use https:// (or http:// with allow_insecure_http = true)"
             );
         }
     }
@@ -792,20 +792,20 @@ fn validate_store_encryption(
         );
     }
 
-    let store_id =
-        match raw.store_id {
-            Some(raw_id) => {
-                let trimmed = raw_id.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(StoreId::parse(trimmed).with_context(|| {
-                        format!("invalid {label}.encryption.store_id: {trimmed:?}")
-                    })?)
-                }
+    let store_id = match raw.store_id {
+        Some(raw_id) => {
+            let trimmed = raw_id.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(
+                    StoreId::parse(trimmed)
+                        .with_context(|| format!("invalid {label}.encryption.store_id"))?,
+                )
             }
-            None => None,
-        };
+        }
+        None => None,
+    };
 
     let mut generations = Vec::with_capacity(raw.generations.len());
     let mut seen_gen_ids = HashSet::with_capacity(raw.generations.len());
@@ -1008,12 +1008,12 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                         let canonical_endpoint =
                             canonicalize_s3_endpoint(&endpoint, allow_insecure_http, &label)?;
                         let region = S3Region::try_new(&region)
-                            .with_context(|| format!("invalid {label}.region: {region:?}"))?;
+                            .with_context(|| format!("invalid {label}.region"))?;
                         let bucket = S3Bucket::try_new(&bucket)
-                            .with_context(|| format!("invalid {label}.bucket: {bucket:?}"))?;
+                            .with_context(|| format!("invalid {label}.bucket"))?;
                         let prefix = match prefix {
                             Some(p) => S3Prefix::try_new(&p)
-                                .with_context(|| format!("invalid {label}.prefix: {p:?}"))?,
+                                .with_context(|| format!("invalid {label}.prefix"))?,
                             None => S3Prefix::default(),
                         };
                         let invalid = |setting: &str| format!("invalid {label}.{setting}");
@@ -1116,10 +1116,9 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
 
     let default_store = match raw.default_store {
         Some(raw_default) => {
-            let parsed = StoreName::try_new(&raw_default)
-                .with_context(|| format!("invalid files.default_store: {raw_default:?}"))?;
+            let parsed = StoreName::try_new(&raw_default).context("invalid files.default_store")?;
             if !stores.contains_key(&parsed) {
-                anyhow::bail!("files.default_store {parsed:?} is not configured in [files.stores]");
+                anyhow::bail!("files.default_store is not the name of a store in [files.stores]");
             }
             parsed
         }

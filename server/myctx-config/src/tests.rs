@@ -313,7 +313,7 @@ fn a_wrong_secret_for_introspection_is_refused(
     refused_without_the_secret(auth_with("", &format!("{INTROSPECT}{setting}")), reason)
 }
 
-fn refused_without_the_secret(loaded: Result<AuthConfig>, reason: &str) -> Result<()> {
+fn refused_without_the_secret<T>(loaded: Result<T>, reason: &str) -> Result<()> {
     let error = loaded.err().context("it was accepted")?;
     let shown = format!("{error:#}");
     assert!(shown.contains(reason), "{shown}");
@@ -322,6 +322,95 @@ fn refused_without_the_secret(loaded: Result<AuthConfig>, reason: &str) -> Resul
         "{shown}"
     );
     Ok(())
+}
+
+/// Somebody can put a secret into the wrong line, and logs are often open to more people than the config.
+#[rstest]
+#[case("", "id = 'DEMO!'", "invalid auth.provider.id")]
+#[case(
+    "",
+    "scopes = ['openid', 'DEMO key']",
+    "invalid auth.provider.scopes, entry 2"
+)]
+#[case("", "groups_claim = 'DEMO key'", "invalid auth.provider.groups_claim")]
+#[case(
+    "",
+    "allowed_groups = ['family', \"DEMO\\u0007\"]",
+    "invalid auth.provider.allowed_groups, entry 2"
+)]
+#[case(
+    "",
+    "[auth.external_as]\nprovider = 'DEMO!'",
+    "invalid auth.external_as.provider"
+)]
+#[case(
+    "",
+    "[auth.external_as]\nprovider = 'demo7341'",
+    "auth.external_as.provider does not match the id"
+)]
+#[case(
+    "",
+    "[auth.external_as]\nscopes_supported = ['openid', 'DEMO']",
+    "invalid auth.external_as.scopes_supported, entry 2"
+)]
+#[case(
+    "",
+    "[auth.external_as]\nrequired_scopes = ['DEMO']",
+    "invalid auth.external_as.required_scopes, entry 1"
+)]
+#[case(
+    "",
+    "[auth.external_as]\ndefault_scopes = ['sources:read', 'DEMO']",
+    "invalid auth.external_as.default_scopes, entry 2"
+)]
+#[case("", "[files]\ndefault_store = 'DEMO!'", "invalid files.default_store")]
+#[case(
+    "",
+    "[files]\ndefault_store = 'demo7341'",
+    "files.default_store is not the name of a store"
+)]
+#[case("mcp_request_timeout = 'DEMO'", "", "invalid duration")]
+#[case("mcp_request_timeout = '5m DEMO'", "", "invalid duration")]
+fn a_secret_in_the_wrong_setting_is_not_shown(
+    #[case] server: &str,
+    #[case] provider_and_sections: &str,
+    #[case] reason: &str,
+) -> Result<()> {
+    let toml = format!(
+        r#"
+[server]
+public_base_url = "https://ctx.example.com"
+{server}
+[auth.provider]
+issuer = "https://id.example.com"
+client_id = "myctx"
+{provider_and_sections}
+"#
+    );
+    let loaded = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default());
+    refused_without_the_secret(loaded, reason)
+}
+
+#[rstest]
+#[case("\"us-west-004\"", "invalid files.stores.myb2.region")]
+#[case("\"bkt\"", "invalid files.stores.myb2.bucket")]
+#[case("\"prod\"", "invalid files.stores.myb2.prefix")]
+#[case(
+    "\"https://s3.example.com\"",
+    "files.stores.myb2.endpoint must use https://"
+)]
+fn a_secret_in_the_wrong_setting_of_a_store_is_not_shown(
+    #[case] from: &str,
+    #[case] reason: &str,
+) -> Result<()> {
+    refused_without_the_secret(s3_store_changed(from, "\"DEMO7341://a?b\""), reason)
+}
+
+#[test]
+fn a_name_has_characters_and_not_bytes() -> Result<()> {
+    let load = |length| auth_with(&format!("display_name = '{}'", "é".repeat(length)), "");
+    load(64)?;
+    refused_without_the_secret(load(65), "must have at most 64 characters")
 }
 
 #[test]
@@ -2601,6 +2690,14 @@ fn a_setting_of_the_server_has_a_limit(
         assert!(error.contains(text), "{error}");
         Ok(())
     })
+}
+
+#[test]
+fn a_session_ends_at_the_latest_with_its_sign_in() -> Result<()> {
+    let error = refusal("[auth.sessions]\nidle_ttl = '30d'\nabsolute_ttl = '7d'")?;
+    let text = "auth.sessions.idle_ttl must be at most absolute_ttl, which is 7d, not 30d";
+    assert!(error.contains(text), "{error}");
+    Ok(())
 }
 
 #[test]

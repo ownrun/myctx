@@ -14,9 +14,9 @@ pub fn parse_config_duration(raw: &str) -> Result<Duration> {
     if trimmed.is_empty() {
         anyhow::bail!("duration must not be empty");
     }
-    let span: Span = trimmed.parse().with_context(|| {
-        format!(
-            "invalid duration {raw:?} (expected e.g. \"500ms\", \"30s\", \"5m\", \"24h\", \"7d\", or ISO 8601 \"PT5M\")"
+    let span: Span = trimmed.parse().map_err(|_quotes_the_entry| {
+        anyhow::anyhow!(
+            "invalid duration (expected e.g. \"500ms\", \"30s\", \"5m\", \"24h\", \"7d\", or ISO 8601 \"PT5M\")"
         )
     })?;
     if span.is_negative() {

@@ -80,6 +80,70 @@ recipients = ["{recipient}"]
     Ok(())
 }
 
+/// The folder itself needs no secret, but the file with its name can have some.
+#[test]
+fn a_check_of_a_folder_reads_the_config_like_other_commands() -> Result<()> {
+    let dir = TestTempDir::new("cli-local-qualify")?;
+    let config = dir.join("config.toml");
+    let recipient = age::pq::Identity::generate().to_public();
+    fs::write(
+        &config,
+        format!(
+            r#"
+[files.stores.local]
+type = "local"
+blob_dir = "{}"
+
+[files.stores.remote]
+type = "s3"
+access_key_id = "DEMO-id"
+secret_access_key = "DEMO-secret"
+endpoint = "https://s3.example.com"
+bucket = "probe-bucket"
+region = "us-east-1"
+
+[files.stores.remote.encryption]
+mode = "encrypted"
+recipient_policy = "pq-required"
+recipients = ["{recipient}"]
+"#,
+            dir.join("blobs").display()
+        ),
+    )?;
+    let run = |mode, command: &str, store: &str, variables: &[(&str, &str)]| {
+        fs::set_permissions(&config, fs::Permissions::from_mode(mode))?;
+        let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+            .env_clear()
+            .env("MYCTX_CONFIG", &config)
+            .envs(variables.iter().copied())
+            .current_dir(dir.path())
+            .args([command, "--store", store])
+            .output()?;
+        anyhow::Ok((output.status.success(), format!("{output:?}")))
+    };
+    let old = [("MYCTX_S3_ACCESS_KEY_ID", "DEMO-key")];
+    [
+        run(0o644, "local-qualify", "local", &[])?,
+        run(0o600, "local-qualify", "local", &old)?,
+        run(0o600, "local-qualify", "remote", &[])?,
+        run(0o600, "s3-qualify", "local", &[])?,
+    ]
+    .iter()
+    .zip([
+        "everybody on this machine can use the file (mode 0644)",
+        "MYCTX_S3_ACCESS_KEY_ID is no longer read",
+        "use `myctx s3-qualify --store remote` instead",
+        "use `myctx local-qualify --store local` instead",
+    ])
+    .for_each(|((passed, shown), reason)| {
+        assert!(!passed && shown.contains(reason), "{shown}");
+        assert!(!shown.contains("DEMO"), "{shown}");
+    });
+    let (passed, shown) = run(0o600, "local-qualify", "local", &[])?;
+    assert!(passed, "{shown}");
+    Ok(())
+}
+
 /// Somebody may take `DATABASE_URL_FILE` for the address itself.
 #[test]
 fn an_address_in_place_of_its_file_is_not_shown() -> Result<()> {

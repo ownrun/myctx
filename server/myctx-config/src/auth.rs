@@ -14,7 +14,9 @@ use crate::defaults::{
     default_session_absolute_ttl, default_session_eligibility_recheck_ttl,
     default_session_fresh_auth_ttl, default_session_idle_ttl,
 };
-use crate::limits::{EligibilityRecheckTtl, FreshAuthTtl, SessionAbsoluteTtl, SessionIdleTtl};
+use crate::limits::{
+    EligibilityRecheckTtl, FreshAuthTtl, SessionAbsoluteTtl, SessionIdleTtl, readable,
+};
 use crate::secrets::SecretSetting;
 
 /// Default OIDC provider identifier used for single-provider `[auth.provider]` configs.
@@ -302,8 +304,7 @@ fn validate_and_build_oidc_provider(
         }
         None => DEFAULT_OIDC_PROVIDER_ID.to_string(),
     };
-    let id = OidcProviderId::try_new(&raw_id)
-        .with_context(|| format!("invalid {label}.id: {raw_id:?}"))?;
+    let id = OidcProviderId::try_new(&raw_id).with_context(|| format!("invalid {label}.id"))?;
 
     let issuer =
         OidcIssuer::try_new(&raw.issuer).with_context(|| format!("invalid {label}.issuer"))?;
@@ -361,7 +362,7 @@ fn validate_and_build_oidc_provider(
 
     let mut normalized_scopes = Vec::with_capacity(raw.scopes.len());
     let mut seen_scopes = HashSet::new();
-    raw.scopes.iter().try_for_each(|scope| {
+    raw.scopes.iter().zip(1..).try_for_each(|(scope, entry)| {
         let trimmed = scope.trim();
         if trimmed.is_empty()
             || trimmed.len() > 64
@@ -369,7 +370,7 @@ fn validate_and_build_oidc_provider(
                 .bytes()
                 .all(|b| (0x21..=0x7E).contains(&b) && b != b'"' && b != b'\\')
         {
-            anyhow::bail!("invalid {label}.scopes entry: {scope:?}");
+            anyhow::bail!("invalid {label}.scopes, entry {entry}");
         }
         if seen_scopes.insert(trimmed.to_string()) {
             normalized_scopes.push(trimmed.to_string());
@@ -381,8 +382,10 @@ fn validate_and_build_oidc_provider(
     }
 
     let trimmed_display = raw.display_name.trim().to_string();
-    if trimmed_display.len() > 64 || trimmed_display.chars().any(char::is_control) {
-        anyhow::bail!("{label}.display_name must be <= 64 chars without control characters");
+    if trimmed_display.chars().count() > 64 || trimmed_display.chars().any(char::is_control) {
+        anyhow::bail!(
+            "{label}.display_name must have at most 64 characters, and no control characters"
+        );
     }
     let display_name = if trimmed_display.is_empty() {
         default_oidc_display_name()
@@ -400,7 +403,7 @@ fn validate_and_build_oidc_provider(
                 || trimmed.ends_with('.')
                 || trimmed.contains("..")
             {
-                anyhow::bail!("invalid {label}.groups_claim: {raw_claim:?}");
+                anyhow::bail!("invalid {label}.groups_claim");
             }
             trimmed.to_string()
         }
@@ -409,16 +412,19 @@ fn validate_and_build_oidc_provider(
 
     let mut allowed_groups = Vec::with_capacity(raw.allowed_groups.len());
     let mut seen_groups = HashSet::new();
-    raw.allowed_groups.iter().try_for_each(|raw_group| {
-        let trimmed = raw_group.trim();
-        if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
-            anyhow::bail!("invalid {label}.allowed_groups entry: {raw_group:?}");
-        }
-        if seen_groups.insert(trimmed.to_string()) {
-            allowed_groups.push(trimmed.to_string());
-        }
-        anyhow::Ok(())
-    })?;
+    raw.allowed_groups
+        .iter()
+        .zip(1..)
+        .try_for_each(|(raw_group, entry)| {
+            let trimmed = raw_group.trim();
+            if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+                anyhow::bail!("invalid {label}.allowed_groups, entry {entry}");
+            }
+            if seen_groups.insert(trimmed.to_string()) {
+                allowed_groups.push(trimmed.to_string());
+            }
+            anyhow::Ok(())
+        })?;
 
     match raw.registration {
         ProviderRegistrationMode::Group => {
@@ -498,7 +504,7 @@ fn is_public_consumer_issuer(canonical_issuer: &str) -> bool {
 fn validate_external_as_scope_list(raw_scopes: &[String], label: &str) -> Result<Vec<String>> {
     let mut normalized = Vec::with_capacity(raw_scopes.len());
     let mut seen = HashSet::new();
-    raw_scopes.iter().try_for_each(|scope| {
+    raw_scopes.iter().zip(1..).try_for_each(|(scope, entry)| {
         let trimmed = scope.trim();
         if trimmed == AuthScope::ConsoleFull.as_str() {
             anyhow::bail!("{label} must never include internal-only scope \"console:full\"");
@@ -508,7 +514,7 @@ fn validate_external_as_scope_list(raw_scopes: &[String], label: &str) -> Result
             && !AuthScope::is_old_connected_account_scope(trimmed)
         {
             anyhow::bail!(
-                "invalid {label} entry {scope:?}: must be a canonical external scope (context:read, context:write, sharing:write, vault:read, vault:write) or OIDC protocol scope (openid, profile, email, groups, offline_access)"
+                "invalid {label}, entry {entry}: must be a canonical external scope (context:read, context:write, sharing:write, vault:read, vault:write) or OIDC protocol scope (openid, profile, email, groups, offline_access)"
             );
         }
         if seen.insert(trimmed.to_string()) {
@@ -528,13 +534,14 @@ fn validate_external_as_default_scopes(raw_scopes: &[String]) -> Result<Effectiv
     }
     let (old, scopes): (Vec<_>, Vec<_>) = raw_scopes
         .iter()
-        .partition(|scope| AuthScope::is_old_connected_account_scope(scope));
+        .zip(1..)
+        .partition(|(scope, _)| AuthScope::is_old_connected_account_scope(scope));
     if !old.is_empty() {
         tracing::warn!(
             "auth.external_as.default_scopes: sources:read and sources:write are ignored. A person decides on the page of a connected account what assistants may do with it"
         );
     }
-    let parsed = scopes.into_iter().map(|scope| {
+    let parsed = scopes.into_iter().map(|(scope, entry)| {
         let trimmed = scope.trim();
         if trimmed == AuthScope::ConsoleFull.as_str() {
             anyhow::bail!(
@@ -543,7 +550,7 @@ fn validate_external_as_default_scopes(raw_scopes: &[String]) -> Result<Effectiv
         }
         let Some(canonical) = AuthScope::parse_external(trimmed) else {
             anyhow::bail!(
-                "invalid auth.external_as.default_scopes entry {scope:?}: must be a canonical external capability scope (context:read, context:write, sharing:write, vault:read, vault:write)"
+                "invalid auth.external_as.default_scopes, entry {entry}: must be a canonical external capability scope (context:read, context:write, sharing:write, vault:read, vault:write)"
             );
         };
         Ok(canonical)
@@ -558,14 +565,14 @@ fn validate_and_build_external_as(
 ) -> Result<ExternalAsConfig> {
     let provider = match raw.provider {
         Some(raw_id) => {
-            let parsed_id = OidcProviderId::try_new(&raw_id)
-                .with_context(|| format!("invalid auth.external_as.provider: {raw_id:?}"))?;
+            let parsed_id =
+                OidcProviderId::try_new(&raw_id).context("invalid auth.external_as.provider")?;
             providers
                 .iter()
                 .find(|p| p.id == parsed_id)
                 .ok_or_else(|| {
                     anyhow::anyhow!(
-                        "auth.external_as.provider {parsed_id:?} does not match any configured OIDC provider"
+                        "auth.external_as.provider does not match the id of any configured OIDC provider"
                     )
                 })?
         }
@@ -678,13 +685,18 @@ fn validate_sessions_config(sessions: SessionsConfig) -> Result<SessionsConfig> 
     [
         ("idle_ttl", sessions.idle_ttl.into_inner()),
         ("fresh_auth_ttl", sessions.fresh_auth_ttl.into_inner()),
-        ("eligibility_recheck_ttl", sessions.eligibility_recheck_ttl.into_inner()),
+        (
+            "eligibility_recheck_ttl",
+            sessions.eligibility_recheck_ttl.into_inner(),
+        ),
     ]
     .into_iter()
     .try_for_each(|(name, ttl)| {
         anyhow::ensure!(
             ttl <= absolute_ttl,
-            "auth.sessions.{name} ({ttl:?}) must be <= auth.sessions.absolute_ttl ({absolute_ttl:?})"
+            "auth.sessions.{name} must be at most absolute_ttl, which is {}, not {}",
+            readable(&absolute_ttl),
+            readable(&ttl)
         );
         Ok(())
     })?;
