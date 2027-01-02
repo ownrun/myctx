@@ -1347,3 +1347,76 @@ async fn nobody_can_tick_more_files_than_one_request_takes() -> Result<()> {
     assert_eq!(sent[0]["expected_revisions"], json!(expected));
     page.close().await
 }
+
+/// Without the list of circles and people, the person types the names.
+#[tokio::test]
+async fn an_owner_changes_a_circle_and_shares_with_typed_names() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc = shared_household_doc(
+        RecordUuid::parse(DOC)?,
+        RecordUuid::parse(POLICY)?,
+        RecordUuid::parse(CODES)?,
+    )?;
+    open_access(&env, &page, &doc).await?;
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let keep = Arc::clone(&sent);
+    page.route(ACCESS, move |req| {
+        let keep = Arc::clone(&keep);
+        async move {
+            let Ok(body) = req.post_data_json() else {
+                return RouteAction::Abort;
+            };
+            let what = ["member", "circle", "role"].map(|key| body[key].clone());
+            keep.lock().await.push((req.method, what));
+            RouteAction::json(access_changed(Vec::new()))
+        }
+    })
+    .await?;
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+
+    button("Access cap for circle family").click().await?;
+    page.get_by_role("option", Some(NameMatch::contains("Read-only cap")))
+        .click()
+        .await?;
+    page.get_by_text("Updated circle access.")
+        .wait_for()
+        .await?;
+    button("Unlink").click().await?;
+    page.get_by_role("dialog", None)
+        .get_by_role("button", Some(NameMatch::exact("Unlink")))
+        .click()
+        .await?;
+    page.get_by_text("Unlinked circle.").wait_for().await?;
+
+    page.route("**/api/circles*", |_| async {
+        RouteAction::json_status(503, api_error("Not now."))
+    })
+    .await?;
+    page.reload().await?;
+    page.get_by_text("Could not load circles. People with access through circles may be missing.")
+        .wait_for()
+        .await?;
+    page.get_by_label("Username to add").fill("dave").await?;
+    button("Add").click().await?;
+    page.get_by_text("Member added.").wait_for().await?;
+    page.get_by_label("Circle name to link")
+        .fill("cabin")
+        .await?;
+    button("Link").click().await?;
+    page.get_by_text("Circle linked.").wait_for().await?;
+
+    let call = |method: &str, member: Value, circle: Value, role: Value| {
+        (method.to_string(), [member, circle, role])
+    };
+    assert_eq!(
+        *sent.lock().await,
+        [
+            call("PUT", Value::Null, json!("family"), json!("read")),
+            call("DELETE", Value::Null, json!("family"), Value::Null),
+            call("POST", json!("dave"), Value::Null, json!("read")),
+            call("POST", Value::Null, json!("cabin"), json!("write")),
+        ]
+    );
+    page.close().await
+}
