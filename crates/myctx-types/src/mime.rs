@@ -2,25 +2,13 @@ use nutype::nutype;
 
 use crate::storage::{UploadFilename, UploadFilenameError};
 
-/// Strict 6-type allowlist permitted for `Content-Disposition: inline` previews.
-/// Every other MIME type (including `text/plain`, `text/html`, `image/svg+xml`,
-/// `application/octet-stream`) MUST be forced to `attachment` + sandboxed CSP.
-pub const INLINE_PREVIEW_MIMES: &[&str] = &[
-    "application/pdf",
-    "image/jpeg",
-    "image/png",
-    "image/gif",
-    "image/webp",
-    "image/heic",
-];
-
-/// Result of magic-byte sniffing against the strict 6-format upload allowlist.
+/// The MIME type recognized from the first bytes of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SniffedMime {
     pub mime: &'static str,
 }
 
-/// Sniff the first >=12 bytes of a file against the strict safe allowlist (PDF, JPEG, PNG, GIF, WebP, HEIC).
+/// Read up to the first 12 bytes of a file to recognize its type.
 /// Returns `None` for HTML, SVG, scripts, ZIPs, executables, or unknown formats.
 pub fn sniff_mime(head: &[u8]) -> Option<SniffedMime> {
     if head.len() >= 5 && &head[0..5] == b"%PDF-" {
@@ -49,9 +37,16 @@ pub fn sniff_mime(head: &[u8]) -> Option<SniffedMime> {
     None
 }
 
-/// Returns `true` ONLY for the 6 safe binary preview types (`PDF`, `JPEG`, `PNG`, `GIF`, `WebP`, `HEIC`).
-/// Everything else (`text/plain`, `text/html`, `image/svg+xml`, etc.) MUST be forced to `attachment`.
+/// May the browser display this type inline? Send other types as sandboxed attachments.
 pub fn is_inline_preview_allowed(mime_type: &str) -> bool {
+    const INLINE_PREVIEW_MIMES: &[&str] = &[
+        "application/pdf",
+        "image/jpeg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+        "image/heic",
+    ];
     let normalized = mime_type.trim().to_ascii_lowercase();
     INLINE_PREVIEW_MIMES.contains(&normalized.as_str())
 }
@@ -133,7 +128,7 @@ impl MimeType {
 }
 
 /// Default file extension for fallback filenames when user input is empty or invalid.
-pub fn default_extension_for_mime(mime_type: &str) -> &'static str {
+fn default_extension_for_mime(mime_type: &str) -> &'static str {
     match mime_type.trim().to_ascii_lowercase().as_str() {
         "application/pdf" => ".pdf",
         "image/jpeg" => ".jpg",
@@ -238,7 +233,7 @@ mod tests {
         #[case] name: &str,
         #[case] mime: &str,
         #[case] expected: &str,
-    ) -> Result<(), UploadFilenameError> {
+    ) -> anyhow::Result<()> {
         assert_eq!(UploadFilename::for_contents(name, mime)?.as_str(), expected);
         Ok(())
     }
@@ -270,6 +265,7 @@ mod tests {
     #[case::png("image/png", true)]
     #[case::gif("image/gif", true)]
     #[case::webp("image/webp", true)]
+    #[case::heic(" image/heic ", true)]
     #[case::rejects_text_plain("text/plain", false)]
     #[case::rejects_text_html("text/html", false)]
     #[case::rejects_svg("image/svg+xml", false)]
@@ -290,6 +286,7 @@ mod tests {
     #[case::turned_around("invoice\u{202E}fdp.\u{202D}exe", "application/pdf", "invoicefdp.exe")]
     #[case::dot_only_fallback_png("   ...  ", "image/png", "upload.png")]
     #[case::empty_fallback_pdf("", "application/pdf", "upload.pdf")]
+    #[case::unknown_fallback("", "application/zip", "upload.bin")]
     #[case::preserves_unicode(
         "загранпаспорт 2026.pdf",
         "application/pdf",
@@ -352,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn upload_filename_validates_the_final_unicode_basename() -> Result<(), UploadFilenameError> {
+    fn upload_filename_validates_the_final_unicode_basename() -> anyhow::Result<()> {
         let stem = "界".repeat(UploadFilename::MAX_CHARS - 4);
         let full = format!("{stem}.pdf");
         assert_eq!(
