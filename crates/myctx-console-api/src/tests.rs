@@ -85,7 +85,7 @@ fn connected_account_debug_redacts_sensitive_fields() -> TestResult {
 }
 
 #[test]
-fn documents_keep_the_text_private_in_logs_and_send_only_key_changes() -> anyhow::Result<()> {
+fn documents_keep_the_text_private_in_logs_and_send_only_key_changes() -> TestResult {
     let note = serde_json::json!({"title": "Plans", "text": "call on Friday"});
     let new: crate::records::CreateDocumentRequest = serde_json::from_value(note)?;
     assert!(!format!("{new:?}").contains("call on Friday"));
