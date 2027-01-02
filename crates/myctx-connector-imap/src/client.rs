@@ -26,8 +26,7 @@ use crate::moves::{
 };
 use crate::place::{ImapMessageFetchRef, ImapUid, ImapUidValidity};
 use crate::search::{
-    ImapSearchRequest, ImapSearchResult, build_imap_search_query, request_has_non_ascii_term,
-    search_hits,
+    ImapSearchRequest, ImapSearchResult, build_imap_search_query, has_non_ascii_term, search_hits,
 };
 use crate::settings::ImapCursor;
 
@@ -297,8 +296,7 @@ impl ImapTransport for LiveImapTransport {
                 None => ImapFolder::parse_or_inbox("").map_err(ValidationError::from)?,
             };
             let limit = req.limit.clamp(1, Query::MAX_LIMIT);
-            // This also refuses a wrong search before it connects.
-            let has_non_ascii = request_has_non_ascii_term(req)?;
+            let has_non_ascii = has_non_ascii_term(req);
 
             let mut session = connect_and_login_app(cfg, creds, allowed_private_hosts).await?;
 

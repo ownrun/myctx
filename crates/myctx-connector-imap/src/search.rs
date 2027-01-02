@@ -4,11 +4,9 @@ use std::collections::HashSet;
 
 use jiff::civil::Date;
 use myctx_connector_api::ConnectorError;
-use myctx_types::ImapFolder;
+use myctx_types::{ImapFolder, SearchTerm};
 
 use crate::place::{ImapUid, ImapUidValidity};
-
-const MAX_SEARCH_TERM_CHARS: usize = 500;
 
 /// Read-only on-demand IMAP search criteria.
 #[derive(Debug, Clone, Default)]
@@ -16,9 +14,9 @@ pub struct ImapSearchRequest {
     /// Mailbox folder to open read-only via `EXAMINE` (defaults to `"INBOX"` when `None`).
     pub folder: Option<ImapFolder>,
     /// Full-text search (`IMAP TEXT`).
-    pub query: Option<String>,
+    pub query: Option<SearchTerm>,
     /// Sender filter (`IMAP FROM`).
-    pub from: Option<String>,
+    pub from: Option<SearchTerm>,
     /// Inclusive lower date bound (`IMAP SINCE DD-Mon-YYYY`).
     pub since: Option<Date>,
     /// Exclusive upper date bound (`IMAP BEFORE DD-Mon-YYYY`).
@@ -48,8 +46,8 @@ pub struct ImapSearchResult {
 }
 
 /// Build an injection-proof RFC 3501 IMAP `UID SEARCH` criteria string from `ImapSearchRequest`.
-/// Rejects CR, LF, NUL, and all Unicode control characters; escapes ASCII strings as quoted
-/// strings and non-ASCII UTF-8 strings via `CHARSET UTF-8` + non-synchronizing literals.
+/// A [`SearchTerm`] has no control characters such as CR and LF. ASCII terms become quoted strings, others need
+/// `CHARSET UTF-8` and non-synchronizing literals.
 pub(crate) fn build_imap_search_query(
     req: &ImapSearchRequest,
     supports_utf8_literal: bool,
@@ -57,23 +55,17 @@ pub(crate) fn build_imap_search_query(
     let mut parts: Vec<String> = Vec::new();
     let mut needs_utf8_charset = false;
 
-    [
-        ("FROM", "from", req.from.as_deref()),
-        ("TEXT", "query", req.query.as_deref()),
-    ]
-    .into_iter()
-    .try_for_each(|(keyword, label, opt)| {
-        if let Some(raw) = opt
-            && let Some(term) = validate_search_term(label, raw)?
-        {
+    [("FROM", &req.from), ("TEXT", &req.query)]
+        .into_iter()
+        .filter_map(|(keyword, term)| Some((keyword, term.as_ref()?)))
+        .try_for_each(|(keyword, term)| {
             if !term.is_ascii() {
                 needs_utf8_charset = true;
             }
             let encoded = encode_imap_search_string(term, supports_utf8_literal)?;
             parts.push(format!("{keyword} {encoded}"));
-        }
-        Ok::<_, ConnectorError>(())
-    })?;
+            Ok::<_, ConnectorError>(())
+        })?;
 
     if let Some(since) = req.since {
         parts.push(format!("SINCE {}", format_imap_date(since)));
@@ -92,36 +84,11 @@ pub(crate) fn build_imap_search_query(
     }
 }
 
-/// Checks all terms, also after one that is not ASCII.
-pub(crate) fn request_has_non_ascii_term(req: &ImapSearchRequest) -> Result<bool, ConnectorError> {
-    [
-        ("query", req.query.as_deref()),
-        ("from", req.from.as_deref()),
-    ]
-    .into_iter()
-    .filter_map(|(label, opt)| Some((label, opt?)))
-    .try_fold(false, |found, (label, raw)| {
-        let term = validate_search_term(label, raw)?;
-        Ok(found || term.is_some_and(|term| !term.is_ascii()))
-    })
-}
-
-fn validate_search_term<'a>(label: &str, raw: &'a str) -> Result<Option<&'a str>, ConnectorError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.chars().count() > MAX_SEARCH_TERM_CHARS {
-        return Err(ConnectorError::Invalid(format!(
-            "IMAP search {label} exceeds maximum length of {MAX_SEARCH_TERM_CHARS} characters."
-        )));
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err(ConnectorError::Invalid(format!(
-            "IMAP search {label} must not contain CR, LF, NUL, or control characters."
-        )));
-    }
-    Ok(Some(trimmed))
+pub(crate) fn has_non_ascii_term(req: &ImapSearchRequest) -> bool {
+    [&req.query, &req.from]
+        .into_iter()
+        .flatten()
+        .any(|term| !term.is_ascii())
 }
 
 pub(crate) fn encode_imap_search_string(
@@ -204,8 +171,8 @@ mod tests {
         // 2. Full ASCII query with quotes, backslashes and dates
         let req = ImapSearchRequest {
             folder: Some(ImapFolder::try_new("INBOX")?),
-            query: Some(r#"quote "here" \ slash"#.to_string()),
-            from: Some("billing@irs.gov".to_string()),
+            query: Some(SearchTerm::try_new(r#"quote "here" \ slash"#)?),
+            from: Some(SearchTerm::try_new("billing@irs.gov")?),
             since: Some(jiff::civil::date(2026, 1, 5)),
             before: Some(jiff::civil::date(2026, 12, 31)),
             before_uid: None,
@@ -218,7 +185,7 @@ mod tests {
 
         // 3. UTF-8 non-ASCII query uses CHARSET UTF-8 + LITERAL+ when supported, errors when not
         let ru_req = ImapSearchRequest {
-            query: Some("налоговая".to_string()),
+            query: Some(SearchTerm::try_new("налоговая")?),
             ..Default::default()
         };
         let ru_query = build_imap_search_query(&ru_req, true)?;
@@ -228,30 +195,7 @@ mod tests {
         );
         assert!(build_imap_search_query(&ru_req, false).is_err());
 
-        // 4. IMAP command injection attempts (CR, LF, NUL, ESC) are strictly rejected
-        [
-            "foo\r\nA002 DELETE INBOX",
-            "foo\nLOGOUT",
-            "foo\rbar",
-            "foo\0bar",
-            "foo\x1bbar",
-        ]
-        .into_iter()
-        .for_each(|bad| {
-            let inj = ImapSearchRequest {
-                query: Some(bad.to_string()),
-                ..Default::default()
-            };
-            assert!(
-                matches!(
-                    build_imap_search_query(&inj, true),
-                    Err(ConnectorError::Invalid(_))
-                ),
-                "injection payload must be rejected: {bad:?}"
-            );
-        });
-
-        // 5. Folder normalization & injection guard
+        // 4. Folder normalization & injection guard
         assert_eq!(ImapFolder::parse_or_inbox("")?, "INBOX");
         assert_eq!(ImapFolder::parse_or_inbox("  inbox  ")?, "INBOX");
         assert_eq!(ImapFolder::parse_or_inbox("Archive/2026")?, "Archive/2026");
@@ -260,16 +204,17 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_term_is_refused_also_after_one_that_is_not_ascii() -> anyhow::Result<()> {
-        let request = |query: &str, from: &str| ImapSearchRequest {
-            query: Some(query.to_owned()),
-            from: Some(from.to_owned()),
-            ..Default::default()
+    fn each_term_can_need_utf_8() -> anyhow::Result<()> {
+        let needs = |query: Option<&str>, from: Option<&str>| -> anyhow::Result<bool> {
+            Ok(has_non_ascii_term(&ImapSearchRequest {
+                query: query.map(SearchTerm::try_new).transpose()?,
+                from: from.map(SearchTerm::try_new).transpose()?,
+                ..Default::default()
+            }))
         };
-        assert!(request_has_non_ascii_term(&request("caf\u{e9}", "alice"))?);
-        assert!(!request_has_non_ascii_term(&request("coffee", "alice"))?);
-        let wrong = request_has_non_ascii_term(&request("caf\u{e9}", "alice\r\nLOGOUT"));
-        assert!(matches!(wrong, Err(ConnectorError::Invalid(_))));
+        assert!(needs(Some("caf\u{e9}"), Some("alice"))?);
+        assert!(needs(None, Some("\u{e9}lodie"))?);
+        assert!(!needs(Some("coffee"), Some("alice"))?);
         Ok(())
     }
 }

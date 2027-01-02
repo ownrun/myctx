@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_connector_api::ListedItem;
-use myctx_types::{ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, SyncPart, UserId};
+use myctx_types::{
+    ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, SearchTerm, SyncPart, UserId,
+};
 use serde_json::Value;
 
 use crate::sync::feed_types::EmailFeedConnectedAccountStatus;
@@ -20,8 +22,8 @@ pub(super) struct FeedCacheKey {
     pub(super) connected_account_id: Option<ConnectedAccountUuid>,
     pub(super) kind: Option<ConnectorKind>,
     pub(super) folder: Option<SyncPart>,
-    pub(super) query: Option<String>,
-    pub(super) from: Option<String>,
+    pub(super) query: Option<SearchTerm>,
+    pub(super) from: Option<SearchTerm>,
     pub(super) since: Option<Date>,
     pub(super) before: Option<Date>,
     pub(super) cursor: Option<String>,
@@ -185,7 +187,7 @@ mod tests {
             connected_account_id: None,
             kind: None,
             folder: None,
-            query: query.map(str::to_string),
+            query: query.and_then(|query| SearchTerm::try_new(query).ok()),
             from: None,
             since: None,
             before: None,

@@ -419,37 +419,6 @@ pub(crate) fn parse_opt_imap_date_filter(
     }
 }
 
-/// Validate an optional IMAP search filter term (rejects CRLF/NUL/control chars and overlong inputs).
-pub(crate) fn validate_imap_search_term(
-    raw: Option<&str>,
-    field_name: &str,
-    max_chars: usize,
-) -> Result<Option<String>, ServiceError> {
-    let Some(s) = raw else {
-        return Ok(None);
-    };
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!(
-                "Invalid `{field_name}`: control characters (including CR/LF) are not allowed."
-            ),
-        ));
-    }
-    let chars = trimmed.chars().count();
-    if chars > max_chars {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!("`{field_name}` can have up to {max_chars} characters, not {chars}."),
-        ));
-    }
-    Ok(Some(trimmed.to_string()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

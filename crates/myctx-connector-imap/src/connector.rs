@@ -201,10 +201,7 @@ impl Items for MailConnector {
                 })
                 .transpose()
                 .context("a place has no JSON")?;
-            let searched = [&query.text, &query.from]
-                .into_iter()
-                .flatten()
-                .any(|text| !text.trim().is_empty());
+            let searched = query.text.is_some() || query.from.is_some();
             let listed = found
                 .uidvalidity
                 .map(|uidvalidity| {

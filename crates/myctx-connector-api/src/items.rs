@@ -1,7 +1,9 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_types::{BoxFuture, ConnectedAccountUuid, DocumentTitle, ExternalKey, SyncPart};
+use myctx_types::{
+    BoxFuture, ConnectedAccountUuid, DocumentTitle, ExternalKey, SearchTerm, SyncPart,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -71,8 +73,8 @@ impl ItemRef {
 /// What to list. The folder, the sender and the dates are only for a connector with [`crate::Items::can_filter`].
 pub struct Query {
     pub folder: Option<SyncPart>,
-    pub text: Option<String>,
-    pub from: Option<String>,
+    pub text: Option<SearchTerm>,
+    pub from: Option<SearchTerm>,
     pub since: Option<Date>,
     pub before: Option<Date>,
     /// Go on after a page. This is its [`Page::next`], but anybody can change it on the way.

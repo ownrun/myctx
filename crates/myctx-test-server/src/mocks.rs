@@ -683,7 +683,11 @@ impl ImapTransport for MockImapTransport {
             messages.extend(
                 [(303, 10), (302, 12), (301, 10)]
                     .into_iter()
-                    .filter(|_| req.query.as_deref() == Some("weekly"))
+                    .filter(|_| {
+                        req.query
+                            .as_ref()
+                            .is_some_and(|query| query.as_str() == "weekly")
+                    })
                     .filter_map(|(uid, day)| {
                         let uid = ImapUid::new(uid)?;
                         Some(ImapSearchHit {

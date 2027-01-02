@@ -71,6 +71,39 @@ fn connected_account_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> 
 }
 
 #[test]
+fn a_search_term_has_up_to_500_characters() -> Result<(), ValidationError> {
+    let term = SearchTerm::of_field("query", Some("  lease "))?;
+    assert_eq!(term.as_ref().map(SearchTerm::as_str), Some("lease"));
+    assert_eq!(format!("{term:?}"), "Some([REDACTED])");
+    assert_eq!(SearchTerm::of_field("query", None)?, None);
+    assert_eq!(SearchTerm::of_field("query", Some(" \r\n "))?, None);
+    // Characters count, not bytes.
+    let long = |chars| "\u{e9}".repeat(chars);
+    assert!(SearchTerm::of_field("from", Some(&long(500)))?.is_some());
+    assert_eq!(
+        SearchTerm::of_field("from", Some(&long(501))).map_err(|err| err.to_string()),
+        Err("`from`: search term exceeds maximum length of 500 characters (got 501)".to_owned())
+    );
+    // They could end the command of a search and begin another one.
+    [
+        "foo\r\nA002 DELETE INBOX",
+        "foo\nLOGOUT",
+        "foo\rbar",
+        "foo\0bar",
+        "foo\x1bbar",
+    ]
+    .into_iter()
+    .for_each(|bad| {
+        assert_eq!(
+            SearchTerm::try_new(bad),
+            Err(SearchTermError::ControlCharacters),
+            "{bad:?}"
+        );
+    });
+    Ok(())
+}
+
+#[test]
 fn imap_folder_connected_account_name_and_connected_account_prefix_cover_all_variants()
 -> Result<(), ValidationError> {
     assert_eq!(ImapFolder::try_new("  inbox  ")?.as_str(), "INBOX");
