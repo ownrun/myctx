@@ -4,8 +4,8 @@ use core::fmt;
 use jiff::Timestamp;
 use myctx_sealing::Keys;
 use myctx_types::{
-    RecordKind, RecordLevel, RecordPrefix, RecordText, RecordTitle, RecordUuid, SpaceName, Tag,
-    UploadFilename, Username, VersionUuid,
+    ExpectedRevision, RecordKind, RecordLevel, RecordPrefix, RecordText, RecordTitle, RecordUuid,
+    SpaceName, Tag, UploadFilename, Username, VersionUuid,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -77,7 +77,7 @@ impl UploadPlace {
 #[derive(Debug, Clone, Copy)]
 pub struct FileToReplace {
     pub file: RecordUuid,
-    revision: i32,
+    revision: ExpectedRevision,
 }
 
 impl FileToReplace {
@@ -87,7 +87,10 @@ impl FileToReplace {
     ) -> Result<Option<Self>, ServiceError> {
         match (file, revision) {
             (None, None) => Ok(None),
-            (Some(file), Some(revision)) => Ok(Some(Self { file, revision })),
+            (Some(file), Some(revision)) => Ok(Some(Self {
+                file,
+                revision: ExpectedRevision::try_new(revision)?,
+            })),
             _ => Err(ServiceError::Invalid(
                 "`replace_file_id` and `expected_revision` belong together.".into(),
             )),
@@ -172,7 +175,7 @@ impl PlaceRequest {
             }
             require_edit(tx, file, RecordKind::File).await?;
             let current = current_file(tx, file.into_uuid()).await?;
-            if revision != current.revision {
+            if revision.into_inner() != current.revision {
                 return Err(file_replaced());
             }
             return UploadPlace::Replace {

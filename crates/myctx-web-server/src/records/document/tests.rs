@@ -21,7 +21,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         }"###,
     )?;
     let validated = validate_update_document_request(full_req)?;
-    assert_eq!(validated.expected_revision, 4);
+    assert_eq!(validated.expected_revision.into_inner(), 4);
     assert_eq!(
         validated.patch.title.as_ref().map(|title| title.as_str()),
         Some("Family Travel Notes")

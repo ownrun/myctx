@@ -5,8 +5,8 @@ use jiff_sqlx::ToSqlx;
 use myctx_hidden_text::{first_hidden, without_noise};
 use myctx_sealing::Keys;
 use myctx_types::{
-    AuthScope, DocumentTitle, ExternalKey, RecordKind, RecordLevel, RecordPrefix, RecordText,
-    RecordTitle, RecordUuid, SpaceName,
+    AuthScope, DocumentTitle, ExpectedRevision, ExternalKey, RecordKind, RecordLevel, RecordPrefix,
+    RecordText, RecordTitle, RecordUuid, SpaceName,
 };
 use serde_json::json;
 use sqlx::Row;
@@ -34,7 +34,7 @@ pub struct DocumentFields {
 #[derive(Debug)]
 pub struct UpdateDocumentParams {
     pub document_id: RecordUuid,
-    pub expected_revision: i32,
+    pub expected_revision: ExpectedRevision,
     pub patch: RecordPatch,
     /// `Some(None)` takes the key away.
     pub external_key: Option<Option<ExternalKey>>,
@@ -116,7 +116,7 @@ async fn load_saved(
 pub(super) async fn check_edit(
     tx: &mut UserTx,
     id: RecordUuid,
-    expected_revision: i32,
+    expected_revision: ExpectedRevision,
 ) -> Result<PgRow, ServiceError> {
     let row = lock_record(tx, id).await?;
     if row.get::<i16, _>("my_access") < 2 {
@@ -143,7 +143,7 @@ pub(super) async fn check_edit(
     if !row.get::<bool, _>("may_edit") {
         return Err(ServiceError::approval_required(&[id], RecordLevel::Edit));
     }
-    if row.get::<i32, _>("revision") != expected_revision {
+    if row.get::<i32, _>("revision") != expected_revision.into_inner() {
         return Err(version_conflict_err(expected_revision, &row));
     }
     Ok(row)
@@ -179,9 +179,9 @@ async fn fetch_document_diag(
     .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Not found."))
 }
 
-fn version_conflict_err(expected_revision: i32, row: &PgRow) -> ServiceError {
+fn version_conflict_err(expected_revision: ExpectedRevision, row: &PgRow) -> ServiceError {
     VersionConflictDetails {
-        expected_revision,
+        expected_revision: expected_revision.into_inner(),
         current_revision: row.get("revision"),
         updated_by: row.get("updated_by"),
         updated_at: row.timestamp("updated_at"),
@@ -557,7 +557,7 @@ pub struct RecordPatch {
 pub(super) async fn patch_record_in_tx(
     tx: &mut UserTx,
     id: RecordUuid,
-    expected_revision: i32,
+    expected_revision: ExpectedRevision,
     patch: RecordPatch,
     keys: &Keys,
 ) -> Result<(), ServiceError> {

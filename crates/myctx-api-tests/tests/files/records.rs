@@ -298,6 +298,7 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
         json!({"replace_file_id": id, "expected_revision": 1, "tags": ["x"]}),
         json!({"replace_file_id": id, "expected_revision": 1, "text": "Another"}),
         json!({"replace_file_id": id, "expected_revision": 1, "sensitive": false}),
+        json!({"replace_file_id": id, "expected_revision": 0}),
         json!({"tags": ["bad\ntag"]}),
     ] {
         let mut args = args;
@@ -318,6 +319,7 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
         // It needs the revision that the person saw, and stays as sensitive as it is.
         (&format!("replace_file_id={id}"), "{}"),
         ("expected_revision=1", "{}"),
+        (&format!("replace_file_id={id}&expected_revision=0"), "{}"),
         (&format!("{place}&sensitive=true"), "{}"),
     ] {
         let fields = [("details", details)];

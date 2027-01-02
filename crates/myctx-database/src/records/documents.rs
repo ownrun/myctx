@@ -9,7 +9,8 @@ use std::ops::Range;
 use jiff::Timestamp;
 use myctx_sealing::Keys;
 use myctx_types::{
-    AclRole, RecordKind, RecordPrefix, RecordText, RecordUuid, SpaceName, VersionUuid,
+    AclRole, ExpectedRevision, RecordKind, RecordPrefix, RecordText, RecordUuid, SpaceName,
+    VersionUuid,
 };
 use serde::Serialize;
 use sqlx::Row;
@@ -489,7 +490,7 @@ pub async fn patch_document(
     Database { pools, keys, .. }: &Database,
     caller: &Caller,
     id: RecordUuid,
-    expected_revision: i32,
+    expected_revision: ExpectedRevision,
     patch: RecordPatch,
     params: GetDocumentParams,
 ) -> Result<OpenedRecord, ServiceError> {

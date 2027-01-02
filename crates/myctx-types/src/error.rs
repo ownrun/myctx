@@ -9,8 +9,9 @@ use crate::connected_accounts::{
     ImapFolderError, MailAddressError, MailSubjectError, SearchFieldError, SyncPartError,
 };
 use crate::content::{
-    AuditReasonError, DocumentTitleError, ExternalKeyError, LinkRelationError, RecordPrefixError,
-    RecordTextError, RecordTitleError, ShortDescriptionError, TagError,
+    AuditReasonError, DocumentTitleError, ExpectedRevisionError, ExternalKeyError,
+    LinkRelationError, RecordPrefixError, RecordTextError, RecordTitleError, ShortDescriptionError,
+    TagError,
 };
 use crate::embeddings::EmbeddingProfileError;
 use crate::ids::{
@@ -77,6 +78,8 @@ pub enum ValidationError {
     RecordPrefix(#[from] RecordPrefixError),
     #[error(transparent)]
     RecordText(#[from] RecordTextError),
+    #[error(transparent)]
+    ExpectedRevision(#[from] ExpectedRevisionError),
     #[error(transparent)]
     AgentName(#[from] AgentNameError),
     #[error(transparent)]
