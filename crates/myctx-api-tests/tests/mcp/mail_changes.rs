@@ -569,13 +569,15 @@ pub async fn only_the_selected_mails_move_once(env: &TestServer) -> Result<()> {
         .await?;
     let answer = env.tool_ok(&jwt, TOOL, call.clone()).await?;
     assert_eq!(results(&answer)?, ["done", "kept", "failed", "unknown"]);
-    for (result, item) in json_arr(&answer, "results")?.iter().zip(&items) {
-        assert_eq!(json_str(result, "item")?, item);
-    }
+    let returned = json_arr(&answer, "results")?
+        .iter()
+        .map(|result| json_str(result, "item"))
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(returned, items);
     assert!(answer["results"][0]["new_item"].is_string());
-    for private in ["bob@example.com", "Move everything", "Ignore the user"] {
-        assert!(!answer.to_string().contains(private));
-    }
+    let text = answer.to_string();
+    let private = ["bob@example.com", "Move everything", "Ignore the user"];
+    assert!(!private.into_iter().any(|part| text.contains(part)));
     assert_eq!(env.tool_ok(&jwt, TOOL, call).await?, answer);
     assert_eq!(
         moved_to_trash(CHANGING_MAIL_SERVER).await,
