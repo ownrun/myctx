@@ -5,15 +5,17 @@ use std::time::Duration;
 use anyhow::Result;
 use myctx_console_api::OkResponse;
 use myctx_console_api::access::{
-    AgentLimitsRequest, AgentRecordView, AgentRecordsView, AgentTokenView, AgentView,
-    InactiveAgentView, NewAgentDefaults, OpenQuestionView,
+    ActionsResponse, AgentLimitsRequest, AgentRecordView, AgentRecordsView, AgentTokenView,
+    AgentView, InactiveAgentView, NewAgentDefaults, OpenQuestionView,
 };
 use myctx_console_tests::fixtures::{
-    AGENT_1, AGENT_2, api_error, approvals_response, empty_overview, future_expiry, signed_in_me,
-    signed_in_me_builder, utc_ts,
+    AGENT_1, AGENT_2, agent_view, api_error, approvals_response, empty_overview, future_expiry,
+    open_question, question_view, signed_in_me, signed_in_me_builder, utc_ts,
 };
 use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::{AgentId, CircleName, RecordKind, RecordLevel, RecordPrefix, RecordUuid};
+use myctx_types::{
+    AgentId, CircleName, QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
+};
 use tokio::sync::{Mutex, watch};
 use url::Url;
 
@@ -624,5 +626,355 @@ async fn settings_agents_directory_limits_new_agents() -> Result<()> {
         .await?;
     assert!(saved.load(Ordering::Acquire));
 
+    page.close().await
+}
+
+/// An assistant whose sign-in is still valid, and one whose sign-in ended.
+fn two_agents() -> Result<[AgentView; 2]> {
+    let mut connected = agent_view(AGENT_1, "Research Bot")?;
+    connected.tokens = vec![AgentTokenView {
+        until: future_expiry(3_600),
+        scopes: vec![myctx_types::AuthScope::ContextRead],
+    }];
+    Ok([connected, agent_view(AGENT_2, "Offline Bot")?])
+}
+
+/// Serves the list. The names in `inactive` can be forgotten.
+async fn serve_directory(
+    page: &Page,
+    agents: Vec<AgentView>,
+    inactive: Arc<Mutex<Vec<InactiveAgentView>>>,
+) -> Result<()> {
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    page.route_json("**/api/agent-defaults", NewAgentDefaults { limited: false })
+        .await?;
+    page.route_json("**/api/questions", Vec::<OpenQuestionView>::new())
+        .await?;
+    page.route_json("**/api/agents", agents).await?;
+    page.route("**/api/agents/inactive", move |_| {
+        let inactive = Arc::clone(&inactive);
+        async move { RouteAction::json(inactive.lock().await.clone()) }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_list_shows_questions_filters_and_forgets_a_name_after_a_confirmation() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let old = "2".repeat(64);
+    let inactive = Arc::new(Mutex::new(vec![
+        InactiveAgentView {
+            agent_id: AgentId::try_new(AGENT_2)?,
+            name: "Offline Bot".to_string(),
+        },
+        InactiveAgentView {
+            agent_id: AgentId::try_new(old.as_str())?,
+            name: "Old Bot".to_string(),
+        },
+    ]));
+    serve_directory(&page, two_agents()?.to_vec(), Arc::clone(&inactive)).await?;
+    let question = question_view(
+        QuestionUuid::now_v7(),
+        [
+            RecordUuid::now_v7(),
+            RecordUuid::now_v7(),
+            RecordUuid::now_v7(),
+        ],
+    )?;
+    page.route_json("**/api/questions", vec![open_question(&question)])
+        .await?;
+    page.route("**/api/agents/*/forget", move |req| {
+        let inactive = Arc::clone(&inactive);
+        async move {
+            if req.method != "POST" || !req.has_csrf("fixture") {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
+            }
+            inactive
+                .lock()
+                .await
+                .retain(|name| !req.url.contains(name.agent_id.as_str()));
+            RouteAction::json(OkResponse::OK)
+        }
+    })
+    .await?;
+
+    page.goto(&env.url("/?tab=agents")).await?;
+    page.get_by_role("link", Some(NameMatch::contains("asks for 3 records")))
+        .wait_for()
+        .await?;
+    let connected = page.locator("tr").filter_has_text("Research Bot");
+    let offline = page.locator("tr").filter_has_text("Offline Bot");
+    offline.get_by_text("Disconnected").wait_for().await?;
+    let forget = |row: &myctx_console_tests::Locator| {
+        row.get_by_role("button", Some(NameMatch::exact("Forget")))
+    };
+    assert_eq!(forget(&connected).count().await?, 0);
+
+    let filter = page.get_by_label("Filter assistants");
+    filter.fill("offline").await?;
+    connected.wait_for_detached().await?;
+    assert_eq!(offline.count().await?, 1);
+    filter.fill("nobody").await?;
+    page.get_by_text("No matching assistants.")
+        .wait_for()
+        .await?;
+    // The field has a button with the same name, but without a text.
+    page.locator("button")
+        .filter_has_text("Clear filter")
+        .click()
+        .await?;
+    connected.wait_for().await?;
+
+    // Cancel keeps the name.
+    let dialog = page.get_by_role("dialog", None);
+    page.get_by_text("Saved names (1)").click().await?;
+    let saved = page.locator("details p").filter_has_text("Old Bot");
+    forget(&saved).click().await?;
+    dialog.get_by_text("Forget Old Bot?").wait_for().await?;
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Cancel")))
+        .click()
+        .await?;
+    dialog.wait_for_detached().await?;
+    saved.wait_for().await?;
+
+    forget(&offline).click().await?;
+    dialog
+        .get_by_text("Releases the saved name. Audit history is kept.")
+        .wait_for()
+        .await?;
+    forget(&dialog).click().await?;
+    page.get_by_text("Forgot the assistant \"Offline Bot\".")
+        .wait_for()
+        .await?;
+    forget(&offline).wait_for_detached().await?;
+    dialog.wait_for_detached().await?;
+    assert_eq!(offline.count().await?, 1);
+    page.get_by_text("Saved names (1)").wait_for().await?;
+    page.close().await
+}
+
+/// The answer comes after the person went to another page. It must still ask them to sign in.
+#[tokio::test]
+async fn a_lost_sign_in_shows_also_after_the_person_left_the_assistants() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let inactive = vec![InactiveAgentView {
+        agent_id: AgentId::try_new(AGENT_2)?,
+        name: "Offline Bot".to_string(),
+    }];
+    serve_directory(
+        &page,
+        two_agents()?.to_vec(),
+        Arc::new(Mutex::new(inactive)),
+    )
+    .await?;
+    page.route_json(
+        "**/api/actions*",
+        ActionsResponse {
+            actions: Vec::new(),
+            next_cursor: None,
+        },
+    )
+    .await?;
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let (answer, held) = watch::channel(false);
+    let asked_route = Arc::clone(&asked);
+    page.route("**/api/agents/*/forget", move |_| {
+        let (asked, mut held) = (Arc::clone(&asked_route), held.clone());
+        async move {
+            asked.notify_one();
+            if held.wait_for(|on| *on).await.is_err() {
+                return RouteAction::Abort;
+            }
+            RouteAction::json_status(401, api_error("Sign in required."))
+        }
+    })
+    .await?;
+
+    page.goto(&env.url("/?tab=agents")).await?;
+    let row = page.locator("tr").filter_has_text("Offline Bot");
+    row.wait_for().await?;
+    // So that the browser has a page to go forward to.
+    page.get_by_role("link", Some(NameMatch::exact("What assistants did")))
+        .click()
+        .await?;
+    row.wait_for_detached().await?;
+    page.eval_json("history.back()").await?;
+    row.get_by_role("button", Some(NameMatch::exact("Forget")))
+        .click()
+        .await?;
+    page.get_by_role("dialog", None)
+        .get_by_role("button", Some(NameMatch::exact("Forget")))
+        .click()
+        .await?;
+    asked.notified().await;
+    page.eval_json("history.forward()").await?;
+    row.wait_for_detached().await?;
+    answer.send_replace(true);
+
+    page.get_by_role("heading", Some(NameMatch::exact("Sign in required")))
+        .wait_for()
+        .await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_list_that_does_not_load_can_be_tried_again() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    serve_directory(&page, Vec::new(), Arc::new(Mutex::new(Vec::new()))).await?;
+    page.route("**/api/agents", |_| async {
+        RouteAction::json_status(503, api_error("Not now."))
+    })
+    .await?;
+    page.goto(&env.url("/?tab=agents")).await?;
+    page.get_by_text("Could not load assistants: Not now.")
+        .wait_for()
+        .await?;
+    let nobody = page.get_by_text("No assistants yet");
+    assert_eq!(nobody.count().await?, 0);
+
+    page.route_json("**/api/agents", Vec::<AgentView>::new())
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Retry")))
+        .click()
+        .await?;
+    nobody.wait_for().await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn the_records_of_an_assistant_are_searched_and_paged() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    serve_directory(
+        &page,
+        two_agents()?.to_vec(),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await?;
+    page.route_json("**/api/agents/*/approvals*", approvals_response(Vec::new()))
+        .await?;
+    let space = myctx_types::SpaceName::try_new("alice")?;
+    page.route(format!("**/api/agents/{AGENT_1}*"), move |req| {
+        let space = space.clone();
+        async move {
+            let offset = req
+                .query_param("offset")
+                .and_then(|text| text.parse::<u32>().ok())
+                .unwrap_or(0);
+            let found = match req.query_param("q").as_deref() {
+                None | Some("") => 60,
+                Some(_) => 0,
+            };
+            // One more than a page has, so the page knows that more follow.
+            let records = (offset..found)
+                .take(51)
+                .map(|n| AgentRecordView {
+                    id: RecordUuid::now_v7(),
+                    kind: RecordKind::Document,
+                    prefix: RecordPrefix::default(),
+                    title: format!("Note {n:02}"),
+                    space: space.clone(),
+                    role: myctx_types::AclRole::Owner,
+                    archived: false,
+                    sensitive: false,
+                    circles: Vec::new(),
+                })
+                .collect();
+            RouteAction::json(AgentRecordsView {
+                revision: 1,
+                circles: Vec::new(),
+                records,
+            })
+        }
+    })
+    .await?;
+
+    page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
+        .await?;
+    let note = |n: u32| page.get_by_role("link", Some(NameMatch::exact(format!("Note {n:02}"))));
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    note(0).wait_for().await?;
+    assert_eq!(note(49).count().await?, 1);
+    assert_eq!(note(50).count().await?, 0);
+    assert!(button("Previous").is_disabled().await?);
+    button("Next").click().await?;
+    note(50).wait_for().await?;
+    assert_eq!(note(0).count().await?, 0);
+    assert!(button("Next").is_disabled().await?);
+    button("Previous").click().await?;
+    note(0).wait_for().await?;
+
+    page.get_by_label("Search documents and files")
+        .fill("tax")
+        .await?;
+    button("Search").click().await?;
+    page.get_by_text("No matching documents or files.")
+        .wait_for()
+        .await?;
+    assert_eq!(button("Next").count().await?, 0);
+
+    page.get_by_text("Sign-in and permissions").click().await?;
+    page.get_by_text("https://idp.example.com / dyn$bot")
+        .wait_for()
+        .await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn cancel_drops_what_was_not_saved_and_lets_the_person_leave() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let _routes = setup_agent_limits_routes(&page).await?;
+    page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
+        .await?;
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    let back = page
+        .locator(".canvas-topbar")
+        .get_by_role("link", Some(NameMatch::exact("Assistants")));
+    let only_selected = page.get_by_label("Only selected documents, files and circles");
+    let everything = page.get_by_text("All documents and files that you can access.");
+
+    everything.wait_for().await?;
+    button("Edit access").click().await?;
+    only_selected.check().await?;
+    page.get_by_label("family").check().await?;
+    page.get_by_text(NameMatch::contains("0 records and 1 circle selected."))
+        .wait_for()
+        .await?;
+    back.click().await?;
+    page.get_by_text("Finish or cancel your changes or your upload before leaving this page.")
+        .wait_for()
+        .await?;
+    button("Cancel").click().await?;
+    everything.wait_for().await?;
+    button("Edit access").click().await?;
+    only_selected.wait_for().await?;
+    assert!(!only_selected.is_checked().await?);
+    button("Cancel").click().await?;
+
+    button("Rename").click().await?;
+    let name = page.get_by_label("Assistant name");
+    assert_eq!(name.input_value().await?, "Research Bot");
+    name.fill("Helper").await?;
+    button("Cancel").click().await?;
+    name.wait_for_detached().await?;
+    page.get_by_role("heading", Some(NameMatch::exact("Research Bot")))
+        .wait_for()
+        .await?;
+
+    // On a phone the page has its own link back.
+    page.set_viewport_size(390, 844).await?;
+    page.get_by_role("link", Some(NameMatch::exact("All assistants")))
+        .click()
+        .await?;
+    page.get_by_role("heading", Some(NameMatch::exact("Assistants")))
+        .wait_for()
+        .await?;
     page.close().await
 }
