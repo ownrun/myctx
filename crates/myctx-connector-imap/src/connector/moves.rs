@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use myctx_connector_api::{Connection, ConnectorError, ItemRef, Preview};
@@ -241,6 +242,7 @@ fn check_trash(
         return Err(ConnectorError::NotFound);
     }
     let manual = target.is_none();
+    let mut seen = HashSet::new();
     let checked = items.iter().zip(found).map(|(item, one)| {
         let place = &one.mail.place;
         if one.to.as_ref() == Some(&place.folder) {
@@ -248,9 +250,15 @@ fn check_trash(
         }
         // A list can omit the import key. If present, it must still name this mail.
         let bare = ItemRef::of(place)?;
+        let identity = place.clone();
         let mut mail = read_mail(id, one, max_file_bytes)?;
         if *item != bare && *item != mail.item {
             return Err(ConnectorError::NotFound);
+        }
+        if !seen.insert(identity) {
+            return Err(ConnectorError::Invalid(
+                "This mail is in `items` twice.".to_owned(),
+            ));
         }
         // A message without an ID needed its text to compute the key. The question needs no text.
         mail.preview.text.clear();
@@ -300,6 +308,22 @@ mod tests {
         assert_eq!(titles, ["First", "Second"]);
         assert!(previews.iter().all(|one| one.text.is_empty()));
         assert_eq!(previews[0].folder, Some(SyncPart::try_new("School")?));
+        Ok(())
+    }
+
+    #[test]
+    fn two_names_for_the_same_mail_cannot_make_two_entries() -> Result<()> {
+        let id = ConnectedAccountUuid::now_v7();
+        for target in [None, Some("Bin")] {
+            let one = mail(7, "Trip", target)?;
+            let bare = ItemRef::of(&one.mail.place)?;
+            let keyed = read_mail(id, one.clone(), 1024)?.item;
+            assert_ne!(bare, keyed);
+            assert!(matches!(
+                check_trash(id, &[bare, keyed], vec![one.clone(), one], 1024),
+                Err(ConnectorError::Invalid(_))
+            ));
+        }
         Ok(())
     }
 

@@ -1,6 +1,5 @@
 //! An assistant can ask and read the answer. Only the person can start the move to the trash.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +12,7 @@ use myctx_database::connected_accounts::mail_deletions::{
     MailDeleteAnswer, MailToDelete, ask_mail_delete, check_mail_delete, claim_mail_delete,
     mail_delete_answer, open_mail_delete,
 };
-use myctx_database::connected_accounts::originals::require_originals;
+use myctx_database::connected_accounts::originals::{refuse_deleted, require_originals};
 use myctx_database::{AuthUser, Caller};
 use myctx_types::{
     AuditReason, ConnectedAccountItem, ConnectedAccountUuid, MailChangeState, QuestionUuid,
@@ -82,6 +81,10 @@ impl ConnectedAccountSyncEngine {
             .flatten()
             .map(|key| key.to_string())
             .collect::<Vec<_>>();
+        // A connector error for the whole batch could otherwise give away a hidden mail.
+        if !named.is_empty() {
+            refuse_deleted(&self.database, &caller, &named).await?;
+        }
         let wanted: Vec<_> = places.into_iter().map(at).collect();
         let connection = self.connection(&account, &login);
         let found = mailbox.find_to_trash(&connection, &wanted, time).await?;
@@ -102,19 +105,11 @@ impl ConnectedAccountSyncEngine {
             }
             TrashCheck::Ready(mails) => mails,
         };
-        let mut seen = HashSet::new();
-        let mails = ready
+        let mails: Vec<_> = ready
             .into_iter()
             .zip(items)
-            .map(|(one, item)| {
-                if !seen.insert(name_item(id, &one.plan.item)?) {
-                    return Err(ConnectedAccountError::invalid(
-                        "This mail is in `items` twice.",
-                    ));
-                }
-                Ok(snapshot(item.clone(), one))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|(one, item)| snapshot(item.clone(), one))
+            .collect();
         let asked =
             ask_mail_delete(&self.database, &caller, account.revision(), why, &mails).await?;
         Ok(MailDelete::Asked(asked))
@@ -162,7 +157,10 @@ impl ConnectedAccountSyncEngine {
         if !auth.caller.scopes().is_console_full() {
             return Err(ConnectedAccountError::PersonRequired);
         }
-        let (engine, auth, selected) = (Arc::clone(self), auth.clone(), selected.to_vec());
+        let (engine, auth) = (Arc::clone(self), auth.clone());
+        // Recheck and move in list order, the same order as the reservation.
+        let mut selected = selected.to_vec();
+        selected.sort_unstable();
         let work = async move { engine.move_to_trash(&auth, id, seen, &selected, time).await };
         tokio::spawn(work.in_current_span())
             .await
@@ -186,11 +184,9 @@ impl ConnectedAccountSyncEngine {
         if request.seen != seen {
             return Err(changed());
         }
-        let mut indices = HashSet::new();
         if selected.is_empty()
-            || selected
-                .iter()
-                .any(|&n| n >= request.mails.len() || !indices.insert(n))
+            || selected.last().is_some_and(|&n| n >= request.mails.len())
+            || selected.windows(2).any(|pair| pair[0] == pair[1])
         {
             return Err(ConnectedAccountError::invalid(
                 "Select each mail at most once and at least one mail.",
@@ -210,37 +206,40 @@ impl ConnectedAccountSyncEngine {
             .collect();
         let TrashCheck::Ready(mails) = mailbox
             .find_to_trash(&connection, &wanted, left() / 2)
-            .await?
+            .await
+            .map_err(|err| match err {
+                ConnectorError::NotFound | ConnectorError::Invalid(_) => changed(),
+                other => other.into(),
+            })?
         else {
             return Err(changed());
         };
         if mails.len() != selected.len() {
             return Err(changed());
         }
-        let mut plans = selected
+        let moves = selected
             .iter()
             .zip(mails)
             .map(|(&index, one)| {
                 if !still_the_same(&request.mails[index], &one) {
                     return Err(changed());
                 }
-                Ok((index, one.plan))
+                Ok(one.plan)
             })
-            .collect::<Result<HashMap<_, _>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        let remaining = left();
+        if remaining.is_zero() {
+            return Err(ConnectedAccountError::Failed(
+                "The mailbox did not answer in time. Nothing was moved.".to_owned(),
+            ));
+        }
         // The claim checks the same snapshot under lock and reserves only these moves as unknown.
         // A second click cannot get past this point, even if the server stops before saving the results.
         let claimed =
-            claim_mail_delete::<ItemRef>(&self.database, caller, id, seen, selected, left())
+            claim_mail_delete::<ItemRef>(&self.database, caller, id, seen, selected, remaining)
                 .await?
                 .ok_or_else(gone)?;
-        let (moves, changes): (Vec<_>, Vec<_>) = claimed
-            .selected
-            .into_iter()
-            .map(|one| {
-                let plan = plans.remove(&one.index).ok_or_else(changed)?;
-                Ok((plan, one.change))
-            })
-            .collect::<Result<_, ConnectedAccountError>>()?;
+        let changes = claimed.selected.into_iter().map(|one| one.change).collect();
         let moved = mailbox.move_mails(&connection, &moves, left()).await;
         self.finish_moves(auth, account_id, changes, moved).await;
         Ok(())

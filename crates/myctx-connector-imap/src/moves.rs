@@ -516,7 +516,7 @@ pub(crate) async fn move_mails<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
                     break;
                 };
                 let Some(folder) = trash(&folders, can_move) else {
-                    return moves.iter().map(|_| refused()).collect();
+                    return moves.iter().map(|_| trash_changed()).collect();
                 };
                 if moves.iter().any(|one| {
                     one.action != MoveAction::Delete
@@ -524,7 +524,7 @@ pub(crate) async fn move_mails<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
                         || one.to != folder
                         || one.place.folder == folder
                 }) {
-                    return moves.iter().map(|_| refused()).collect();
+                    return moves.iter().map(|_| trash_changed()).collect();
                 }
             }
             mover = Some(Mover {
@@ -719,6 +719,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Mover<'_, S> {
             }
         }
     }
+}
+
+fn trash_changed() -> MailMoved {
+    MailMoved::Failed(ConnectorError::Changed(
+        "The trash folder or the way to move mail changed. Ask again.".to_owned(),
+    ))
 }
 
 fn refused() -> MailMoved {
