@@ -71,6 +71,7 @@
 - `myctx embeddings check` no longer needs the database.
 - **If the server cannot read the answer of a mail server, no text of a mail gets into its log or the last error of the account any more.** They only say which command failed.
 - **If a mail server breaks the connection or gives no usable answer during the sign-in, you are no longer asked to check the login.** The console and assistants now say that the server could not be reached.
+- **When a mail server refuses a login during sync, automatic sync stops for that mailbox.** [Change the login in Settings](docs/using.md#import) to resume. You can still ask for a sync. A timeout only delays the next try.
 - **"Load more" no longer tries an account again that just refused its login.** Before, each click sent the wrong password again, and some providers lock an account after a few.
 - **A text that begins with `@` in a login of a password manager no longer counts as a website,** because it is more likely a password or a name. Assistants see the websites of a login. A list that is already saved keeps such an entry until somebody updates it.
 - **In the console, enter one mailbox folder per line.** A comma is now part of a folder name. Before, saving the mailbox could split a folder name at a comma. The console also keeps both `Archive` and `archive`. Only the folder name `INBOX` ignores differences in case. If an earlier save split a name or dropped a folder, open the mailbox under **Settings > Connected accounts**, remove the wrong parts and enter each missing folder on its own line.

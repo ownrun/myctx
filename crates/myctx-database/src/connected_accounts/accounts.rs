@@ -284,7 +284,10 @@ pub async fn update_connected_account<E: From<ServiceError>>(
         "UPDATE ingest.connected_accounts
          SET name = $2, config = $3,
              login = $4,
-             enabled = $5, last_error = NULL, consecutive_errors = 0,
+             enabled = $5,
+             login_refused = login_refused AND NOT $6,
+             last_error = CASE WHEN login_refused AND NOT $6 THEN last_error END,
+             consecutive_errors = 0,
              next_sync_at = NULL, updated_at = now()
          WHERE id = $1
          RETURNING ",
@@ -295,6 +298,7 @@ pub async fn update_connected_account<E: From<ServiceError>>(
     .bind(settings.saved)
     .bind(sealed_login.as_bytes())
     .bind(enabled)
+    .bind(forget_places)
     .fetch_optional(&mut *tx)
     .await
     .map_err(name_taken(&name))?;

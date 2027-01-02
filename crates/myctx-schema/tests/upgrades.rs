@@ -1130,7 +1130,7 @@ async fn new_names_for_connected_accounts_keep_every_row() -> Result<()> {
             let all = format!(
                 "SELECT string_agg(r::text, chr(10) ORDER BY r) FROM (
                    SELECT replace(replace(r::text, '{name}_id', 'ID'), 'use_{name}s', 'USE')::jsonb FROM (
-                     SELECT to_jsonb(t) - 'assistant_access' - 'changes_explained_at' FROM ingest.{name}s t UNION ALL SELECT to_jsonb(t) FROM ingest.password_lists t
+                     SELECT to_jsonb(t) - 'assistant_access' - 'changes_explained_at' - 'login_refused' FROM ingest.{name}s t UNION ALL SELECT to_jsonb(t) FROM ingest.password_lists t
                      UNION ALL SELECT to_jsonb(t) FROM ingest.password_sign_ins t UNION ALL SELECT to_jsonb(t) FROM mcp.setup_drafts t
                      {switch}) AS t (r)) AS t (r)"
             );
@@ -1146,6 +1146,52 @@ async fn new_names_for_connected_accounts_keep_every_row() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         assert_eq!(rows(&owner, "connected_account", "").await?, others);
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn reverting_preserves_a_refused_login() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect_owner(db).await?;
+        let previous = MIGRATOR
+            .iter()
+            .map(|migration| migration.version)
+            .filter(|version| *version < 20270128000001)
+            .max()
+            .context("previous migration")?;
+        let before = RevertArgs {
+            steps: None,
+            to: Some(previous),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &before).await?;
+        owner
+            .execute(
+                "INSERT INTO context.users (username) VALUES ('alice');
+                 INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
+                 SELECT id, 'Home', 'imap', '{}', decode('02' || repeat('00', 48), 'hex') FROM context.users",
+            )
+            .await?;
+        migrate(&owner).await?;
+        let paused = async || {
+            sqlx::query_scalar::<_, bool>("SELECT login_refused FROM ingest.connected_accounts")
+                .fetch_one(&owner)
+                .await
+        };
+        assert!(!paused().await?);
+        owner.execute("UPDATE ingest.connected_accounts SET login_refused = true").await?;
+        let refused = cmd_revert(&owner, &before).await.err().context("lost a refused login")?;
+        assert!(format!("{refused:#}").contains("Change the refused logins"), "{refused:#}");
+        assert!(paused().await?);
+        owner.execute("UPDATE ingest.connected_accounts SET login_refused = false").await?;
+        cmd_revert(&owner, &before).await?;
+        migrate(&owner).await?;
+        assert!(!paused().await?);
         owner.close().await;
         Ok(())
     })

@@ -165,6 +165,8 @@ Mailboxes, Paperless servers and [password managers](using.md#password-manager) 
 2. If one of these servers has a private address, for example on your local network or Tailscale, add its host to `allowed_private_hosts` under `[connectors]`, as users enter it. An IPv6 address matches in every spelling, but an IP address does not allow a name that leads to it. Every user can then connect to any port on that host. Paperless and password managers need `https`, except on these hosts.
 3. Restart, run `doctor`, and [verify one import](using.md#import) before automatic sync.
 
+When a mail server refuses a login during sync, the worker skips that mailbox until its owner [changes the login](using.md#import). Other mailboxes keep their schedules. Temporary failures still delay the next try, up to six hours. The command `myctx sync-connected-accounts` is a manual request and can try a refused login again. Before reverting the migration that remembers refused logins, have the owners correct them. The revert stops if an older worker would retry a refused login.
+
 <a name="if-the-server-does-not-start"></a>
 
 ### 1.5 If the server does not start

@@ -349,6 +349,11 @@ async fn a_failed_sync_points_to_the_last_error() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_refused_login_stops_only_automatic_sync() -> Result<()> {
+    with_server(async |env| imports::a_refused_login_stops_only_automatic_sync(env).await).await
+}
+
+#[tokio::test]
 async fn items_of_deleted_records() -> Result<()> {
     with_server(async |env| imports::items_of_deleted_records(env).await).await
 }

@@ -205,7 +205,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT s.id, gen_random_uuid(), clock_timestamp() + make_interval(secs => p_seconds)
     FROM ingest.connected_accounts s JOIN context.users u ON u.id = s.owner_user_id AND u.enabled
     WHERE CASE WHEN p_account IS NOT NULL THEN s.id = p_account ELSE
-        s.enabled AND s.kind = 'imap' AND coalesce(s.config->>'sync_mode', 'auto') <> 'manual'
+        s.enabled AND NOT s.login_refused AND s.kind = 'imap' AND coalesce(s.config->>'sync_mode', 'auto') <> 'manual'
         AND (s.next_sync_at IS NULL OR s.next_sync_at <= now()) END
       AND NOT EXISTS (
         SELECT FROM ingest.sync_claims o WHERE o.connected_account_id = s.id AND o.expires_at > clock_timestamp())

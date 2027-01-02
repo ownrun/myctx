@@ -392,6 +392,10 @@ pub static WAITING_MOVE: (Notify, Notify) = (Notify::const_new(), Notify::const_
 pub static DRAFT_WAITS: AtomicBool = AtomicBool::new(false);
 pub static WAITING_DRAFT: (Notify, Notify) = (Notify::const_new(), Notify::const_new());
 
+/// A sync can be in flight while the owner replaces the login.
+pub static SYNC_WAITS: AtomicBool = AtomicBool::new(false);
+pub static WAITING_SYNC: (Notify, Notify) = (Notify::const_new(), Notify::const_new());
+
 async fn wait_if_told(
     cfg: &MailSettings,
     waits: &AtomicBool,
@@ -606,7 +610,7 @@ impl ImapTransport for MockImapTransport {
 
     fn fetch_folder<'a>(
         &'a self,
-        _cfg: &'a MailSettings,
+        cfg: &'a MailSettings,
         creds: &'a MailLogin,
         folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
@@ -614,6 +618,7 @@ impl ImapTransport for MockImapTransport {
         _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FolderFetchResult, ConnectorError>> {
         Box::pin(async move {
+            wait_if_told(cfg, &SYNC_WAITS, &WAITING_SYNC).await;
             check_mock_imap_creds(creds)?;
             if folder.as_str() == NO_ANSWER {
                 std::future::pending::<()>().await;
