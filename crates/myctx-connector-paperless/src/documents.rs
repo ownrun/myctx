@@ -157,20 +157,17 @@ impl Server {
         let correspondents = documents.iter().filter_map(|raw| raw.correspondent);
         let document_types = documents.iter().filter_map(|raw| raw.document_type);
         let tags = async {
-            if let Some(tags) = all_tags {
-                return Ok(tags);
-            }
-            let used: BTreeSet<_> = documents
+            let mut tags = all_tags.unwrap_or_default();
+            // The filter can be older than a tag on a document. Ask once for the missing names.
+            // Paperless can also show a document without letting this person see all its tags.
+            let missing = documents
                 .iter()
                 .flat_map(|raw| &raw.tags)
                 .copied()
+                .filter(|id| !tags.contains_key(id))
                 .collect();
-            let count = used.len();
-            let tags = self.names("tags", Some(used)).await?;
-            if tags.len() < count {
-                return Err(incomplete("tags"));
-            }
-            Ok(tags)
+            tags.extend(self.names("tags", Some(missing)).await?);
+            Ok::<_, ConnectorError>(tags)
         };
         let (tags, correspondents, document_types) = tokio::join!(
             tags,
@@ -586,6 +583,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_filter_finds_new_tags_and_skips_hidden_names() -> anyhow::Result<()> {
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&lookups);
+        let server = connect(move |path| {
+            ok(if path.starts_with("/api/tags/") && path.split('&').any(|part| part == "id__in=3%2C4") {
+                count.fetch_add(1, Ordering::Relaxed);
+                // Tag 3 was just added. Tag 4 belongs to somebody else.
+                r#"{"count":1,"results":[{"id":3,"name":"Train"}]}"#
+            } else if path.starts_with("/api/tags/") {
+                r#"{"count":1,"results":[{"id":1,"name":"Trip"}]}"#
+            } else {
+                // The last document did not match. Its tags need no lookup.
+                r#"{"results":[{"id":7,"tags":[1,3,4]},{"id":8,"tags":[1]},{"id":9,"tags":[5]}]}"#
+            })
+        })
+        .await?;
+        let found = server.list(&["trip".to_owned()], None, FIRST).await?;
+        assert_eq!(lookups.load(Ordering::Relaxed), 1);
+        assert_eq!(found.documents.len(), 2);
+        assert_eq!(found.documents[0].details.tags, ["Train", "Trip"]);
+        assert_eq!(found.documents[1].details.tags, ["Trip"]);
+        let unfiltered = server.list(&[], None, FIRST).await?;
+        assert_eq!(unfiltered.documents.len(), 3);
+        assert_eq!(unfiltered.documents[0].details.tags, ["Trip"]);
+        assert!(unfiltered.documents[2].details.tags.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn tags_can_be_on_several_pages() -> anyhow::Result<()> {
         let server = connect(|path| {
             ok(if path.starts_with("/api/documents/1/") {
@@ -611,9 +637,9 @@ mod tests {
         assert_eq!(found.documents[0].doc_id.get(), 4);
         let unknown = server.list(&["missing".to_owned()], None, FIRST).await?;
         assert!(unknown.documents.is_empty() && !unknown.has_more);
-        // Nobody knows tag 3.
-        let incomplete = server.document(PaperlessDocId::try_new(2)?).await;
-        assert!(matches!(incomplete, Err(ConnectorError::Unavailable(_))));
+        // A shared document can have a tag that the person cannot see.
+        let shared = server.document(PaperlessDocId::try_new(2)?).await?;
+        assert!(shared.details.tags.is_empty());
         Ok(())
     }
 
@@ -799,7 +825,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_document_is_never_shown_without_its_tags() -> anyhow::Result<()> {
+    async fn a_failed_tag_request_stops_the_list_and_the_document() -> anyhow::Result<()> {
         let server = connect(|path| {
             if !path.starts_with("/api/documents/") {
                 return (503, Vec::new());
