@@ -6,7 +6,7 @@ use std::str::Utf8Error;
 use myctx_secret::SecretText;
 use zeroize::Zeroizing;
 
-const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
+pub const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
 
 /// Why a file with a secret was refused. The caller names the file.
 #[derive(Debug, thiserror::Error)]
@@ -24,10 +24,20 @@ pub enum SecretFileError {
 }
 
 /// Read a file with a key, password or token that only its owner may use. The check and the text are from the same
-/// open file, so nobody can swap the file in between.
+/// open file. For a group-readable systemd credential, also check the path in the service folder.
 ///
 /// A pipe can have any mode, because it keeps nothing. Podman gives 0777 to the one for `/dev/stdin`.
 pub fn read_secret_file(path: &Path) -> Result<SecretText, SecretFileError> {
+    // Reopening a pipe through /dev/stdin can fail after sudo changes the user.
+    // Duplicate the inherited handle so a redirected regular file also shares its position.
+    #[cfg(unix)]
+    let file = if path == Path::new("/dev/stdin") {
+        use std::os::fd::AsFd as _;
+        File::from(std::io::stdin().as_fd().try_clone_to_owned()?)
+    } else {
+        File::open(path)?
+    };
+    #[cfg(not(unix))]
     let file = File::open(path)?;
     #[cfg(unix)]
     {
@@ -35,7 +45,13 @@ pub fn read_secret_file(path: &Path) -> Result<SecretText, SecretFileError> {
 
         let found = file.metadata()?;
         let mode = found.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 && !found.file_type().is_fifo() {
+        // systemd can put a read-only credential in its service-private folder with mode 0440.
+        let credential = mode == 0o440
+            && std::env::var_os("CREDENTIALS_DIRECTORY")
+                .is_some_and(|dir| is_credential(path, Path::new(&dir)));
+        let stream = found.file_type().is_fifo()
+            || (path == Path::new("/dev/stdin") && found.file_type().is_socket());
+        if mode & 0o077 != 0 && !credential && !stream {
             return Err(SecretFileError::OpenToOthers { mode });
         }
     }
@@ -47,6 +63,13 @@ pub fn read_secret_file(path: &Path) -> Result<SecretText, SecretFileError> {
         return Err(SecretFileError::TooLarge);
     }
     Ok(std::str::from_utf8(&bytes)?.into())
+}
+
+#[cfg(unix)]
+fn is_credential(path: &Path, directory: &Path) -> bool {
+    directory.is_absolute()
+        && path.parent() == Some(directory)
+        && path.symlink_metadata().is_ok_and(|entry| entry.is_file())
 }
 
 #[cfg(all(test, unix))]
@@ -62,6 +85,7 @@ mod tests {
     #[rstest]
     #[case(0o600, true)]
     #[case(0o400, true)]
+    #[case(0o440, false)]
     #[case(0o640, false)]
     #[case(0o604, false)]
     #[case(0o610, false)]
@@ -92,6 +116,19 @@ mod tests {
             }
             anyhow::Ok(())
         })
+    }
+
+    #[test]
+    fn a_credential_must_be_a_file_in_the_service_folder() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let key = directory.path().join("credential");
+        fs::write(&key, "demo")?;
+        assert!(is_credential(&key, directory.path()));
+        assert!(!is_credential(&key, Path::new("")));
+        let link = directory.path().join("link");
+        symlink(&key, &link)?;
+        assert!(!is_credential(&link, directory.path()));
+        Ok(())
     }
 
     /// macOS cannot change the mode of a pipe.

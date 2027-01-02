@@ -108,10 +108,12 @@ fn local_paths_overlap(a: &Path, b: &Path) -> bool {
     local_paths_overlap_with_case(a, b, case_insensitive)
 }
 
-pub(super) fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Result<()> {
+pub(super) fn validate_store_namespaces<C>(
+    stores: &BTreeMap<StoreName, StoreConfig<C>>,
+) -> Result<()> {
     // 1. Global store_id uniqueness across ALL encrypted stores (LocalEncrypted + S3Encrypted).
     let mut seen_store_ids: HashMap<StoreId, &StoreName> = HashMap::new();
-    let mut s3_entries: Vec<(&StoreName, &S3StoreConfig, &str)> = Vec::new();
+    let mut s3_entries: Vec<(&StoreName, &S3StoreConfig<C>, &str)> = Vec::new();
     let mut local_entries: Vec<(&StoreName, PathBuf)> = Vec::new();
 
     stores.iter().try_for_each(|(name, cfg)| {

@@ -225,7 +225,7 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
     let input = dir.join("store/blobs").join(hh).join(jj).join(&id);
     let offline = [
         "recover-blob",
-        "--key-file",
+        "--gen-file",
         key_file.to_str().context("path")?,
         "--identity",
         &new,

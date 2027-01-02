@@ -18,20 +18,19 @@ use crate::key_file::{read_identities, take_identities};
 #[command(group(
     ArgGroup::new("source")
         .required(true)
-        .args(["store", "key_file"])
+        .args(["store", "gen_file"])
 ))]
 pub struct RecoverBlobArgs {
-    /// Name of the encrypted store in the settings, in a folder or in S3 (not with `--key-file`, `--store-id` or `--input`)
-    #[arg(long, conflicts_with_all = ["key_file", "store_id", "input"])]
+    /// Name of the encrypted store in the settings, in a folder or in S3 (not with `--gen-file`, `--store-id` or `--input`)
+    #[arg(long, conflicts_with_all = ["gen_file", "store_id", "input"])]
     store: Option<String>,
     /// Path to the key file (`gen-<N>.age`), to recover without the store
     #[arg(
         long,
-        alias = "gen-file",
         conflicts_with = "store",
         requires_all = ["identity", "store_id", "input"]
     )]
-    key_file: Option<PathBuf>,
+    gen_file: Option<PathBuf>,
     /// Path to owner-only age private identity file (required in offline mode; optional override in `--store` mode)
     #[arg(long)]
     identity: Option<PathBuf>,
@@ -39,11 +38,11 @@ pub struct RecoverBlobArgs {
     #[arg(
         long,
         conflicts_with = "store",
-        requires_all = ["key_file", "identity", "input"]
+        requires_all = ["gen_file", "identity", "input"]
     )]
     store_id: Option<String>,
     /// The `commitment` of this key in the settings of the store. Without it, nobody checks that the key file is the real one
-    #[arg(long, conflicts_with = "store", requires = "key_file")]
+    #[arg(long, conflicts_with = "store", requires = "gen_file")]
     commitment: Option<GenerationCommitment>,
     /// Blob UUIDv7 (`blob_id`)
     #[arg(long)]
@@ -52,7 +51,7 @@ pub struct RecoverBlobArgs {
     #[arg(
         long,
         conflicts_with = "store",
-        requires_all = ["key_file", "identity", "store_id"]
+        requires_all = ["gen_file", "identity", "store_id"]
     )]
     input: Option<PathBuf>,
     /// Path where verified plaintext will be written (refuses to overwrite existing files)
@@ -81,8 +80,8 @@ pub async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
         recover_blob_from_store(&stores::maintenance(&bundle)?, identities, &options).await?
     } else {
         let key_file = args
-            .key_file
-            .context("--key-file is required in offline recover-blob mode")?;
+            .gen_file
+            .context("--gen-file is required in offline recover-blob mode")?;
         let identity = args
             .identity
             .context("--identity is required in offline recover-blob mode")?;

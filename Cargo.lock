@@ -2910,6 +2910,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.31",
+ "zeroize",
 ]
 
 [[package]]
@@ -3013,6 +3014,7 @@ dependencies = [
 name = "myctx-config"
 version = "0.2.0"
 dependencies = [
+ "age",
  "anyhow",
  "jiff",
  "myctx-age-keys",
@@ -3029,6 +3031,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.31",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "url",

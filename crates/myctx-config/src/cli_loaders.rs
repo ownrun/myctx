@@ -104,10 +104,16 @@ fn into_encrypted_bootstrap(bundle: EncryptedStoreCliConfig) -> EncryptedStoreBo
 /// For a command that needs no other table.
 fn read_files_table() -> Result<RawFilesConfig> {
     refuse_old_variables()?;
+    if let Some(files) = crate::encrypted::command_settings(|raw| raw.files.clone()) {
+        return Ok(files);
+    }
     let config = Config::read_config_toml()?;
-    let raw: RawFilesOnlyConfig = crate::parse_toml(&config.contents)
+    let mut raw: RawFilesOnlyConfig = crate::parse_toml(&config.contents)
         .with_context(|| format!("failed to parse [files] from {}", config.source))?;
-    config.refuse_open_secret(raw.files.has_secret())?;
+    let mut plain = false;
+    raw.files
+        .visit_secrets(&mut |_, setting| plain |= setting.is_plain());
+    config.refuse_open_secret(plain)?;
     Ok(raw.files)
 }
 
@@ -186,20 +192,26 @@ impl Config {
     /// Only `[embeddings]`, for the commands of the database owner. They need no other setting or secret.
     pub fn load_embeddings_only() -> Result<EmbeddingsConfig> {
         refuse_old_variables()?;
+        if let Some(embeddings) = crate::encrypted::command_settings(|raw| raw.embeddings.clone()) {
+            return resolve_raw_embeddings(embeddings);
+        }
         let config = Self::read_config_toml().context(
             "this command needs [embeddings] from config.toml. If the database owner cannot read the file, mount it into the container or put its text into MYCTX_CONFIG_TOML and remove MYCTX_CONFIG",
         )?;
-        let raw: RawEmbeddingsOnlyConfig = crate::parse_toml(&config.contents)
+        let mut raw: RawEmbeddingsOnlyConfig = crate::parse_toml(&config.contents)
             .with_context(|| format!("failed to parse [embeddings] from {}", config.source))?;
-        config.refuse_open_secret(raw.embeddings.has_token())?;
+        let mut plain = false;
+        raw.embeddings
+            .visit_secrets(&mut |_, setting| plain |= setting.is_plain());
+        config.refuse_open_secret(plain)?;
         resolve_raw_embeddings(raw.embeddings)
     }
 
     /// Only `[files]`, for `backup-manifest`. It needs no secret from a variable.
-    pub fn from_toml_files_only(toml_str: &str) -> Result<FilesConfig> {
+    pub fn from_toml_files_only(toml_str: &str) -> Result<FilesConfig<()>> {
         let raw: RawFilesOnlyConfig =
             crate::parse_toml(toml_str).context("failed to parse [files] in config.toml")?;
-        resolve_raw_files(raw.files, FilesValidationMode::Strict)
+        raw.files.for_backup()
     }
 
     /// Load a local store (`LocalPlaintext` or `LocalEncrypted`) in bootstrap mode for `myctx local-qualify --store <name>`.
@@ -314,10 +326,27 @@ impl Config {
             server: Address,
             files: RawFilesConfig,
         }
-        let config = Self::read_config_toml()?;
-        let raw: Settings =
-            crate::parse_toml(&config.contents).context("failed to parse store settings")?;
-        config.refuse_open_secret(raw.files.has_secret() || raw.server.db_url.is_some())?;
+        let raw = if let Some(opened) = crate::encrypted::command_settings(|raw| Settings {
+            server: Address {
+                db_url: raw.server.as_ref().and_then(|server| server.db_url.clone()),
+            },
+            files: raw.files.clone(),
+        }) {
+            opened
+        } else {
+            let config = Self::read_config_toml()?;
+            let mut raw: Settings =
+                crate::parse_toml(&config.contents).context("failed to parse store settings")?;
+            let mut plain = raw
+                .server
+                .db_url
+                .as_ref()
+                .is_some_and(crate::secrets::SecretSetting::is_plain);
+            raw.files
+                .visit_secrets(&mut |_, setting| plain |= setting.is_plain());
+            config.refuse_open_secret(plain)?;
+            raw
+        };
         let db_url = raw
             .server
             .db_url

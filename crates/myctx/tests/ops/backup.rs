@@ -176,7 +176,7 @@ prefix = "prod"
                 Ok(root.join("restored").join(path.strip_prefix("/")?))
             };
             let config = fs::read_to_string(restored(&root.join("config.toml"))?)?;
-            let files = Config::from_toml_files_only(&config)?;
+            let files = load(&config)?.files;
             // The migration left the first copy in the readable store, and that store is saved too.
             let hash = sha256_hex(b"migrated");
             let readable = restored(&dir.join("readable/sha256"))?;

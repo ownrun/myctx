@@ -419,13 +419,29 @@ pub(crate) struct RawAuthConfig {
 }
 
 impl RawAuthConfig {
-    pub(crate) fn has_secret(&self) -> bool {
-        self.external_as.introspection_client_secret.is_some()
-            || self
-                .provider
-                .iter()
-                .chain(self.providers.iter().flatten())
-                .any(|provider| provider.client_secret.is_some())
+    pub(crate) fn visit_secrets(&mut self, visit: &mut impl FnMut(String, &mut SecretSetting)) {
+        if let Some(secret) = &mut self.external_as.introspection_client_secret {
+            visit(
+                "auth.external_as.introspection_client_secret".into(),
+                secret,
+            );
+        }
+        if let Some(secret) = self
+            .provider
+            .as_mut()
+            .and_then(|provider| provider.client_secret.as_mut())
+        {
+            visit("auth.provider.client_secret".into(), secret);
+        }
+        self.providers.iter_mut().flatten().for_each(|provider| {
+            if let Some(secret) = &mut provider.client_secret {
+                let id = provider
+                    .id
+                    .as_ref()
+                    .map_or(DEFAULT_OIDC_PROVIDER_ID, |id| id.as_str());
+                visit(format!("auth.providers.{id}.client_secret"), secret);
+            }
+        });
     }
 }
 
