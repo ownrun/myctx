@@ -2699,6 +2699,14 @@ fn the_public_address_is_only_an_address(
     "[files.stores.one.encryption]\nmode = 'DEMO'",
     "line 2, column 8: files.stores.one.encryption.mode: must be one of: encrypted"
 )]
+#[case::active_generation(
+    "[files.stores.one.encryption]\nactive_gen = 'DEMO7341'",
+    "line 2, column 14: files.stores.one.encryption.active_gen: has a value of the wrong kind"
+)]
+#[case::generation_id(
+    "[[files.stores.one.encryption.generations]]\nid = 'DEMO7341'",
+    "line 2, column 6: files.stores.one.encryption.generations[0].id: has a value of the wrong kind"
+)]
 #[case::name_of_a_store(
     "[files.stores.'DEMO 7341']\ntype = 'local'",
     "line 1, column 15: files.stores, entry 1: store name"
@@ -2784,11 +2792,11 @@ fn a_secret_in_the_file_is_named_by_its_place(
 )]
 #[case::generation(
     "[[files.stores.one.encryption.generations]]\nid = 0",
-    "line 2, column 6: files.stores.one.encryption.generations[0].id: has a value that does not fit"
+    "line 2, column 6: files.stores.one.encryption.generations[0].id: must be at least 1, not 0."
 )]
-#[case::same_name(
-    "[files.stores.one]\ntype = 'local'\n[files.stores.ONE]\ntype = 'local'",
-    "line 3, column 15: files.stores, entry 2: two stores have the same name"
+#[case::active_generation(
+    "[files.stores.one.encryption]\nactive_gen = 0",
+    "line 2, column 14: files.stores.one.encryption.active_gen: must be at least 1, not 0."
 )]
 fn a_wrong_setting_is_named_by_its_place(#[case] toml: &str, #[case] reason: &str) -> Result<()> {
     let error = parse_toml::<RawConfig>(toml)
@@ -2796,6 +2804,22 @@ fn a_wrong_setting_is_named_by_its_place(#[case] toml: &str, #[case] reason: &st
         .context("it was accepted")?;
     let shown = format!("{error:#}");
     assert!(shown.starts_with(reason), "{shown}");
+    Ok(())
+}
+
+#[rstest]
+#[case::capitals("ONE")]
+#[case::whitespace("' one '")]
+fn repeated_store_points_to_the_second_name(#[case] second: &str) -> Result<()> {
+    let settings =
+        format!("[files.stores.one]\ntype = 'local'\n[files.stores.{second}]\ntype = 'local'");
+    let error = parse_toml::<RawConfig>(&settings)
+        .err()
+        .context("one store replaced another")?;
+    assert_eq!(
+        format!("{error:#}"),
+        "line 3, column 15: files.stores, entry 2: two stores have the same name after trimming whitespace and ignoring case"
+    );
     Ok(())
 }
 
@@ -3180,7 +3204,7 @@ fn a_generation_is_not_0(
     #[case] to: &str,
     #[case] setting: &str,
 ) -> Result<()> {
-    let reason = format!("files.stores.myb2.encryption.{setting}: has a value that does not fit");
+    let reason = format!("files.stores.myb2.encryption.{setting}: must be at least 1, not 0.");
     refused_without_the_secret(s3_store_changed(from, to), &reason)
 }
 

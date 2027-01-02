@@ -30,8 +30,8 @@ use crate::entered::{
 };
 use crate::limits::{
     BlobBytes, ChunksPerPart, ConcurrentTransfers, DirectUploadBytes, DownloadTtl,
-    MultipartSessionTtl, OpenLinks, OpenUploads, ProviderPartBytes, S3ConnectTimeout,
-    S3RequestTimeout, UploadCutoff, UploadTtl, unwrap_in_const,
+    MultipartSessionTtl, NumberOutsideLimit, OpenLinks, OpenUploads, ProviderPartBytes,
+    S3ConnectTimeout, S3RequestTimeout, UploadCutoff, UploadTtl, unwrap_in_const,
 };
 use crate::secrets::SecretSetting;
 
@@ -241,8 +241,26 @@ impl StoreConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawGenerationConfig {
+    #[serde(deserialize_with = "generation_id")]
     id: GenerationId,
     commitment: GenerationCommitment,
+}
+
+/// Let GenerationId check the number, but report the limit in the same words as other settings.
+fn generation_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<GenerationId, D::Error> {
+    let entered = u32::deserialize(deserializer)?;
+    GenerationId::try_from(entered).map_err(|_| {
+        serde::de::Error::custom(NumberOutsideLimit::TooSmall {
+            min: GenerationId::FIRST.get().into(),
+            entered: entered.into(),
+        })
+    })
+}
+
+fn active_generation<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<GenerationId>, D::Error> {
+    generation_id(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -253,7 +271,7 @@ struct RawStoreEncryptionConfig {
     store_id: Option<StoreId>,
     #[serde(default)]
     recipient_policy: RecipientPolicy,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "active_generation")]
     active_gen: Option<GenerationId>,
     #[serde(default)]
     min_next_gen: Option<u32>,
@@ -370,14 +388,14 @@ impl RawStoreConfig {
     }
 }
 
-/// Two names that differ only in case are the same store.
+/// Compare store names after StoreName has trimmed whitespace and folded case.
 fn stores_by_name<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<BTreeMap<StoreName, RawStoreConfig>>, D::Error> {
     crate::entered::by_name(
         deserializer,
         "a table of stores",
-        "two stores have the same name, because capital letters do not count",
+        "two stores have the same name after trimming whitespace and ignoring case",
     )
     .map(Some)
 }
