@@ -106,6 +106,11 @@ pub(crate) type ShownRevisions = BTreeMap<RecordUuid, Option<i32>>;
 pub struct RecordsToChange(ShownRevisions);
 
 impl RecordsToChange {
+    /// One record with the revision that the page showed.
+    pub fn one(id: RecordUuid, revision: ExpectedRevision) -> Self {
+        Self([(id, Some(revision.into_inner()))].into())
+    }
+
     /// `shown` has the revisions that the page showed. An assistant names none.
     pub fn new(
         ids: &[RecordUuid],
