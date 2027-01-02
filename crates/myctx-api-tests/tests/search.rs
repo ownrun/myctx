@@ -19,7 +19,9 @@ use myctx_server::options::pool_options;
 use myctx_test_database::enroll_embeddings;
 use myctx_test_server::fixtures::{NewFile, TestServer, json_arr, json_str, json_uuid};
 use myctx_transfers::text::Extractor;
-use myctx_types::{ApprovalTime, EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
+use myctx_types::{
+    ApprovalTime, EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, RecordUuid,
+};
 use rstest::rstest;
 use serde_json::{Value, json};
 use sqlx::{Connection as _, Executor as _, PgConnection};
@@ -1003,9 +1005,12 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
     .execute(admin)
     .await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
+    let id = RecordUuid::now_v7();
+    let sealed = env.keys.seal_text(id, &"Private description".parse()?)?;
     sqlx::query(
         "SELECT context.add_record('file',context.acting_user(),name,p_mime=>mime,p_checksum=>sha256,
-                                   p_sensitive=>sensitive,p_sealed=>CASE WHEN sensitive THEN $3 END)
+                                   p_sensitive=>sensitive,p_id=>CASE WHEN sensitive THEN $3 ELSE uuidv7() END,
+                                   p_sealed=>CASE WHEN sensitive THEN $4 END)
          FROM (VALUES
            ('database.txt','text/plain',$1,false), ('folder.yaml','application/yaml',$2,false),
            ('sensitive.txt','text/plain',$1,true), ('encrypted.txt','text/plain',repeat('e',64),false)
@@ -1013,8 +1018,8 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
     )
     .bind(database)
     .bind(folder.sha256_hex.as_str())
-    // Nobody opens it here.
-    .bind([&[2_u8][..], &[0; 48]].concat())
+    .bind(id.as_uuid())
+    .bind(sealed.as_bytes())
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
