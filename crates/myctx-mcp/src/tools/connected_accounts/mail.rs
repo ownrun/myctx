@@ -49,6 +49,10 @@ pub(crate) async fn manage_mail(
             .ok_or_else(no_request)?
         {
             MailDeleteResult::Pending(end) => Err(waits(deps, id, end)),
+            MailDeleteResult::Running => Err(ServiceError::tool(
+                ErrorCode::Unavailable,
+                "The mailbox is still moving the chosen mails. Check the result later with the same `request_id`. Do not start another move.",
+            )),
             MailDeleteResult::Denied(end) => Err(denied(deps, auth, end)),
             MailDeleteResult::Done(results) => mail_results(results),
         };

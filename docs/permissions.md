@@ -659,7 +659,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | Only the person in the console can choose the mails for the trash and start the move, [on the page of the request](sharing.md#mail-trash). One click counts for one request, and a second click moves nothing. | Function |
 | The mails go only to the one folder that the mail server marks as the trash. The server compares them and the folder with the list again before it moves anything. | Server |
 | The list of such a request is kept encrypted, with folder, subject, sender and date, but no text. It can be read until the request ends, or for a day after the answer. The daily clean-up then removes it. | Function. The encryption: server |
-| It can neither move nor answer a mail whose record is in the trash of myctx. For a mail that is saved as something sensitive it needs an approval to read the record. | Server, with row rules |
+| It can neither move nor answer a mail whose record is in the trash of myctx. For a mail that is saved as something sensitive it needs an approval to read the record. This must still hold when the person clicks to move it to the trash. If it expired, the person can leave that mail out or renew the approval. | Server, with row rules |
 | Finding, reading and the sync open the mailbox only for reading. | Server |
 | In a paused account nothing moves, and no draft is saved. While one call moves a mail, another call for the same mail is refused. | Function |
 | The person sees each moved mail and each draft under [what assistants did](sharing.md#what-assistants-did), a draft with its addresses, and can move an archived mail back there. Nobody else sees the list. | Row rule |
