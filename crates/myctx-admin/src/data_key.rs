@@ -79,6 +79,10 @@ pub struct OldKeyArg {
 }
 
 impl OldKeyArg {
+    fn supplied(&self) -> bool {
+        self.old_main_key_file.is_some() || self.restore_key_file.is_some()
+    }
+
     fn read(&self) -> Result<OldKey> {
         let read = |path: &Path, option: &str| {
             read_secret_file(path)
@@ -176,16 +180,14 @@ fn publish(mut new: NamedTempFile, folder: &Path, file: &Path, key: &DatabaseKey
     Ok(())
 }
 
-fn check_creation_target(file: &Path, old: &OldKeyArg) -> Result<()> {
+fn check_creation_target(file: &Path) -> Result<()> {
     anyhow::ensure!(
         file.is_absolute(),
         "--create-database-key-file needs an absolute path"
     );
     anyhow::ensure!(
-        old.old_main_key_file.is_none()
-            && old.restore_key_file.is_none()
-            && std::env::var_os("MYCTX_MAIN_KEY").is_none_or(|key| key.is_empty()),
-        "omit --create-database-key-file for a manual move"
+        std::env::var_os("MYCTX_MAIN_KEY").is_none_or(|key| key.is_empty()),
+        "unset MYCTX_MAIN_KEY and supply the old key with --old-main-key-file for a move"
     );
     if let Some(source) = Config::active_database_key_source()? {
         anyhow::ensure!(
@@ -196,6 +198,37 @@ fn check_creation_target(file: &Path, old: &OldKeyArg) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// A manual import can read from a pipe. The destination belongs to the job, like its temporary file.
+fn import_key_file(file: &Path, key: &DatabaseKey) -> Result<DatabaseKey> {
+    let folder = file
+        .parent()
+        .context("missing folder for the database key")?;
+    let new = NamedTempFile::new_in(folder)?;
+    #[cfg(unix)]
+    let owner = {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        new.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        new.as_file().metadata()?.uid()
+    };
+    if !file.try_exists()? {
+        publish(new, folder, file, key)?;
+    }
+    let found = file.symlink_metadata()?;
+    anyhow::ensure!(found.is_file(), "expected a regular database key file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+
+        anyhow::ensure!(
+            found.uid() == owner && matches!(found.mode() & 0o777, 0o400 | 0o600),
+            "the database key file must be private and belong to the user running the upgrade"
+        );
+    }
+    Ok(DatabaseKey::parse(&read_secret_file(file)?)?)
 }
 
 fn initial_key(file: &Path, empty: bool) -> Result<DatabaseKey> {
@@ -228,19 +261,37 @@ pub(crate) async fn key_for_upgrade(
     create: Option<&Path>,
 ) -> Result<Option<UpgradeKey>> {
     if let Some(file) = create {
-        check_creation_target(file, old)?;
+        check_creation_target(file)?;
     }
     let (table, ids): (bool, bool) = sqlx::query_as(
         "SELECT to_regclass('mcp.database_key') IS NOT NULL, to_regclass('mcp.database_key_id') IS NOT NULL",
     )
     .fetch_one(pool)
     .await?;
-    if ids
-        && let Some(saved) =
-            sqlx::query_scalar::<_, Vec<u8>>("SELECT key_id FROM mcp.database_key_id")
-                .fetch_optional(pool)
-                .await?
-    {
+    let registered = if ids {
+        sqlx::query_as::<_, (Vec<u8>, bool)>("SELECT key_id, legacy FROM mcp.database_key_id")
+            .fetch_optional(pool)
+            .await?
+    } else {
+        None
+    };
+    if let Some(file) = create.filter(|_| old.supplied()) {
+        // An explicit move must never fall through to fresh setup, even on an empty database.
+        let sealed = if table { sealed_key(pool).await? } else { None }
+            .context("no old sealed database key to import")?;
+        let opened = old
+            .open(&sealed)
+            .context("cannot open the old sealed database key")?;
+        if let Some((saved, legacy)) = registered {
+            anyhow::ensure!(
+                legacy && opened.key.id().as_bytes() == saved,
+                "the old sealed key is no longer the registered database key"
+            );
+        }
+        let key = import_key_file(file, opened.database_key())?;
+        return Ok(Some(UpgradeKey::checked(sealed, opened, &key)?));
+    }
+    if let Some((saved, _)) = registered {
         if let Some(file) = create {
             let key = initial_key(file, false)?;
             anyhow::ensure!(
@@ -276,15 +327,14 @@ pub(crate) async fn key_for_upgrade(
         })
     });
     let (opened, key) = if let Some(source) = source
-        && (!auto || encrypted || old.old_main_key_file.is_some() || old.restore_key_file.is_some())
+        && (!auto || encrypted || old.supplied())
     {
         let opened = old.open(&sealed).context(MOVE)?;
         (opened, DatabaseKey::parse(&source.read()?)?)
     } else {
         anyhow::ensure!(
             !encrypted
-                && old.old_main_key_file.is_none()
-                && old.restore_key_file.is_none()
+                && !old.supplied()
                 && std::env::var_os("MYCTX_MAIN_KEY").is_none_or(|v| v.is_empty()),
             MOVE
         );

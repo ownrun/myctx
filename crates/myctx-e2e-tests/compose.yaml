@@ -20,7 +20,9 @@ services:
 
   bootstrap:
     <<: *image
-    command: ["db", "bootstrap", "--host", "postgres"]
+    command: db bootstrap --host postgres ${MYCTX_CREATE_DATABASE_KEY:+--create-database-key-file /var/lib/myctx-keys/database_key}
+    volumes:
+      - keys:/var/lib/myctx-keys
     depends_on:
       postgres:
         condition: service_healthy
@@ -72,6 +74,7 @@ services:
       MYCTX_CONFIG_TOML: ${MYCTX_CONFIG_TOML:?src/stack.rs sets it}
     volumes:
       - files:/var/lib/myctx
+      - keys:/var/lib/myctx-keys:ro
     read_only: true
     tmpfs: [/tmp]
 
@@ -85,6 +88,7 @@ services:
       disable: true
 
 volumes:
+  keys:
   database:
   files:
   sign_in:

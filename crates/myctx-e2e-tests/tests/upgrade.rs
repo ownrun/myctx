@@ -32,6 +32,7 @@ async fn an_upgrade_keeps_what_people_saved_and_who_may_open_it() -> Result<()> 
         ),
         ("MYCTX_CONFIG_TOML", other_lines.join("\n")),
         ("MYCTX_IMAGE", LAST_RELEASE.to_owned()),
+        ("MYCTX_CREATE_DATABASE_KEY", String::new()),
         ("MYCTX_SERVER_KEY", main_key.private.clone()),
         ("MYCTX_RECOVERY_RECIPIENT", restore_key.public.clone()),
     ]);
@@ -47,17 +48,19 @@ async fn an_upgrade_keeps_what_people_saved_and_who_may_open_it() -> Result<()> 
         "exec -T postgres psql -X -U postgres -d postgres -v ON_ERROR_STOP=1",
         include_bytes!("../../myctx-schema/sql/rename_roles.sql"),
     )?;
-    let export = "run --rm -T bootstrap db key export --old-main-key-file /dev/stdin";
-    let key = String::from_utf8(compose(&new, export, main_key.private.as_bytes())?)?;
     let config = CONFIG.replacen(
         "[server]",
-        &format!("[server]\ndatabase_key = {:?}", key.trim()),
+        "[server]\ndatabase_key = { file = '/var/lib/myctx-keys/database_key' }",
         1,
     );
     new.insert("MYCTX_CONFIG_TOML", config);
+    // Only the job can write the key volume. The server and worker mount the same file read-only.
+    let import = "run --rm -T bootstrap db migrate --old-main-key-file /dev/stdin --create-database-key-file /var/lib/myctx-keys/database_key";
+    compose(&new, import, main_key.private.as_bytes())?;
+    // Losing the answer after the commit is safe. A restore key verifies the same sealed row.
     compose(
         &new,
-        "run --rm -T bootstrap db migrate --restore-key-file /dev/stdin",
+        &import.replace("--old-main-key-file", "--restore-key-file"),
         restore_key.private.as_bytes(),
     )?;
     stack.start_all(&new).await?;

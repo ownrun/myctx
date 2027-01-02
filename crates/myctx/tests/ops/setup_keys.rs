@@ -15,6 +15,25 @@ use sqlx::Executor as _;
 use crate::cli::cli_with;
 
 #[test]
+fn a_missing_import_key_is_reported_before_connecting() -> Result<()> {
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .args([
+            "db",
+            "key",
+            "export",
+            "--old-main-key-file",
+            "/missing/DEMO-private",
+        ])
+        .output()?;
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr)?;
+    assert!(error.contains("cannot use the file in --old-main-key-file"));
+    assert!(!error.contains("DEMO-private"));
+    Ok(())
+}
+
+#[test]
 fn retired_reseal_options_direct_the_operator_to_export() -> Result<()> {
     ["--old-main-key-file", "--restore-key-file"]
         .into_iter()
@@ -62,6 +81,10 @@ async fn setup_resumes_with_the_same_key_only_on_an_empty_database() -> Result<(
         let file = dir.join("database_key");
         let path = file.to_str().context("path")?;
         let migrate = ["db", "migrate", "--create-database-key-file", path];
+        // A mistyped upgrade against a fresh database must never make a new key.
+        let import = [&migrate[..], &["--old-main-key-file", "/missing/DEMO-key"]].concat();
+        cli_with(db, &[], &import, Some("no old sealed database key"))?;
+        assert!(!file.exists());
         let configured = DatabaseKey::generate().encode();
         let inline = format!("server.database_key = {:?}", configured.expose());
         let other = "server.database_key = { file = '/demo/other' }";
@@ -83,7 +106,7 @@ async fn setup_resumes_with_the_same_key_only_on_an_empty_database() -> Result<(
             db,
             &[("MYCTX_MAIN_KEY", "DEMO-legacy")],
             &migrate,
-            Some("omit --create-database-key-file"),
+            Some("unset MYCTX_MAIN_KEY"),
         )?;
         assert!(!refused.contains("DEMO-legacy"));
         assert!(!file.exists());
@@ -282,6 +305,114 @@ async fn a_manual_move_checks_the_export_and_keeps_the_old_row() -> Result<()> {
                 .await?
                 .copy_proved()
         );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn importing_a_sealed_key_never_generates_or_overwrites_one() -> Result<()> {
+    use std::os::unix::fs::{MetadataExt as _, symlink};
+
+    isolated(async |db| {
+        db.prepare().await?;
+        let dir = TestTempDir::new("import-key")?;
+        let save = |name: &str, text: &str| -> Result<String> {
+            let file = dir.join(name);
+            fs::write(&file, text)?;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o400))?;
+            Ok(file.to_str().context("path")?.to_owned())
+        };
+        let (main, _) = new_identity()?;
+        let (restore, public) = new_identity()?;
+        let main_file = save("main", main.as_ref().expose())?;
+        let restore_file = save("restore", restore.as_ref().expose())?;
+        let file = dir.join("database_key");
+        let path = file.to_str().context("target path")?;
+        let run = |flag: &str, input: &str, error: Option<&str>| -> Result<()> {
+            let args = [
+                "db",
+                "migrate",
+                flag,
+                input,
+                "--create-database-key-file",
+                path,
+            ];
+            let output = cli_with(db, &[], &args, error)?;
+            assert!(!output.contains(main.as_ref().expose()));
+            assert!(!output.contains(restore.as_ref().expose()));
+            if file.is_file() {
+                assert!(!output.contains(fs::read_to_string(&file)?.trim()));
+            }
+            Ok(())
+        };
+        let old = "--old-main-key-file";
+        let backup = "--restore-key-file";
+        run(old, &main_file, Some("no old sealed database key"))?;
+        assert!(!file.exists());
+
+        let identities = AgeIdentities::parse(main.as_ref(), ClassicalKeys::Refused)?;
+        let (sealed, opened) = SealedKey::generate(&identities, Some(&public))?;
+        sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
+            .bind(&sealed.sealed)
+            .bind(&sealed.proof)
+            .execute(&db.admin)
+            .await?;
+        let refused = Some("cannot open the old sealed database key");
+        run(old, "/missing/DEMO-key", refused)?;
+        run(old, &restore_file, refused)?;
+        run(backup, &main_file, refused)?;
+        assert!(!file.exists());
+
+        let wrong = DatabaseKey::generate().encode();
+        let other = save("other", wrong.expose())?;
+        symlink(&other, &file)?;
+        run(old, &main_file, Some("regular database key file"))?;
+        assert!(file.is_symlink());
+        fs::remove_file(&file)?;
+        fs::write(&file, wrong.expose())?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644))?;
+        run(old, &main_file, Some("must be private"))?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+        run(old, &main_file, Some("does not match the old sealed key"))?;
+        assert!(fs::read_to_string(&file)? == wrong.expose());
+        fs::remove_file(&file)?;
+
+        // An interruption before the database commit leaves the right file and no ID.
+        let existing = save("database_key", opened.database_key().encode().expose())?;
+        let inode = fs::metadata(existing)?.ino();
+        run(old, &main_file, None)?;
+        assert_eq!(file.metadata()?.ino(), inode);
+        fs::remove_file(&file)?;
+        run(backup, &restore_file, None)?;
+        let found = file.metadata()?;
+        assert_eq!(found.mode() & 0o777, 0o600);
+        assert_eq!(found.uid(), fs::metadata(&main_file)?.uid());
+        assert!(DatabaseKey::parse(&fs::read_to_string(&file)?.into())? == *opened.database_key());
+        let keys = open_data_key(&db.admin, Some(opened.database_key()), KeyUse::Check).await?;
+        assert!(!keys.copy_proved());
+        assert!(keys.require_for_texts().is_err());
+
+        // A retry after the commit still checks the supplied identity and the original file.
+        run(backup, &main_file, refused)?;
+        run(old, &main_file, None)?;
+        assert_eq!(found.ino(), file.metadata()?.ino());
+        fs::remove_file(&file)?;
+        let stale = Some("no longer the registered database key");
+        let other_key = myctx_sealing::DataKey::new(&DatabaseKey::generate())?;
+        sqlx::query("UPDATE mcp.database_key_id SET key_id = $1")
+            .bind(other_key.id().as_bytes())
+            .execute(&db.admin)
+            .await?;
+        run(old, &main_file, stale)?;
+        assert!(!file.exists());
+        sqlx::query("UPDATE mcp.database_key_id SET key_id = $1, legacy = false")
+            .bind(opened.key.id().as_bytes())
+            .execute(&db.admin)
+            .await?;
+        run(old, &main_file, stale)?;
+        assert!(!file.exists());
         Ok(())
     })
     .await

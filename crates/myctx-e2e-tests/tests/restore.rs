@@ -31,13 +31,9 @@ blob_dir = "/var/lib/myctx/blobs-encrypted"
 async fn a_backup_and_copies_of_the_keys_are_enough_for_a_new_server() -> Result<()> {
     let stack = Stack::empty()?;
     let store = Key::new()?;
-    let make_key = "run --rm --no-deps -T bootstrap db key new-data-key";
-    let printed = String::from_utf8(compose(&Settings::new(), make_key, b"")?)?;
-    let database_key = printed.trim();
-    anyhow::ensure!(!database_key.is_empty(), "no database key");
     let config = CONFIG.replace(
         "[server]",
-        &format!("[server]\ndatabase_key = '{database_key}'"),
+        "[server]\ndatabase_key.file = '/var/lib/myctx-keys/database_key'",
     ) + FILE_STORE;
     let recipients = [&store.public];
     let encryption = format!(
@@ -49,10 +45,16 @@ async fn a_backup_and_copies_of_the_keys_are_enough_for_a_new_server() -> Result
     let config = config + str::from_utf8(&compose(&old, init, b"")?)?;
     let old = settings(&config, &store.private);
     stack.start_all(&old).await?;
+    let volume = KeyVolume::find(&old)?;
+    let saved = String::from_utf8(volume.read()?)?;
+    let database_key = saved.trim();
+    anyhow::ensure!(!database_key.is_empty(), "no database key");
     let prove = "run --rm -T bootstrap db key prove --database-key-file /dev/stdin";
     compose(&old, prove, database_key.as_bytes())?;
     compose(&old, "stop worker myctx", b"")?;
     stack.start_all(&old).await?;
+    let show = "run --rm -T bootstrap db key show";
+    let registered = compose(&old, show, b"")?;
     let agent = Agent::connect(ALICE, &["vault:read", "vault:write"]).await?;
     let (note, file) = save(&agent).await?;
     check(&agent, &note, &file).await?;
@@ -102,7 +104,14 @@ async fn a_backup_and_copies_of_the_keys_are_enough_for_a_new_server() -> Result
     let config = config.replace(&store.public, &replacement.public);
     let new = settings(&config, &replacement.private);
     compose(&new, "up -d --wait postgres", b"")?;
-    compose(&new, "run --rm -T bootstrap", b"")?;
+    // The saved .env requests creation. Override it before initializing the empty
+    // database, while the copy of the original key is still off the server.
+    let mut restore_settings = new.clone();
+    restore_settings.insert("MYCTX_CREATE_DATABASE_KEY", String::new());
+    compose(&restore_settings, "run --rm -T bootstrap", b"")?;
+    compose(&restore_settings, "create --no-recreate bootstrap", b"")?;
+    let restored = KeyVolume::find(&restore_settings)?;
+    restored.check_empty()?;
     let rename = b"ALTER DATABASE context RENAME TO context_empty;\nCREATE DATABASE context;";
     compose(&new, psql, rename)?;
     let setup = compose(&new, "run --rm -T bootstrap db setup-sql", b"")?;
@@ -119,6 +128,11 @@ async fn a_backup_and_copies_of_the_keys_are_enough_for_a_new_server() -> Result
           FROM pg_class WHERE oid = 'ingest.password_sign_ins'::regclass;",
     )?;
     assert_eq!(str::from_utf8(&restored_unlogged)?.trim(), "u|0");
+    restored.copy_from(&saved)?;
+    // A second attempt with a different file must leave the recovered key intact.
+    assert!(restored.copy_from("DEMO-do-not-overwrite").is_err());
+    assert!(restored.read()? == saved.as_bytes());
+    assert_eq!(compose(&new, show, b"")?, registered);
     compose(&new, "create", b"")?;
     compose(&new, "cp -a - myctx:/var/lib/myctx", &files)?;
     compose(&new, "cp -a - rauthy:/app/data", &accounts)?;
@@ -138,10 +152,82 @@ async fn a_backup_and_copies_of_the_keys_are_enough_for_a_new_server() -> Result
 }
 
 fn settings(config: &str, keys: &str) -> Settings {
-    Settings::from([(
-        "MYCTX_CONFIG_TOML",
-        format!("{config}\nstore_key = \"\"\"{keys}\"\"\"\n"),
-    )])
+    Settings::from([
+        ("COMPOSE_ENV_FILES", "setup/standalone.env".to_owned()),
+        (
+            "MYCTX_CONFIG_TOML",
+            format!("{config}\nstore_key = \"\"\"{keys}\"\"\"\n"),
+        ),
+    ])
+}
+
+/// As in the standalone restore guide, use the already available PostgreSQL
+/// image for its shell. Only the key volume is mounted, with no network.
+struct KeyVolume {
+    name: String,
+    image: String,
+}
+
+impl KeyVolume {
+    fn find(settings: &Settings) -> Result<Self> {
+        let container = String::from_utf8(compose(settings, "ps -aq bootstrap", b"")?)?;
+        let mut inspect = Command::new("docker");
+        inspect.args([
+            "inspect", "-f",
+            r#"{{range .Mounts}}{{if eq .Destination "/var/lib/myctx-keys"}}{{.Name}}{{end}}{{end}}"#,
+            container.trim(),
+        ]);
+        let name = String::from_utf8(run(&mut inspect, b"")?)?;
+        let image = String::from_utf8(compose(settings, "images -q postgres", b"")?)?;
+        anyhow::ensure!(
+            !name.trim().is_empty() && !image.trim().is_empty(),
+            "missing volume or image"
+        );
+        Ok(Self {
+            name: name.trim().to_owned(),
+            image: image.trim().to_owned(),
+        })
+    }
+
+    fn shell(&self, script: &str, input: &[u8]) -> Result<Vec<u8>> {
+        let mut docker = Command::new("docker");
+        docker.args([
+            "run",
+            "--rm",
+            "-i",
+            "--pull=never",
+            "--network",
+            "none",
+            "--user",
+            "65532:65532",
+            "--mount",
+            &format!("type=volume,src={},dst=/keys", self.name),
+            "--entrypoint",
+            "sh",
+            &self.image,
+            "-ec",
+            script,
+        ]);
+        run(&mut docker, input)
+    }
+
+    fn read(&self) -> Result<Vec<u8>> {
+        self.shell("cat /keys/database_key", b"")
+    }
+
+    fn check_empty(&self) -> Result<()> {
+        self.shell("test ! -e /keys/database_key", b"").map(drop)
+    }
+
+    fn copy_from(&self, key: &str) -> Result<()> {
+        let script = r#"umask 077
+tmp=$(mktemp /keys/restore.XXXXXX)
+trap 'rm -f -- "$tmp"' EXIT
+cat > "$tmp"
+test -s "$tmp"
+ln -T "$tmp" /keys/database_key"#;
+        self.shell(script, key.as_bytes()).map(drop)
+    }
 }
 
 /// Save a sensitive note with a sensitive file, and the login of a mailbox. Returns both IDs.

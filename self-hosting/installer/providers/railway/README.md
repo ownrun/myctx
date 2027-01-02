@@ -8,6 +8,8 @@ Railway supplies the public domain and service discovery. The app reads its sett
 
 The services can start in any order on first installation. The private [bootstrap job](../../../../docs/server-installation.md#database-bootstrap) initializes PostgreSQL and migrates the schema as the owner. The app retries database startup checks for a limited time and never receives the owner or administrator password. The app uses Railway's root UID setting for its [root-owned volume](https://docs.railway.com/volumes). Database access still runs as the restricted runtime role.
 
+**The template cannot upgrade a v0.2.0 database with a sealed key.** The job has no input for the old private key, no shared key volume and no app settings for the [key move](../../../../docs/operations/secrets.md#move-database-key). If you used `MYCTX_SERVER_KEY` or are unsure, keep the old images, settings, keys and backups. Do not rename the roles or start the upgrade.
+
 The setup job should exit successfully. Check its logs if the app times out. For upgrades, [back up first and pause writes](../../../../docs/operations.md#upgrade). Update all myctx image references together and run the bootstrap job before starting the new server.
 
 For connected accounts, set `database_key` in the app's inline `[server]` settings. Use the [database key instructions](../../../../docs/operations/secrets.md#turn-on-encryption). Save an offline copy outside Railway. A redeployment must use the same key. Do not put its value in the template or Git.
