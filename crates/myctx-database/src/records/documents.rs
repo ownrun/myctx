@@ -107,7 +107,7 @@ pub struct DocumentDetailRecord {
     pub space: SpaceName,
     pub prefix: RecordPrefix,
     pub title: String,
-    /// Missing if an assistant can only find the record.
+    /// Holds the text until it moves into `FoundRecord::Open` or `OpenedRecord`.
     text: Option<TextPage>,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
@@ -133,6 +133,17 @@ pub struct DocumentDetailRecord {
 }
 
 impl DocumentDetailRecord {
+    fn into_found_record(mut self) -> FoundRecord {
+        if let Some(text) = self.text.take() {
+            return FoundRecord::Open { record: self, text };
+        }
+        // The assistant may have gained read access between the queries for the text and the file.
+        if let Some(file) = &mut self.file {
+            file.contents = None;
+        }
+        FoundRecord::NeedsApproval(self)
+    }
+
     /// Show a version that the person approved, in place of a withheld text.
     fn show_approved(&mut self, approved: ApprovedRecord, page: Range<usize>, by_number: bool) {
         let is_current = approved.replaced_at.is_none();
@@ -289,16 +300,7 @@ pub async fn open_for_assistant(
             record.show_approved(approved, page, version.is_some());
         }
     }
-    Ok(match record.text.take() {
-        Some(text) => FoundRecord::Open { record, text },
-        None => {
-            // Each query sees the rights of its moment, so the contents can be there although the text was not.
-            if let Some(file) = &mut record.file {
-                file.contents = None;
-            }
-            FoundRecord::NeedsApproval(record)
-        }
-    })
+    Ok(record.into_found_record())
 }
 
 async fn get_document_detail_in_tx(
@@ -517,4 +519,46 @@ async fn open_document_in_tx(
         RecordKind::File => None,
     };
     Ok(OpenedRecord { record, text, mail })
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::{Context, Result};
+    use myctx_test_database::add_file;
+
+    use super::*;
+    use crate::workload::with_store;
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18"]
+    async fn withheld_text_also_withholds_file_contents() -> Result<()> {
+        with_store(async |env| {
+            let id = add_file(
+                &env.ephemeral_admin_pool,
+                env.alice_id.as_uuid(),
+                "scan.pdf",
+                &[],
+            )
+            .await?;
+            let params = GetDocumentParams {
+                lookup: DocumentLookup::ById(id.try_into()?),
+                body_offset: 0,
+                max_body_chars: 100,
+                requested_version: None,
+                member_order: MemberOrder::UsernameAsc,
+                include_links: false,
+            };
+            let mut tx = env.begin_vault_tx().await?;
+            let mut record = get_document_detail_in_tx(&mut tx, params, &Keys::default()).await?;
+            assert!(record.file.as_ref().context("file")?.contents.is_some());
+            // The first query could only find the file. The second could already read it.
+            record.text = None;
+            let FoundRecord::NeedsApproval(record) = record.into_found_record() else {
+                anyhow::bail!("a file without its text needs approval");
+            };
+            assert!(record.file.context("file")?.contents.is_none());
+            Ok(())
+        })
+        .await
+    }
 }
