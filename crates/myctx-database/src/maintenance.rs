@@ -203,9 +203,12 @@ impl Maintenance {
     }
 
     pub async fn overdue(&self) -> Result<(i64, i64, i64, i64)> {
-        Ok(sqlx::query_as("SELECT * FROM mcp.overdue()")
-            .fetch_one(&self.0)
-            .await?)
+        let mut tx = self.begin().await?;
+        let counts = sqlx::query_as("SELECT * FROM mcp.overdue()")
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(counts)
     }
 
     pub async fn purge(&self) -> Result<(i32, i32)> {
@@ -318,8 +321,43 @@ impl Maintenance {
 #[cfg(test)]
 mod tests {
     use myctx_test_database::{isolated, until_blocked};
+    use sqlx::postgres::PgPoolOptions;
 
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18"]
+    async fn dry_run_uses_maintenance_timeouts_only_for_the_count() -> Result<()> {
+        isolated(async |db| {
+            let pool = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&db.prepare().await?)
+                .await?;
+            // Observe both limits inside the query without making the test wait for a timeout.
+            db.admin
+                .execute(
+                    "CREATE OR REPLACE FUNCTION mcp.overdue()
+                     RETURNS TABLE (records bigint, versions bigint, contents bigint, bytes bigint)
+                     LANGUAGE sql STABLE AS $$
+                       SELECT extract(epoch FROM current_setting('statement_timeout')::interval)::bigint,
+                              extract(epoch FROM current_setting('lock_timeout')::interval)::bigint,
+                              0::bigint, 0::bigint
+                     $$",
+                )
+                .await?;
+            let db = Maintenance::new(pool);
+            assert_eq!(db.overdue().await?, (300, 15, 0, 0));
+            let limits: (String, String) = sqlx::query_as(
+                "SELECT current_setting('statement_timeout'), current_setting('lock_timeout')",
+            )
+            .fetch_one(&db.0)
+            .await?;
+            assert_eq!(limits, ("10s".into(), "2s".into()));
+            db.0.close().await;
+            Ok(())
+        })
+        .await
+    }
 
     #[tokio::test]
     #[ignore = "requires disposable PostgreSQL 18"]
