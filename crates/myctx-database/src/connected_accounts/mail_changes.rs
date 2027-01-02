@@ -275,7 +275,7 @@ pub async fn explain_mail_changes(
     tx.commit().await
 }
 
-fn seal<'a, M: Serialize + 'a>(
+pub(super) fn seal<'a, M: Serialize + 'a>(
     keys: &Keys,
     mails: impl Iterator<Item = (MailChangeUuid, &'a M)>,
 ) -> Result<(Vec<Uuid>, Vec<Vec<u8>>), ServiceError> {
@@ -289,7 +289,7 @@ fn seal<'a, M: Serialize + 'a>(
         .collect()
 }
 
-fn open<M: DeserializeOwned>(
+pub(super) fn open<M: DeserializeOwned>(
     keys: &Keys,
     row: &PgRow,
     sealed: &SealedValue,

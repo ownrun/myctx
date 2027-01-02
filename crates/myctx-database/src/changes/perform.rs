@@ -121,6 +121,7 @@ pub(super) async fn perform(
         }
         // The person allows it here. The phone opens the vault later.
         AssistantAction::ShowPassword(_) => {}
+        AssistantAction::DeleteMail { .. } => return Err(ServiceError::person_required()),
         AssistantAction::SetAssistantAccess { assistant, limits } => {
             let limits = merged(&assistant_now(tx, &assistant).await?, &limits)?;
             agents::save_in_tx(tx, &assistant, limits).await?;

@@ -445,6 +445,12 @@ async fn replace_data_key(
         "Encrypted again: {} texts, {} logins, {} uploads and {} moved mails. Upload and download links ended.",
         done.texts, done.logins, done.uploads, done.mail_changes
     );
+    if done.mail_lists > 0 {
+        println!(
+            "Mail lists for requests encrypted again: {}.",
+            done.mail_lists
+        );
+    }
     describe(&now);
     println!(
         "If one of these keys leaked, replace it too. Start the server with the new main key, make a new backup, test it, and only then delete the old ones."

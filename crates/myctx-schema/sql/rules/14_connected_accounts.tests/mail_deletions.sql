@@ -1,0 +1,132 @@
+-- Only the owner chooses which mails move to the trash. Repeating the question, the click or the poll moves nothing.
+BEGIN;
+\ir ../../helpers/records.sql
+\ir ../../helpers/assistants.sql
+INSERT INTO context.users (username) VALUES ('trash_alice'), ('trash_bob');
+
+DO $$
+DECLARE
+  alice uuid := context.resolve_user_id('trash_alice');
+  bob uuid := context.resolve_user_id('trash_bob');
+  sealed bytea := decode('02' || repeat('00', 48), 'hex');
+  box uuid;
+  revision timestamptz;
+  ticket uuid;
+  keys text[];
+  question uuid;
+  another uuid;
+  first uuid := uuidv7();
+  last_mail uuid := uuidv7();
+  chosen uuid[] := ARRAY[first, NULL, last_mail];
+  mails bytea[] := ARRAY[sealed, sealed];
+  ask text;
+  claim text;
+  answer record;
+BEGIN
+  INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login, assistant_access)
+  VALUES (alice, 'Mail', 'imap', '{}', sealed, 'allow') RETURNING id, updated_at INTO box, revision;
+  keys := ARRAY(SELECT 'email:' || replace(box::text, '-', '') || ':' || repeat(n::text, 24) FROM generate_series(1, 3) n);
+  ask := format('SELECT * FROM context.ask_mail_delete(%L, %L, %L::text[], ''test'', uuidv7(), %L, repeat(''a'', 64))',
+    box, revision, keys, sealed);
+  SET LOCAL ROLE myctx_request;
+  PERFORM pg_temp.assistant(alice, 'app', 'context:read');
+  PERFORM pg_temp.same('read alone', pg_temp.refusal(ask), '42501');
+  PERFORM pg_temp.assistant(bob, 'app');
+  PERFORM pg_temp.same('a mailbox of somebody else', pg_temp.refusal(ask), '42501');
+  PERFORM pg_temp.assistant(alice, 'app');
+  PERFORM pg_temp.same('no direct move to trash', pg_temp.refusal(format(
+    'SELECT context.begin_mail_changes(%L, ''delete'', %L, %L, NULL, %L, 60)', box, chosen, keys, mails)), '42501');
+  EXECUTE ask INTO answer;
+  question := answer.request_id;
+  PERFORM pg_temp.same('a question', answer.status, 'pending');
+  EXECUTE ask INTO answer;
+  PERFORM pg_temp.same('same list, same question', answer.request_id::text, question::text);
+  PERFORM pg_temp.same('no preview for an assistant', (SELECT count(*) FROM context.action_requests WHERE id = question)::text, '0');
+  PERFORM pg_temp.same('generic poll does not answer', (SELECT status FROM context.request_result(question)), NULL);
+  claim := format('SELECT context.claim_mail_delete(%L, %L, %L, ''{}'', 60)', question, chosen, mails);
+  PERFORM pg_temp.same('no click by an assistant', pg_temp.refusal(claim), '42501');
+  PERFORM pg_temp.assistant(alice, 'other');
+  ASSERT NOT EXISTS (SELECT FROM context.mail_delete_answer(question)), 'another assistant saw the question';
+  PERFORM pg_temp.console(bob);
+  ASSERT NOT context.claim_mail_delete(question, chosen, mails, '{}', 60), 'another person allowed it';
+  RESET ROLE;
+  SELECT s.ticket INTO STRICT ticket FROM ingest.claim_sync(60, box) s;
+  PERFORM ingest.release_sync(ticket, 300);
+  SET LOCAL ROLE myctx_request;
+  PERFORM pg_temp.console(alice);
+  ASSERT EXISTS (SELECT FROM context.action_requests WHERE id = question AND mail_list = sealed), 'missing console preview';
+  ASSERT context.answer_request(question, true) IS NULL, 'a generic click allowed it';
+  PERFORM pg_temp.same('no empty selection', pg_temp.refusal(format(
+    'SELECT context.claim_mail_delete(%L, ARRAY[NULL,NULL,NULL]::uuid[], ''{}'', ''{}'', 60)', question)), '22023');
+  RESET ROLE;
+  INSERT INTO ingest.mail_changes (id, connected_account_id, action, external_key, sealed, runs_until)
+  VALUES (uuidv7(), box, 'archive', keys[1], sealed, now() + interval '1 minute');
+  SET LOCAL ROLE myctx_request;
+  PERFORM pg_temp.same('a move is in progress', pg_temp.refusal(claim), '55P03');
+  RESET ROLE;
+  UPDATE ingest.mail_changes SET state = 'failed', runs_until = NULL WHERE connected_account_id = box;
+  SET LOCAL ROLE myctx_request;
+  ASSERT context.claim_mail_delete(question, chosen, mails, '{}', 60), 'the owner could not click';
+  ASSERT NOT context.claim_mail_delete(question, chosen, mails, '{}', 60), 'a second click worked';
+  ASSERT context.answer_request(question, false) IS NULL, 'denied an action already started';
+  ASSERT (SELECT count(*) FROM ingest.mail_changes WHERE state = 'unknown' AND action = 'delete') = 2, 'wrong number of changes';
+  ASSERT NOT EXISTS (SELECT FROM ingest.mail_changes WHERE external_key = keys[2]), 'moved the mail that the person kept';
+  ASSERT (SELECT count(*) FROM context.assistant_actions() WHERE action = 'delete_mail') = 1, 'the call is missing from the log';
+  PERFORM pg_temp.assistant(alice, 'app');
+  SELECT * INTO STRICT answer FROM context.mail_delete_answer(question);
+  ASSERT answer.mail_changes IS NOT DISTINCT FROM chosen, 'wrong order or lost kept mail';
+  PERFORM context.end_mail_changes(ARRAY[first, last_mail], ARRAY['done', 'done'], mails);
+  ASSERT NOT EXISTS (SELECT FROM ingest.mail_changes WHERE state = 'done'), 'an assistant could finish the call';
+  PERFORM pg_temp.console(alice);
+  PERFORM context.end_mail_changes(ARRAY[first, last_mail], ARRAY['done', 'failed'], mails);
+  PERFORM context.end_mail_changes(ARRAY[first, last_mail], ARRAY['failed', 'done'], mails);
+  PERFORM pg_temp.assistant(alice, 'app');
+  SELECT * INTO STRICT answer FROM context.mail_delete_answer(question);
+  ASSERT answer.mail_changes IS NOT DISTINCT FROM chosen, 'repeated poll changed the result';
+  ASSERT (SELECT state = 'done' FROM ingest.mail_changes WHERE id = first), 'lost the first result';
+  ASSERT (SELECT state = 'failed' FROM ingest.mail_changes WHERE id = last_mail), 'lost the last result';
+  PERFORM pg_temp.assistant(alice, 'other');
+  ASSERT NOT EXISTS (SELECT FROM context.mail_delete_answer(question)), 'another assistant saw the result';
+  EXECUTE ask INTO answer;
+  another := answer.request_id;
+  PERFORM pg_temp.console(alice);
+  ASSERT context.answer_request(another, false) IS NOT NULL, 'the owner could not say no';
+  ASSERT NOT context.claim_mail_delete(another, chosen, mails, '{}', 60), 'a denial still allowed a move';
+  PERFORM pg_temp.assistant(alice, 'other');
+  ASSERT (SELECT denied FROM context.mail_delete_answer(another)), 'lost the denial';
+  EXECUTE ask INTO answer;
+  PERFORM pg_temp.same('cannot immediately ask again', answer.status, 'denied');
+
+  PERFORM pg_temp.assistant(alice, 'app');
+  EXECUTE ask INTO answer;
+  another := answer.request_id;
+  PERFORM pg_temp.console(alice);
+  PERFORM context.set_account_access(box, 'deny');
+  ASSERT NOT context.claim_mail_delete(another, chosen, mails, '{}', 60), 'a revoked account could still be used';
+  PERFORM pg_temp.assistant(alice, 'app');
+  ASSERT NOT EXISTS (SELECT FROM context.mail_delete_answer(question)), 'revoked access still gave a result';
+  PERFORM pg_temp.console(alice);
+  PERFORM context.set_account_access(box, 'allow');
+  PERFORM pg_temp.assistant(alice, 'app');
+  EXECUTE ask INTO answer;
+  another := answer.request_id;
+  RESET ROLE;
+  UPDATE context.action_requests SET answer_until = now() - interval '1 minute' WHERE id = another;
+  PERFORM context.purge_trash(10);
+  ASSERT NOT EXISTS (SELECT FROM context.action_requests WHERE id = another), 'kept an expired list';
+  SET LOCAL ROLE myctx_request;
+  ASSERT NOT EXISTS (SELECT FROM context.mail_delete_answer(another)), 'expired question';
+  EXECUTE ask INTO answer;
+  another := answer.request_id;
+  RESET ROLE;
+  UPDATE ingest.connected_accounts SET login = decode('02' || repeat('11', 48), 'hex') WHERE id = box;
+  SET LOCAL ROLE myctx_request;
+  PERFORM pg_temp.same('the mailbox changed before asking', pg_temp.refusal(ask), 'P0002');
+  PERFORM pg_temp.console(alice);
+  ASSERT NOT context.claim_mail_delete(another, chosen, mails, '{}', 60), 'the mailbox changed before the click';
+  RESET ROLE;
+  DELETE FROM ingest.connected_accounts WHERE id = box;
+  ASSERT NOT EXISTS (SELECT FROM context.action_requests WHERE id IN (question, another)), 'kept a list after deletion';
+END;
+$$;
+ROLLBACK;

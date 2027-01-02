@@ -30,6 +30,12 @@ pub async fn ask_action(
     action: &AssistantAction,
     why: &AuditReason,
 ) -> Result<AskedAction, ServiceError> {
+    if matches!(action, AssistantAction::DeleteMail { .. }) {
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
+            "Use the mailbox request with its list of mails.",
+        ));
+    }
     let pools = &database.pools;
     let seen = call_ask(pools, caller, action, why, false).await?;
     // A link asks nothing, so it does not matter what waits or was denied.
@@ -115,14 +121,18 @@ pub async fn open_request(
         return Ok(None);
     };
     let Json(action): Json<AssistantAction> = row.try_get("action").map_err(from_sqlx)?;
-    let (change, problem) =
+    let (change, problem) = if matches!(action, AssistantAction::DeleteMail { .. }) {
+        // The mailbox page opens the sealed list and checks the selection separately.
+        (None, None)
+    } else {
         match run_if_possible(database, &mut tx, caller.user_id(), id, &action).await? {
             Ok((change, _)) => (Some(change), None),
             Err(err) => {
                 let untold = matches!(action, AssistantAction::SetAssistantAccess { .. });
                 (None, untold.then(|| err.public_message().into_owned()))
             }
-        };
+        }
+    };
     tx.rollback().await?;
     Ok(Some(Request {
         id,

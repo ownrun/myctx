@@ -151,6 +151,7 @@ async fn lock(tx: &mut UserTx, action: &AssistantAction) -> Result<(), ServiceEr
         | AssistantAction::LeaveCircle { .. }
         | AssistantAction::SetAssistantAccess { .. }
         | AssistantAction::UseAccount { .. }
+        | AssistantAction::DeleteMail { .. }
         | AssistantAction::ShowPassword(_) => return Ok(()),
     };
     lock_access(tx, action.records(), into, out_of).await
@@ -529,6 +530,7 @@ pub(super) async fn run(
             );
             format!("Let {name} use {account}")
         }
+        AssistantAction::DeleteMail { .. } => return Err(ServiceError::person_required()),
         // The console adds which one, because this cannot read what the items are called.
         AssistantAction::ShowPassword(_) => {
             effects
@@ -570,6 +572,7 @@ pub(super) async fn run(
         | AssistantAction::LeaveCircle { .. }
         | AssistantAction::SetAssistantAccess { .. }
         | AssistantAction::UseAccount { .. }
+        | AssistantAction::DeleteMail { .. }
         | AssistantAction::ShowPassword(_) => {}
         _ => {
             effects.extend(differences_or_none(&before, &after));
@@ -664,7 +667,9 @@ fn reason(action: &AssistantAction, sensitive: bool, new_owner: bool) -> &'stati
         AssistantAction::ShowPassword(_) => {
             "It needs you, because an assistant never gets a secret without you."
         }
-        AssistantAction::Delete { .. } => "It needs you, because it deletes something.",
+        AssistantAction::Delete { .. } | AssistantAction::DeleteMail { .. } => {
+            "It needs you, because it deletes something."
+        }
         AssistantAction::RemoveCircleMember { .. }
         | AssistantAction::LeaveCircle { .. }
         | AssistantAction::Leave { .. } => "It needs you, because somebody loses access.",

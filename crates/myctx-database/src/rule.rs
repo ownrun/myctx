@@ -24,6 +24,7 @@ pub enum BrokenRule {
     AssistantCannotAsk,
     AssistantCannotChangeMail,
     MailChangesNotExplained,
+    OriginalNoLongerAvailable,
     SharingScopeRequired,
     VerifiedEmailExists,
     IdentityAlreadyLinked,
@@ -88,6 +89,10 @@ impl BrokenRule {
             Self::AssistantCannotChangeMail => (
                 ErrorCode::WriteAccessDenied,
                 "To change mails you need the level `edit`. Ask the person if they want to allow it.",
+            ),
+            Self::OriginalNoLongerAvailable => (
+                ErrorCode::WriteAccessDenied,
+                "An original is in the trash or needs approval now. Check the saved record before asking again.",
             ),
             Self::MailChangesNotExplained => (
                 ErrorCode::AccountNotAllowed,

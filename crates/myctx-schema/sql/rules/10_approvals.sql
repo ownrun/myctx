@@ -60,6 +60,9 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT num_nonnulls(q.denied_at, q.done_at) = 0 AND q.answer_until > clock_timestamp() AND EXISTS (
     SELECT FROM context.agents a
     WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id AND a.access_revision = q.access_revision)
+    AND (q.mail_list IS NULL OR EXISTS (
+      SELECT FROM ingest.connected_accounts c WHERE c.id = (q.action ->> 'connected_account_id')::uuid
+        AND c.owner_user_id = q.user_id AND c.enabled AND q.mail_revision >= c.requests_since))
     AND (q.action ->> 'do' NOT IN ('mark_ordinary', 'delete') OR NOT EXISTS (
       SELECT FROM unnest(q.records, q.revisions) x (id, revision) WHERE NOT EXISTS (
         SELECT FROM context.records r JOIN context.record_members m ON m.record_id = r.id
@@ -317,12 +320,13 @@ $$;
 --   denied: it cannot ask about one of these records, or this circle, before ends_at. See context._denied_until.
 --   rate_limited: 5 other links wait for an answer.
 --   link: an app that cannot be identified never gets this. The person does it on the page, and nothing is saved.
-CREATE FUNCTION context.ask_action(
-  p_action jsonb, p_records uuid[], p_circle text, p_why text, p_create boolean DEFAULT true
+CREATE FUNCTION context._ask_action(
+  p_action jsonb, p_records uuid[], p_circle text, p_why text, p_create boolean,
+  p_id uuid, p_list bytea, p_revision timestamptz
 ) RETURNS TABLE (
   status text, ends_at timestamp with time zone, request_id uuid
 )
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   uid uuid := context._acting_enabled_user_id();
   client jsonb := nullif(current_setting('myctx.secret_client', true), '')::jsonb;
@@ -342,7 +346,18 @@ BEGIN
   END IF;
   -- What the assistant may never ask for, whoever it is: more than its scopes, level and selection allow with something
   -- ordinary. IF ends at the first THEN outside of parentheses.
-  IF (CASE WHEN what = 'show_password' THEN NOT context.may_use_account((p_action ->> 'connected_account_id')::uuid)
+  IF what = 'delete_mail' THEN
+    IF p_list IS NULL OR p_id IS NULL OR context.my_level('document') < 3
+      OR NOT context.may_use_account((p_action ->> 'connected_account_id')::uuid) THEN
+      RAISE EXCEPTION 'This assistant cannot ask to move mails to the trash' USING ERRCODE = '42501';
+    END IF;
+    PERFORM FROM ingest.connected_accounts c WHERE c.id = (p_action ->> 'connected_account_id')::uuid
+      AND c.kind = 'imap' AND c.enabled AND c.changes_explained_at IS NOT NULL AND p_revision BETWEEN c.requests_since AND c.updated_at
+    FOR NO KEY UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'mailbox changed' USING ERRCODE = 'P0002'; END IF;
+  END IF;
+  IF (CASE WHEN what = 'delete_mail' THEN false
+      WHEN what = 'show_password' THEN NOT context.may_use_account((p_action ->> 'connected_account_id')::uuid)
       -- Not for one that is set to Deny, and it needs no question for one that it can use.
       WHEN what = 'use_account' THEN context.my_account_access((p_action ->> 'connected_account_id')::uuid) IS DISTINCT FROM 'ask'
         OR p_action ->> 'assistant' IS DISTINCT FROM agent.agent_id
@@ -390,8 +405,9 @@ BEGIN
       RAISE EXCEPTION 'Nobody has this name' USING ERRCODE = '23514', DETAIL = 'member_not_found';
     END IF;
     INSERT INTO context.action_requests (
-      user_id, agent_id, access_revision, action, person, records, revisions, circle, why, reported_name)
-      VALUES (uid, agent.agent_id, agent.access_revision,
+      id, mail_list, mail_revision, user_id, agent_id, access_revision, action, person,
+      records, revisions, circle, why, reported_name)
+      VALUES (coalesce(p_id, gen_random_uuid()), p_list, p_revision, uid, agent.agent_id, agent.access_revision,
         CASE WHEN named IS NULL THEN p_action ELSE context._name_person(p_action, 'null') END, named, p_records,
         ARRAY(SELECT r.revision FROM unnest(p_records) WITH ORDINALITY x (id, position)
           LEFT JOIN context.records r ON r.id = x.id ORDER BY x.position),
@@ -406,11 +422,18 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION context.ask_action(
+  p_action jsonb, p_records uuid[], p_circle text, p_why text, p_create boolean DEFAULT true
+) RETURNS TABLE (status text, ends_at timestamptz, request_id uuid)
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT * FROM context._ask_action(p_action, p_records, p_circle, p_why, p_create, NULL, NULL, NULL)
+$$;
+
 -- The person answers a request once. Returns the change that the server makes now, in the same transaction, or
 -- NULL if there is no such open request. The history says who asked for the change. The assistant can get the result
 -- for a day.
-CREATE FUNCTION context.answer_request(p_request uuid, p_allow boolean) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+CREATE FUNCTION context._answer_request(p_request uuid, p_allow boolean, p_mail boolean) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   uid uuid := context._acting_enabled_user_id();
   request context.action_requests;
@@ -433,6 +456,7 @@ BEGIN
     denied_at = CASE WHEN NOT p_allow THEN clock_timestamp() END,
     answer_until = clock_timestamp() + interval '1 day'
   WHERE q.id = p_request AND q.user_id = uid
+    AND (NOT p_allow OR (q.mail_list IS NOT NULL) = p_mail)
     AND (context.request_open(q) OR NOT p_allow AND context.password_allowed(q))
   RETURNING * INTO request;
   IF NOT FOUND THEN RETURN NULL; END IF;
@@ -448,6 +472,12 @@ BEGIN
     FROM context.agents a WHERE a.user_id = uid AND a.agent_id = request.agent_id), true);
   RETURN context.request_action(request);
 END;
+$$;
+
+-- Denial works for every action. Only the dedicated mailbox operation may claim a mail list.
+CREATE FUNCTION context.answer_request(p_request uuid, p_allow boolean) RETURNS jsonb
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context._answer_request(p_request, p_allow, false)
 $$;
 
 -- Keep the result of a change that the person just allowed, in the same transaction. It holds only IDs and revisions.
@@ -491,7 +521,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     ARRAY(SELECT k.id FROM unnest(q.kept) WITH ORDINALITY k (id, position)
       WHERE context.my_record_access(k.id) >= 1 ORDER BY k.position)
   FROM context.action_requests q
-  WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id()
+  WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id() AND q.mail_list IS NULL
     AND q.agent_id = nullif(current_setting('myctx.agent_id', true), '') AND q.answer_until > clock_timestamp()
     AND (context.has_scope('context:read') OR context.has_scope('vault:read') AND q.circle IS NULL)
     AND NOT EXISTS (SELECT FROM context.records r WHERE r.id = ANY(q.records)

@@ -64,8 +64,10 @@ const SECRET_FILE: &str = "00000000-0000-7000-8000-000000000004";
 const SOURCE: &str = "01a2d000-0000-7000-8000-000000000051";
 const UPLOAD: &str = "01a2d000-0000-7000-8000-000000000043";
 const MOVED_MAIL: &str = "01a2d000-0000-7000-8000-000000000044";
+const MAIL_LIST: &str = "01a2d000-0000-7000-8000-000000000045";
 /// Every encrypted value. `myctx db key replace-data-key` must know each of these columns, or it loses what is in them.
-const SEALED: [(&str, &str); 8] = [
+const SEALED: [(&str, &str); 9] = [
+    ("context.action_requests", "mail_list"),
     ("context.record_imports", "sealed"),
     ("context.record_texts", "sealed"),
     ("context.record_versions", "sealed"),
@@ -276,6 +278,19 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
             .bind(moved.as_bytes())
             .execute(&db.admin)
             .await?;
+        let asked = key.seal_mail_change(MailChangeUuid::parse(MAIL_LIST)?, &b"DEMO-list-of-mails".as_slice().into())?;
+        sqlx::query(
+            "WITH assistant AS (
+               INSERT INTO context.agents (user_id, agent_id, default_name)
+               VALUES ($1::uuid, repeat('c', 64), 'Mail reader') RETURNING user_id, agent_id, access_revision)
+             INSERT INTO context.action_requests (id, user_id, agent_id, access_revision, action, records, mail_list, mail_revision)
+             SELECT $2::uuid, user_id, agent_id, access_revision, jsonb_build_object('do', 'delete_mail'), '{}', $3, now() FROM assistant",
+        )
+            .bind(MOM)
+            .bind(MAIL_LIST)
+            .bind(asked.as_bytes())
+            .execute(&db.admin)
+            .await?;
         let every_value = SEALED
             .map(|(table, column)| format!("SELECT '{table}', {column}::bytea FROM {table} WHERE {column} IS NOT NULL"))
             .join(" UNION ALL ")
@@ -364,6 +379,10 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
             match table.as_str() {
                 "ingest.connected_accounts" => assert_eq!(key.open_login(&place, &value)?.expose(), LOGIN),
                 "ingest.password_lists" => assert_eq!(key.open_login(&list_place, &value)?.expose(), b"DEMO-list"),
+                "context.action_requests" => {
+                    let asked = MailChangeUuid::parse(MAIL_LIST)?;
+                    assert_eq!(key.open_mail_change(asked, &value)?.expose(), b"DEMO-list-of-mails");
+                }
                 "ingest.mail_changes" => {
                     let change = MailChangeUuid::parse(MOVED_MAIL)?;
                     assert_eq!(key.open_mail_change(change, &value)?.expose(), b"DEMO-moved");
