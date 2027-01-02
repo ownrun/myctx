@@ -140,11 +140,10 @@ pub(crate) async fn manage_circle(
             if action == ManageCircleAction::Restore {
                 change_circle(AssistantAction::RestoreCircle { circle }).await?
             } else {
-                circles_domain::set_circle_archived(
+                circles_domain::archive_circle(
                     &deps.database,
                     &caller(),
                     circle,
-                    true,
                     CircleDetailOptions::ASSISTANT,
                 )
                 .await?

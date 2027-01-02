@@ -1,7 +1,7 @@
 //! The saved list of a password manager, and what an assistant may find in it.
 
 use jiff::Timestamp;
-use myctx_connector_api::{PasswordItem, PasswordList};
+use myctx_connector_api::{PasswordItem, PasswordItemKind, PasswordList};
 use myctx_database::access::assistant_action::AskedSecret;
 use myctx_database::connected_accounts::passwords::{SealedList, accounts_with_lists, saved_list};
 use myctx_database::{AuthUser, Caller};
@@ -179,6 +179,7 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         query: &str,
+        kind: Option<PasswordItemKind>,
     ) -> Result<FoundPasswords, ConnectedAccountError> {
         let accounts = accounts_with_lists(&self.database, &auth.caller).await?;
         let words: Vec<String> = query.split_whitespace().map(fold).collect();
@@ -197,7 +198,10 @@ impl ConnectedAccountSyncEngine {
                 read_at: saved.as_ref().map(|saved| saved.read_at),
             });
             // Only what fits stays in memory.
-            let items = saved.into_iter().flat_map(|saved| saved.list.items);
+            let items = saved
+                .into_iter()
+                .flat_map(|saved| saved.list.items)
+                .filter(|item| kind.is_none_or(|kind| item.kind == kind));
             found.extend(
                 items.filter_map(|item| Some((rank(&item, &words)?, connected_account.id, item))),
             );
@@ -213,7 +217,6 @@ impl ConnectedAccountSyncEngine {
 
 #[cfg(test)]
 mod tests {
-    use myctx_connector_api::PasswordItemKind;
     use rstest::rstest;
     use uuid::Uuid;
 

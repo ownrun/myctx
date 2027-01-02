@@ -54,13 +54,13 @@ use myctx_database::{Caller, Database, ServiceError};
 use myctx_sealing::Keys;
 use myctx_types::blob::BlobError;
 use myctx_types::{UploadUuid, VersionUuid};
-use options::FileOptions;
 pub use receive::{AllowedTypes, IncomingFile, ReceivedFile, UploadName};
 pub use store::{FileStore, Staged};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub use upload::{DirectUploadRequest, store_direct_upload};
 
 use crate::download::StoredFile;
+use crate::options::FileOptions;
 
 /// Holds capacity until the transfer finishes or is cancelled.
 #[must_use = "keep the slot for the duration of the transfer"]
@@ -150,7 +150,8 @@ impl FileTransfers {
         FileLinks::new(&self.pools, &self.keys, &self.options)
     }
 
-    /// [`download::find_contents`] for routes and tools.
+    /// Find the contents of a version the caller may read. If the read needs approval, check it and log the read.
+    /// `None` means that the file is not visible or only links to another system.
     pub async fn find_contents(
         &self,
         caller: &Caller,

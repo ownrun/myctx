@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use myctx_blobs::BlobStore as _;
+use tokio::io::AsyncWriteExt as _;
 
 use super::*;
 use crate::test_support::{local_files, stored_files};
@@ -43,9 +44,34 @@ async fn stalled_download_releases_permit_and_fails_body() -> anyhow::Result<()>
 }
 
 #[tokio::test(start_paused = true)]
-async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
-    use futures_util::StreamExt as _;
+async fn a_stalled_download_finishes_before_the_client_reads_again() -> anyhow::Result<()> {
+    use anyhow::Context as _;
 
+    let fixture = local_files()?;
+    let (mut writer, reader) = tokio::io::duplex(2 * DOWNLOAD_CHUNK_BYTES);
+    let first = vec![7; DOWNLOAD_CHUNK_BYTES];
+    let second = vec![8; DOWNLOAD_CHUNK_BYTES];
+    writer.write_all(&first).await?;
+    writer.write_all(&second).await?;
+    let mut chunks = download_chunks(reader, fixture.transfers.acquire().await?);
+
+    tokio::time::sleep(just_before_timeout()?).await;
+    assert_eq!(chunks.len(), 1);
+    assert!(!chunks.is_closed());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(chunks.is_closed());
+    assert!(writer.write_all(b"more").await.is_err());
+
+    let sent = chunks.recv().await.context("missing first chunk")??;
+    assert_eq!(sent.as_ref(), first.as_slice());
+    let stopped = chunks.recv().await.context("missing timeout")?;
+    assert!(matches!(stopped, Err(err) if err.kind() == std::io::ErrorKind::TimedOut));
+    assert!(chunks.recv().await.is_none());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
     let fixture = local_files()?;
     let transfers = &fixture.transfers;
     let started = tokio::time::Instant::now();
@@ -69,17 +95,21 @@ async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
 async fn dropped_download_body_releases_permit() -> anyhow::Result<()> {
     let fixture = local_files()?;
     let transfers = &fixture.transfers;
-    // The blob read never yields, so only the disconnect arm of the pump can free the permit.
-    let (reader, _writer) = tokio::io::duplex(1);
+    let (reader, mut writer) = tokio::io::duplex(1);
     let permit = transfers.acquire().await?;
-    drop(streaming_blob_response(
-        StatusCode::OK,
-        reader,
-        permit,
-        None,
-    ));
+    let mut body = streaming_blob_response(StatusCode::OK, reader, permit, None)
+        .into_body()
+        .into_data_stream();
+    // The first byte proves the task started. The next read waits until the client disconnects.
+    writer.write_all(b"a").await?;
+    assert_eq!(
+        body.next().await.transpose()?,
+        Some(Bytes::from_static(b"a"))
+    );
+    drop(body);
 
     tokio::time::sleep(Duration::from_millis(1)).await;
+    assert!(writer.write_all(b"x").await.is_err());
     assert!(matches!(transfers.acquire().now_or_never(), Some(Ok(_))));
     Ok(())
 }

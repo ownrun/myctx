@@ -235,7 +235,8 @@ impl Passwords for MockBitwarden {
         Box::pin(async move {
             assert_eq!(wanted(&sign_in)?, None);
             static FIRST_LIST: AtomicBool = AtomicBool::new(true);
-            if self.0.username(connection.login)?.as_deref() == Some("slow-list@example.com")
+            let account = self.0.username(connection.login)?;
+            if account.as_deref() == Some("slow-list@example.com")
                 && FIRST_LIST.swap(false, Ordering::Relaxed)
             {
                 wait_in_slow_call().await;
@@ -253,8 +254,24 @@ impl Passwords for MockBitwarden {
                 revision: revision(id).to_owned(),
                 secrets: secrets(id),
             });
+            let mut items: Vec<_> = items.collect();
+            if account.as_deref() == Some("cards@example.com") {
+                // One more than fits in a search result.
+                items.extend((100..131).map(|id| PasswordItem {
+                    id: uuid::Uuid::from_u128(id),
+                    kind: PasswordItemKind::Card,
+                    name: format!("Travel {id}"),
+                    username: None,
+                    websites: Vec::new(),
+                    folder: None,
+                    collections: Vec::new(),
+                    reprompt: false,
+                    revision: revision(id).to_owned(),
+                    secrets: Vec::new(),
+                }));
+            }
             Ok(PasswordList {
-                items: items.collect(),
+                items,
                 unreadable: 2,
             })
         })

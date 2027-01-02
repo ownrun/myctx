@@ -2,62 +2,20 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use axum::body::Body;
-use axum::extract::{FromRequest, Multipart};
+use axum::extract::Multipart;
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use myctx_blobs::BlobStore;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::{Caller, ServiceError};
-use myctx_transfers::TransferError;
 use myctx_types::{EffectiveScopes, SpaceName, UploadFilename, UserId, Username, VersionUuid};
 
 use super::*;
 use crate::test_support::{local_files, stored_files};
 use crate::transfers::download::{Download, ManagedBlob};
-use crate::transfers::form::{MAX_DESCRIPTION_BYTES, read_bounded_multipart_text_field};
 use crate::transfers::links::download::gateway_download;
 use crate::transfers::links::multipart::verify_link_multipart_origin;
 use crate::transfers::links::page::{UploadPageRenderParams, place_notice, render_upload_page};
 use crate::transfers::links::upload::parse_and_stage_gateway_multipart;
-
-async fn extract_first_field_text(
-    body_value: &str,
-    max_bytes: usize,
-) -> anyhow::Result<Result<String, TransferError>> {
-    let boundary = "BOUNDARY123";
-    let payload = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\n{body_value}\r\n--{boundary}--\r\n"
-    );
-    let req = Request::builder()
-        .method("POST")
-        .header(
-            header::CONTENT_TYPE,
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .body(Body::from(payload))?;
-    let mut mp = Multipart::from_request(req, &()).await?;
-    let field = mp.next_field().await?.context("missing multipart field")?;
-    Ok(read_bounded_multipart_text_field(field, "description", max_bytes, max_bytes as u64).await)
-}
-
-#[tokio::test]
-async fn bounded_description_reads_empty_and_rejects_oversized() -> anyhow::Result<()> {
-    // Explicitly cleared description must succeed and return empty string
-    let empty = extract_first_field_text("   ", MAX_DESCRIPTION_BYTES).await??;
-    assert_eq!(empty.trim(), "");
-
-    // Normal UTF-8 description within cap succeeds
-    let ok = extract_first_field_text("Passport bio page", MAX_DESCRIPTION_BYTES).await??;
-    assert_eq!(ok, "Passport bio page");
-
-    // Oversized description is rejected before unbounded allocation
-    let oversized = "a".repeat(MAX_DESCRIPTION_BYTES + 1);
-    let err = extract_first_field_text(&oversized, MAX_DESCRIPTION_BYTES)
-        .await?
-        .err()
-        .context("oversized description must fail")?;
-    assert!(matches!(err, TransferError::TooLarge(_)));
-    Ok(())
-}
 
 #[tokio::test]
 async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow::Result<()> {

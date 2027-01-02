@@ -34,8 +34,7 @@ pub(crate) async fn create_approval_link(
     let read = parse(input.read_ids, "read_ids")?;
     let edit = parse(input.edit_ids, "edit_ids")?;
     let why = AuditReason::try_new(&input.reason)?;
-    let caller = auth.caller.with_reason(why.as_str().to_string());
-    let asked = ask_access(&deps.database, &caller, &read, &edit, Some(why)).await?;
+    let asked = ask_access(&deps.database, &auth.caller, &read, &edit, why).await?;
     json_success(&CreateApprovalLinkOutput {
         approval_url: asked
             .iter()

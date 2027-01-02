@@ -93,6 +93,9 @@ fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unic
             ImapFolder::try_new("INBOX")?,
             ImapFolder::try_new("InBoX")?,
             ImapFolder::try_new("Archive")?,
+            ImapFolder::try_new("archive")?,
+            ImapFolder::try_new("Tax, receipts")?,
+            ImapFolder::try_new("Archive")?,
         ],
         default_tags: vec!["Школа".to_string(), "школа".to_string()],
         sender_rules: vec![SenderRule {
@@ -111,7 +114,9 @@ fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unic
         cfg.folders,
         vec![
             ImapFolder::try_new("INBOX")?,
-            ImapFolder::try_new("Archive")?
+            ImapFolder::try_new("Archive")?,
+            ImapFolder::try_new("archive")?,
+            ImapFolder::try_new("Tax, receipts")?,
         ]
     );
     assert_eq!(cfg.default_tags, vec!["email", "школа"]);

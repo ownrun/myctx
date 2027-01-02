@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use http::StatusCode;
 use myctx_test_server::fixtures::{FULL_MCP_SCOPES, TestServer, WebClient, json_arr, json_str};
 use myctx_test_server::mocks::{LIBRARY_CHANGED, PHONE_POLLS, PHONE_REQUESTS, SECRETS_READ, SLOW};
-use myctx_types::ConnectedAccountUuid;
+use myctx_types::{ConnectedAccountUuid, MAX_QUERY_CHARS};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tracing::field::{Field, Visit};
@@ -302,7 +302,7 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
     let created = alice
         .post_json(
             "/api/connected-accounts",
-            vault("alice@example.com", "API-SECRET"),
+            vault("cards@example.com", "API-SECRET"),
             StatusCode::CREATED,
         )
         .await?;
@@ -361,6 +361,38 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
         }])
     );
     assert_eq!(found["lists"][0]["read_at"], list["read_at"]);
+    let cards = json!({ "kind": "card" });
+    let found = env.tool_ok(&jwt, search, cards.clone()).await?;
+    assert_eq!(found["found"], 31);
+    let hits = json_arr(&found, "items")?;
+    assert_eq!(hits.len(), 30);
+    assert!(
+        hits.iter()
+            .all(|hit| hit["kind"] == "card" && hit["account_id"] == *connected_account)
+    );
+    assert_eq!(hits[0]["name"], "Travel 100");
+    assert_eq!(hits[0]["secrets"], json!([]));
+    for (kind, count) in [("login", 7), ("note", 0), ("identity", 0)] {
+        let found = env.tool_ok(&jwt, search, json!({ "kind": kind })).await?;
+        assert_eq!(found["found"], count, "{kind}");
+    }
+    let travel = json!({ "kind": "card", "query": "travel 127" });
+    let found = env.tool_ok(&jwt, search, travel).await?;
+    assert_eq!(found["found"], 1);
+    assert_eq!(found["items"][0]["name"], "Travel 127");
+    let wrong_kind = json!({ "kind": "login", "query": "travel" });
+    assert_eq!(env.tool_ok(&jwt, search, wrong_kind).await?["found"], 0);
+    let text_only = json!({ "query": "credit card" });
+    assert_eq!(env.tool_ok(&jwt, search, text_only).await?["found"], 0);
+    env.tool_err(&jwt, search, json!({}), "INVALID_INPUT")
+        .await?;
+    let blank = json!({ "query": " ", "kind": "card" });
+    env.tool_err(&jwt, search, blank, "INVALID_INPUT").await?;
+    let longest = json!({ "query": "c".repeat(MAX_QUERY_CHARS) });
+    assert_eq!(env.tool_ok(&jwt, search, longest).await?["found"], 0);
+    let too_long = json!({ "query": "c".repeat(MAX_QUERY_CHARS + 1) });
+    env.tool_err(&jwt, search, too_long, "INVALID_INPUT")
+        .await?;
     let nothing = json!({ "query": "shop harvey" });
     assert_eq!(env.tool_ok(&jwt, search, nothing).await?["found"], 0);
     env.tool_err(&jwt, search, json!({ "query": " " }), "INVALID_INPUT")
@@ -371,9 +403,16 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
     )
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
-    ["Example shop", "SHOP alice", "harvey"]
-        .into_iter()
-        .for_each(|name| assert!(!logged.contains(name), "{name} in {logged}"));
+    [
+        "Example shop",
+        "SHOP alice",
+        "harvey",
+        "Travel 100",
+        "travel 127",
+        "credit card",
+    ]
+    .into_iter()
+    .for_each(|name| assert!(!logged.contains(name), "{name} in {logged}"));
 
     // It sees the connected account, but cannot make the server use the vault.
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
@@ -438,6 +477,10 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
         .await?;
     let found = env.tool_ok(&jwt, search, query.clone()).await?;
     assert_eq!(found["not_searched"][0]["access"], "deny");
+    let refused = env.tool_ok(&jwt, search, cards).await?;
+    assert_eq!(refused["found"], 0);
+    assert_eq!(refused["items"], json!([]));
+    assert_eq!(refused["not_searched"][0]["account_id"], *connected_account);
     env.tool_err(&jwt, manage, on.clone(), "ACCOUNT_NOT_ALLOWED")
         .await?;
     alice

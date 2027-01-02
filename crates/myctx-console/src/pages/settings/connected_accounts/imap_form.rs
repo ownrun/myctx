@@ -10,12 +10,41 @@ use myctx_types::{ConnectedAccountUuid, ImapFolder, MailSettings, SpaceName};
 use strum::VariantArray;
 use wasm_bindgen::JsCast;
 
-use super::model::*;
 use crate::app::ShellContext;
+use crate::pages::settings::connected_accounts::model::*;
 use crate::ui::{
     DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError, Icon,
     IconName, IconSize, QuietCheckbox,
 };
+
+fn folder_list(folders: &[ImapFolder]) -> String {
+    folders
+        .iter()
+        .map(ImapFolder::as_str)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn toggled_folders(mut current: Vec<ImapFolder>, folder: &ImapFolder) -> String {
+    if let Some(pos) = current.iter().position(|f| f == folder) {
+        current.remove(pos);
+    } else {
+        current.push(folder.clone());
+    }
+    folder_list(&current)
+}
+
+fn noisy_selected_folders(folders: &[ImapFolder]) -> Vec<&str> {
+    const NOISY: [&str; 4] = ["junk", "spam", "trash", "drafts"];
+    folders
+        .iter()
+        .map(ImapFolder::as_str)
+        .filter(|folder| {
+            let lower = folder.to_ascii_lowercase();
+            NOISY.iter().any(|pat| lower.contains(pat))
+        })
+        .collect()
+}
 
 #[component]
 pub(super) fn ImapConnectedAccountEditor(
@@ -83,12 +112,7 @@ pub(super) fn ImapConnectedAccountEditor(
     let init_host = mail.host;
     let init_port = mail.port;
     let init_tls = mail.tls_mode;
-    let init_folders = mail
-        .folders
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
+    let init_folders = folder_list(&mail.folders);
     let init_tags = mail.default_tags.join(", ");
     let init_rules = rows_of(&mail.sender_rules);
     let init_only_matching = mail.only_matching_rules;
@@ -111,7 +135,7 @@ pub(super) fn ImapConnectedAccountEditor(
     let base_port_raw = init_port.to_string();
     let base_tls_mode = init_tls;
     let base_username = init_username.clone();
-    let base_folders_csv = init_folders.clone();
+    let base_folders_raw = init_folders.clone();
     let base_default_tags_csv = init_tags.clone();
     let base_rules = init_rules.clone();
     let base_only_matching = init_only_matching;
@@ -130,7 +154,8 @@ pub(super) fn ImapConnectedAccountEditor(
     let (tls_mode, set_tls_mode) = signal(init_tls);
     let (username, set_username) = signal(init_username);
     let (password, set_password) = signal(String::new());
-    let (folders_csv, set_folders_csv) = signal(init_folders);
+    let (folders_raw, set_folders_raw) = signal(init_folders);
+    let selected_folders = Memo::new(move |_| parse_folders(&folders_raw.get()));
     let (default_tags_csv, set_default_tags_csv) = signal(init_tags);
     let (rules, set_rules) = signal(init_rules);
     let (next_rule_id, set_next_rule_id) = signal(next_rule_seed);
@@ -157,7 +182,7 @@ pub(super) fn ImapConnectedAccountEditor(
             || tls_mode.get() != base_tls_mode
             || username.get() != base_username
             || !password.get().is_empty()
-            || folders_csv.get() != base_folders_csv
+            || folders_raw.get() != base_folders_raw
             || default_tags_csv.get() != base_default_tags_csv
             || rules.get() != base_rules
             || only_matching.get() != base_only_matching
@@ -232,14 +257,10 @@ pub(super) fn ImapConnectedAccountEditor(
         }
     };
 
-    let toggle_folder = move |folder: String| {
-        let mut current = parse_csv_list(&folders_csv.get_untracked(), false);
-        if let Some(pos) = current.iter().position(|f| f == &folder) {
-            current.remove(pos);
-        } else {
-            current.push(folder);
+    let toggle_folder = move |folder: &ImapFolder| {
+        if let Ok(current) = selected_folders.get_untracked() {
+            set_folders_raw.set(toggled_folders(current, folder));
         }
-        set_folders_csv.set(current.join(", "));
     };
 
     let (server_settings_open, set_server_settings_open) =
@@ -263,7 +284,7 @@ pub(super) fn ImapConnectedAccountEditor(
             tls_mode: tls_mode.get(),
             username: username.get(),
             password: password.get(),
-            folders_csv: folders_csv.get(),
+            folders_raw: folders_raw.get(),
             default_tags_csv: default_tags_csv.get(),
             rules: rules.get(),
             only_matching_rules: only_matching.get(),
@@ -677,17 +698,18 @@ pub(super) fn ImapConnectedAccountEditor(
                     <section class="editor-section">
                         <div class="form-grid">
                             <div class="field">
-                                <label for="src-folders">"Folders"</label>
-                                <input
+                                <label for="src-folders">"Folders (one per line)"</label>
+                                <textarea
                                     id="src-folders"
-                                    type="text"
-                                    placeholder="INBOX, myctx"
+                                    rows="3"
+                                    placeholder="INBOX"
                                     disabled=is_busy
-                                    prop:value=move || folders_csv.get()
-                                    on:input=move |ev| set_folders_csv.set(event_target_value(&ev))
-                                />
+                                    prop:value=move || folders_raw.get()
+                                    on:input=move |ev| set_folders_raw.set(event_target_value(&ev))
+                                ></textarea>
                                 {move || {
-                                    let noisy = noisy_selected_folders(&folders_csv.get());
+                                    let selected = selected_folders.get().ok()?;
+                                    let noisy = noisy_selected_folders(&selected);
                                     (sync_mode.get() == SyncModeWire::Auto && !noisy.is_empty()).then(|| view! {
                                         <span class="hint hint-warn">
                                             {format!("Auto-import saves every message from {}.", noisy.join(", "))}
@@ -712,7 +734,12 @@ pub(super) fn ImapConnectedAccountEditor(
                             let Some(folders) = discovered_folders.get() else {
                                 return ().into_any();
                             };
-                            let selected: HashSet<String> = parse_csv_list(&folders_csv.get(), false).into_iter().collect();
+                            let selected = match selected_folders.get() {
+                                Ok(selected) => selected.into_iter().collect::<HashSet<_>>(),
+                                Err(err) => return view! {
+                                    <span class="hint hint-warn">{err.to_string()}</span>
+                                }.into_any(),
+                            };
                             view! {
                                 <div class="discovered-box">
                                     <span class="hint">
@@ -724,15 +751,20 @@ pub(super) fn ImapConnectedAccountEditor(
                                         view! {
                                             <div class="pill-list">
                                                 {folders.into_iter().map(|folder| {
-                                                    let active = selected.contains(&folder);
-                                                    let f_click = folder.clone();
+                                                    let name = ImapFolder::try_new(folder.as_str());
+                                                    let active = name.as_ref().is_ok_and(|name| selected.contains(name));
                                                     view! {
                                                         <button
                                                             type="button"
                                                             class="pill"
                                                             class:pill-selected=active
                                                             disabled=is_busy
-                                                            on:click=move |_| toggle_folder(f_click.clone())
+                                                            on:click=move |_| {
+                                                                match &name {
+                                                                    Ok(name) => toggle_folder(name),
+                                                                    Err(err) => set_validation_error.set(Some(err.to_string())),
+                                                                }
+                                                            }
                                                         >
                                                             <Icon name=if active { IconName::Check } else { IconName::Plus } size=IconSize::Sm />
                                                             <span>{folder}</span>
@@ -1064,5 +1096,52 @@ pub(super) fn ImapConnectedAccountEditor(
                 })}
             </div>
         </>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mailbox_edit_keeps_folder_order_and_case_except_for_inbox() -> anyhow::Result<()> {
+        let selected = parse_folders("inbox\r\n Archive\narchive\n \n INBOX\n Archive")?;
+        assert_eq!(folder_list(&selected), "INBOX\nArchive\narchive");
+        assert_eq!(parse_folders(&folder_list(&selected))?, selected);
+        Ok(())
+    }
+
+    #[test]
+    fn saving_and_toggling_keep_commas_in_folder_names() -> anyhow::Result<()> {
+        let saved = vec![
+            ImapFolder::try_new("INBOX")?,
+            ImapFolder::try_new("Tax, receipts")?,
+        ];
+        let edit = parse_folders(&folder_list(&saved))?;
+        assert_eq!(edit, saved);
+
+        let folder = ImapFolder::try_new("Home, family")?;
+        let added = toggled_folders(edit, &folder);
+        assert_eq!(added, "INBOX\nTax, receipts\nHome, family");
+        let removed = toggled_folders(parse_folders(&added)?, &folder);
+        assert_eq!(parse_folders(&removed)?, saved);
+        Ok(())
+    }
+
+    #[test]
+    fn toggling_a_folder_keeps_its_case_variant() -> anyhow::Result<()> {
+        let selected = parse_folders("INBOX\nArchive")?;
+        let added = toggled_folders(selected, &ImapFolder::try_new("archive")?);
+        assert_eq!(added, "INBOX\nArchive\narchive");
+        let removed = toggled_folders(parse_folders(&added)?, &ImapFolder::try_new("Archive")?);
+        assert_eq!(removed, "INBOX\narchive");
+        Ok(())
+    }
+
+    #[test]
+    fn warn_about_noisy_folders_in_the_selection() -> anyhow::Result<()> {
+        let selected = parse_folders("INBOX\nJunk Mail\nWork\nTrash")?;
+        assert_eq!(noisy_selected_folders(&selected), ["Junk Mail", "Trash"]);
+        Ok(())
     }
 }

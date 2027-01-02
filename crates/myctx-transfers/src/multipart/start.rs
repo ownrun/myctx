@@ -12,7 +12,7 @@ use myctx_database::transfers::multipart::start::{
 use myctx_secret::SecretText;
 use myctx_types::{
     AuditReason, MimeType, RecordText, RecordUuid, Sha256Hex, UploadFilename, UploadUuid,
-    VersionUuid, format_bytes,
+    VersionUuid,
 };
 
 use crate::FileTransfers;
@@ -59,10 +59,7 @@ fn plan_multipart_upload(
     upload_store: &MultipartUploadStore,
 ) -> Result<MultipartUploadPlan, TransferError> {
     if total_size_bytes > options.max_blob_bytes {
-        return Err(TransferError::TooLarge(format!(
-            "File exceeds maximum allowed size of {}.",
-            format_bytes(options.max_blob_bytes)
-        )));
+        return Err(TransferError::file_too_large(options.max_blob_bytes));
     }
     Ok(upload_store.plan(total_size_bytes, options.max_part_bytes)?)
 }

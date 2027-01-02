@@ -140,7 +140,7 @@ struct Runtime {
 
 impl Runtime {
     async fn start(wait_for_db: Option<Duration>, mut config: Config) -> Result<Self> {
-        config.verify_runtime_prereqs()?;
+        crate::options::check_runtime_settings(&config)?;
         // Before the wait, because a wrong setting does not become right.
         let options = pool_options(&config)?;
         let main_key = config.secrets.main_key.as_ref();

@@ -5,9 +5,10 @@ use myctx_console_api::connected_accounts::{
 };
 use myctx_types::{ConnectedAccountUuid, PaperlessSettings};
 
-use super::actions::ConnectedAccountActions;
-use super::model::*;
 use crate::app::ShellContext;
+use crate::pages::parse_tags_csv;
+use crate::pages::settings::connected_accounts::actions::ConnectedAccountActions;
+use crate::pages::settings::connected_accounts::model::*;
 use crate::ui::{FlashError, FlushRadioRow, Icon, IconName, IconSize, SectionHead};
 
 #[component]
@@ -121,7 +122,7 @@ pub(super) fn PaperlessConnectedAccountEditor(
         if lower.is_empty() {
             return;
         }
-        let mut current = parse_csv_list(&include_tags.get_untracked(), true);
+        let mut current = parse_tags_csv(&include_tags.get_untracked());
         if let Some(pos) = current.iter().position(|t| t == &lower) {
             current.remove(pos);
         } else {
@@ -301,7 +302,7 @@ pub(super) fn PaperlessConnectedAccountEditor(
                         if tags.is_empty() {
                             return ().into_any();
                         }
-                        let active = parse_csv_list(&include_tags.get(), true);
+                        let active = parse_tags_csv(&include_tags.get());
                         view! {
                             <div class="paperless-discovered-tags">
                                 <span class="hint">"Discovered tags:"</span>
