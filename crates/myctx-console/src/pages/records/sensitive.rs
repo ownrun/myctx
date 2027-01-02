@@ -5,12 +5,12 @@ use leptos::task::spawn_local;
 use myctx_console_api::records::{AttachedRecordView, SetSensitiveRequest};
 use myctx_types::{RecordKind, RecordUuid, Sha256Hex};
 
-use super::attachments::{AlsoFiles, Look, shown};
-use super::page::clear_local_drafts_of;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::pages::access::change_details::ConfirmDetails;
 use crate::pages::access::sharing::{LOOK_AGAIN, confirm_spec, not_confirmed};
+use crate::pages::records::attachments::{AlsoFiles, Look, shown};
 use crate::pages::records::change::Questions;
+use crate::pages::records::page::clear_local_drafts_of;
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal};
 
@@ -152,7 +152,7 @@ pub(crate) fn SensitiveDialog(
                 };
                 ConfirmDialogSpec {
                     title: format!("Mark {} as sensitive?", record.title),
-                    body: format!("Assistants then have to ask you before they read it. People it is shared with can still open it. The database keeps the text encrypted, so nobody finds it by its text any more, only by its title and tags. Whoever runs this server can read it.{lost}"),
+                    body: format!("Assistants then have to ask you before they read it. This permanently removes its search aliases and ends all assistant approvals for it. People it is shared with can still open it. The database keeps the text encrypted, so nobody finds it by its text any more, only by its title and tags. Whoever runs this server can read it.{lost}"),
                     confirm_label: "Mark as sensitive".to_string(),
                     danger: false,
                 }

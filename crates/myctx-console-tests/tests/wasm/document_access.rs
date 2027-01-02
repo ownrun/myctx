@@ -723,6 +723,12 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
         .get_by_text("Whoever runs this server can read it.")
         .wait_for()
         .await?;
+    dialog
+        .get_by_text(
+            "This permanently removes its search aliases and ends all assistant approvals for it.",
+        )
+        .wait_for()
+        .await?;
     page.screenshots("access-sensitive").await?;
     // Only a file can lose text, so the warning comes with the tick.
     let lost = dialog.get_by_text(
