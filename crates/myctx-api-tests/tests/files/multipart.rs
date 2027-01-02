@@ -474,6 +474,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::lease_recovery(lease_recovery)]
 #[case::cleanup_keeps_published_contents(cleanup_keeps_published_contents)]
 #[case::shutdown_during_an_abort(shutdown_during_an_abort)]
+#[case::shutdown_while_joining_parts(shutdown_while_joining_parts)]
 #[case::one_lost_answer_stops_the_sweep(one_lost_answer_stops_the_sweep)]
 #[case::unreadable_uploads_do_not_stop_the_sweeper(unreadable_uploads_do_not_stop_the_sweeper)]
 #[case::approved_replacement(approved_replacement)]
@@ -2993,8 +2994,8 @@ async fn cleanup_keeps_published_contents(env: &TestServer, fixture: UploadFixtu
     Ok(())
 }
 
-/// Each upload sent its last part, so cleaning it up can require two requests.
-async fn prepare_aborts(env: &TestServer, fixture: &UploadFixture) -> Result<()> {
+/// Two uploads sent all parts and the last attempt to join or discard them stalled.
+async fn stale_uploads(env: &TestServer, fixture: &UploadFixture, status: &str) -> Result<()> {
     let alice = Console {
         env,
         base_url: &fixture.srv.base_url,
@@ -3004,17 +3005,21 @@ async fn prepare_aborts(env: &TestServer, fixture: &UploadFixture) -> Result<()>
     for seed in 0..2 {
         let contents = make_pdf_payload(MIB, seed);
         let id = alice.send_parts(json!({}), &contents).await?;
-        sqlx::query("UPDATE mcp.blob_uploads SET status = 'abort_requested' WHERE id = $1")
-            .bind(id)
-            .execute(&env.ephemeral_admin_pool)
-            .await?;
+        sqlx::query(
+            "UPDATE mcp.blob_uploads SET status = $2, updated_at = now() - interval '20 minutes'
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(status)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
     }
     fixture.mock_s3.reset_request_count();
     Ok(())
 }
 
-async fn shutdown_during_an_abort(env: &TestServer, fixture: UploadFixture) -> Result<()> {
-    prepare_aborts(env, &fixture).await?;
+async fn stop_after_one(env: &TestServer, fixture: &UploadFixture, status: &str) -> Result<()> {
+    stale_uploads(env, fixture, status).await?;
     let (stop, receiver) = watch::channel(false);
     let signal = stop.clone();
     fixture.mock_s3.before_next_answer(move || {
@@ -3027,19 +3032,39 @@ async fn shutdown_during_an_abort(env: &TestServer, fixture: UploadFixture) -> R
     tokio::time::timeout(Duration::from_secs(30), worker).await?;
     assert!(*stop.borrow());
     assert_eq!(fixture.mock_s3.request_count(), 1);
-    // The first abort was acknowledged. The deletion and the second abort can wait.
+    // The second upload must keep its place in the queue, even for an unjournaled join.
+    let untouched: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mcp.blob_uploads
+         WHERE status = $1 AND updated_at < now() - interval '15 minutes'",
+    )
+    .bind(status)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(untouched, 1);
     let released: bool =
         sqlx::query_scalar("SELECT ticket IS NULL AND request_id IS NULL FROM mcp.maintenance")
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
     assert!(released);
-    let next = transfers.run_sweeper_once().await?;
+    Ok(())
+}
+
+async fn shutdown_during_an_abort(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    stop_after_one(env, &fixture, "abort_requested").await?;
+    let next = fixture.srv.transfers.run_sweeper_once().await?;
     assert_eq!(next.abort_requested_finalized, 2);
     Ok(())
 }
 
+async fn shutdown_while_joining_parts(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    stop_after_one(env, &fixture, "completing").await?;
+    let next = fixture.srv.transfers.run_sweeper_once().await?;
+    assert_eq!(next.completing_reconciled_committed, 1);
+    Ok(())
+}
+
 async fn one_lost_answer_stops_the_sweep(env: &TestServer, fixture: UploadFixture) -> Result<()> {
-    prepare_aborts(env, &fixture).await?;
+    stale_uploads(env, &fixture, "abort_requested").await?;
     fixture
         .mock_s3
         .inject_next_error(StatusCode::BAD_GATEWAY, "", "lost reply");
