@@ -11,7 +11,7 @@ use crate::ui::{AliveGuard, FlashError, ToggleSwitch};
 #[component]
 pub(super) fn NewAgentLimit(
     api: ConsoleApi,
-    on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
+    on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let api_store = StoredValue::new(api);
@@ -34,7 +34,9 @@ pub(super) fn NewAgentLimit(
                 Ok(defaults) => {
                     let _ = set_limited.try_set(Some(defaults.limited));
                 }
-                Err(err) if err.requires_auth_redirect() => on_auth_err(err),
+                Err(err) if err.requires_auth_redirect() => {
+                    let _ = on_auth_err.try_run(err);
+                }
                 Err(err) => {
                     let _ = set_error.try_set(Some(err.message));
                 }

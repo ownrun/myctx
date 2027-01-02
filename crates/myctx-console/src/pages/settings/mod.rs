@@ -129,7 +129,7 @@ pub fn SettingsView(
                         on_navigate=on_navigate
                         on_unsaved=on_unsaved
                         on_flash=on_flash
-                        on_auth_err=move |err| { let _ = on_auth_err.try_run(err); }
+                        on_auth_err=on_auth_err
                     />
                 }.into_any(),
             }}
