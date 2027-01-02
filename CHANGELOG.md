@@ -34,6 +34,7 @@
 - If the sign-in provider sends an empty user name and no name, a new person gets the email address as the display name. Before, the display name stayed empty.
 - **If an account is disabled while a request or an upload runs, the code is now `user_disabled`.** Before, it was `space_access_denied`. If your app looks for that code, look for the new one.
 - **`db_statement_timeout` and `db_file_statement_timeout` can be at most `24h`.** With a longer time the server does not start now, and says so. Before, PostgreSQL refused more than 24 days, so the server started, but then requests failed: with `db_statement_timeout` every request of a person, with `db_file_statement_timeout` uploads and the reading of files. If you want no limit, set `0s`.
+- If you write a table of settings as a list in `config.toml`, remove any extra entries. For example, `server.origins` takes only the base and the list of additional origins. The server now points to the first extra entry instead of ignoring it.
 - **The server and `myctx doctor` now report an excessively large `server.mcp_max_concurrent` or `files.max_concurrent_transfers`.** Before, the server could panic at startup. Lower the count to the limit in the error or remove the setting to use the default.
 - **The server no longer starts with a setting that cannot work, and says which one.** Before, it started, but the part with the setting failed. Check your `config.toml` for these:
   - `mcp_max_concurrent = 0`, with which every call of an assistant waited and then failed: write at least 1, or remove the line for 16.

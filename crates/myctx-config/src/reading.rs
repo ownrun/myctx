@@ -150,9 +150,10 @@ impl<'de> Entered<'de> {
             DeValue::Datetime(_) => {
                 Err(de::Error::invalid_type(Unexpected::Other("date"), &visitor))
             }
-            DeValue::Array(list) => visitor.visit_seq(Entries {
+            DeValue::Array(list) => Entries {
                 left: list.into_iter().enumerate(),
-            }),
+            }
+            .read(visitor, "extra setting"),
             DeValue::Table(table) => visitor.visit_map(SettingsOf::new(table, keys)),
         }
     }
@@ -260,15 +261,7 @@ impl<'de> de::VariantAccess<'de> for ProviderFields<'de> {
     ) -> Result<V::Value, Refused> {
         match self {
             Self::Table(table) => visitor.visit_map(SettingsOf::new(table, Keys::Fields(fields))),
-            Self::List(mut entries) => {
-                let value = visitor.visit_seq(&mut entries)?;
-                if let Some((index, extra)) = entries.left.next() {
-                    return Err(<Refused as de::Error>::custom("extra provider setting")
-                        .at(extra.span())
-                        .inside(Step::Entry(index)));
-                }
-                Ok(value)
-            }
+            Self::List(entries) => entries.read(visitor, "extra provider setting"),
         }
     }
 
@@ -287,6 +280,23 @@ impl<'de> de::VariantAccess<'de> for ProviderFields<'de> {
 
 struct Entries<'i> {
     left: Enumerate<<DeArray<'i> as IntoIterator>::IntoIter>,
+}
+
+impl<'de> Entries<'de> {
+    // A derived struct reads only its own fields from a list. Report the first one left over.
+    fn read<V: Visitor<'de>>(
+        mut self,
+        visitor: V,
+        reason: &'static str,
+    ) -> Result<V::Value, Refused> {
+        let value = visitor.visit_seq(&mut self)?;
+        if let Some((index, extra)) = self.left.next() {
+            return Err(<Refused as de::Error>::custom(reason)
+                .at(extra.span())
+                .inside(Step::Entry(index)));
+        }
+        Ok(value)
+    }
 }
 
 impl<'de> de::SeqAccess<'de> for Entries<'de> {
