@@ -1,6 +1,8 @@
 //! Do the web addresses and tools of the server do what they promise?
 //!
-//! Run contract tests against the same router as the application.
+//! Never knows: How to drive a browser.
+//!
+//! The contract tests use the same router as the application.
 use std::collections::BTreeMap;
 use std::ops::AsyncFnOnce;
 use std::sync::Arc;

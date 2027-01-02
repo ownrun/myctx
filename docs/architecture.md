@@ -7,13 +7,12 @@
 ```mermaid
 flowchart LR
     accTitle: Parts of a myctx installation
-    accDescr: Assistants use MCP and people use the web console of one server. Both sign in through an identity provider. The server, the worker and the daily clean-up use PostgreSQL, which holds the records, permissions, search and the queue, and a store for files on disk or in encrypted S3. The server and the worker can also use optional services, an embedding encoder, mail and Paperless.
+    accDescr: Assistants use MCP and people use the web console of one server. Both sign in through an identity provider. The server and the worker use PostgreSQL for records, permissions, search and the queue, and a file store on disk or in encrypted S3. The worker also runs the daily clean-up. Both can use an embedding encoder, mail and Paperless.
     A["Assistants"] -->|MCP| S
     B["People in<br/>a browser"] -->|web console| S
     subgraph MYCTX["myctx, one program"]
         S["Server:<br/>answers requests"]
-        W["Worker:<br/>vectors, text of files,<br/>syncs"]
-        G["Daily clean-up:<br/>empties the trash"]
+        W["Worker:<br/>vectors, text of files,<br/>syncs, daily clean-up"]
     end
     S -.->|checks the sign-in| I["Identity provider"]
     S & W -.-> O["Optional: encoder,<br/>mail, Paperless"]
@@ -27,7 +26,7 @@ One Rust binary serves:
 - **MCP endpoint** ([`crates/myctx-mcp/`](../crates/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
 - **File services** ([`crates/myctx-transfers/`](../crates/myctx-transfers/)): file storage, transfer limits and uploads and downloads through short-lived links.
 
-Background work runs in [its own process](operations.md#background-jobs), the worker, from the same program, or inside the server if you ask for it. [What a save does itself and what the worker does later](#save-and-worker) is a fixed line: nobody waits for the worker to save, open or find something by its words. A daily clean-up deletes for good what people put in the trash. It is the only one of these that works as the database owner. The code for this and all other owner commands is in [`crates/myctx-admin/`](../crates/myctx-admin/), separate from the code that answers requests.
+The [worker](operations.md#background-jobs) runs in its own process or inside the server. Nobody waits for it to [save, open or find a record by its words](#save-and-worker). It runs the [daily clean-up](operations.md#daily-clean-up) with the same database login as the server, `myctx_runtime`. Commands that need the database owner are in [`myctx-admin`](../crates/myctx-admin/), separate from the code that answers requests.
 
 PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the server:
 

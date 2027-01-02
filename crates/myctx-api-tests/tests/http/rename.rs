@@ -82,7 +82,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
     let pre_upload_link = env
         .tool_ok(
             &alice_jwt,
-            "create_upload_link",
+            "upload_file",
             json!({
                 "document_id": document_id,
                 "text": "Uploaded via pre-rename link",

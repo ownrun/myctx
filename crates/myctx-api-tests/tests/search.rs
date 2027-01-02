@@ -27,7 +27,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
-pub async fn new_files(env: &TestServer) -> Result<()> {
+async fn new_files(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let article = json!({"title":"Review", "reason":"test indexing"});
     let created = env.tool_ok(&jwt, "save_record", article).await?;
@@ -77,7 +77,7 @@ pub async fn new_files(env: &TestServer) -> Result<()> {
 }
 
 // Exercise title ranking without pgvector or an encoder.
-pub async fn titles(env: &TestServer) -> Result<()> {
+async fn titles(env: &TestServer) -> Result<()> {
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query(
         "SELECT context.add_record('document',context.acting_user(),title,body) FROM (VALUES
@@ -134,7 +134,7 @@ fn vector(text: &str) -> [i32; 4] {
     }
 }
 
-pub async fn run(hybrid: bool) -> Result<()> {
+async fn run(hybrid: bool) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url: url::Url = format!("http://{}/embeddings", listener.local_addr()?).parse()?;
     let provider = EmbeddingProvider::OpenAiCompatible {
@@ -778,7 +778,7 @@ async fn run_until(
 
 /// Body matches beyond the relevance window must still participate when
 /// another sort or a more selective filter determines the winners.
-pub async fn filtered_search(env: &TestServer) -> Result<()> {
+async fn filtered_search(env: &TestServer) -> Result<()> {
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     let id: Uuid = sqlx::query_scalar(
         "SELECT context.add_record('document',context.acting_user(),'Archive',
