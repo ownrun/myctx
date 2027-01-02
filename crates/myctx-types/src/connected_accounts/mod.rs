@@ -4,6 +4,8 @@ mod paperless;
 #[cfg(test)]
 mod tests;
 
+use std::fmt;
+
 pub use bitwarden::*;
 pub use mail::*;
 use myctx_hidden_text::without_noise;
@@ -12,6 +14,7 @@ pub use paperless::*;
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
+use crate::content::MAX_QUERY_CHARS;
 use crate::macros::to_ascii_lowercase_string;
 
 /// Most mails of one conversation that one import takes.
@@ -333,6 +336,55 @@ impl ImportEmailStatus {
 
     pub fn as_str(self) -> &'static str {
         self.into()
+    }
+}
+
+// ============================================================================
+// Search
+// ============================================================================
+
+single_line_validator!(SearchTerm, SearchTermError, "search term");
+
+/// A search has several fields with such a text, so the error names the one that is wrong.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{field}`: {source}")]
+pub struct SearchFieldError {
+    field: &'static str,
+    source: SearchTermError,
+}
+
+/// What a search looks for in a connected account: words, or a sender. It becomes a part of a command for the other
+/// system, so it has no control characters.
+#[nutype(
+    sanitize(trim),
+    validate(with = SearchTerm::validate, error = SearchTermError),
+    derive(Clone, PartialEq, Eq, Hash, AsRef, Deref)
+)]
+pub struct SearchTerm(String);
+
+/// It can be private, so it hides itself.
+impl fmt::Debug for SearchTerm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl SearchTerm {
+    const MAX_CHARS: usize = MAX_QUERY_CHARS;
+
+    /// What a caller sent in `field`. Blank means that nobody entered it.
+    pub fn of_field(
+        field: &'static str,
+        raw: Option<&str>,
+    ) -> Result<Option<Self>, SearchFieldError> {
+        raw.filter(|raw| !raw.trim().is_empty())
+            .map(Self::try_new)
+            .transpose()
+            .map_err(|source| SearchFieldError { field, source })
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
     }
 }
 

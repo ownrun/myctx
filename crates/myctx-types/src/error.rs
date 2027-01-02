@@ -6,7 +6,7 @@ use crate::auth::{
 };
 use crate::connected_accounts::{
     ConnectedAccountItemError, ConnectedAccountNameError, ConnectedAccountPrefixError,
-    ImapFolderError, MailAddressError, MailSubjectError, SyncPartError,
+    ImapFolderError, MailAddressError, MailSubjectError, SearchFieldError, SyncPartError,
 };
 use crate::content::{
     AuditReasonError, DocumentTitleError, ExternalKeyError, LinkRelationError, RecordPrefixError,
@@ -91,6 +91,8 @@ pub enum ValidationError {
     MimeType(#[from] MimeTypeError),
     #[error(transparent)]
     ImapFolder(#[from] ImapFolderError),
+    #[error(transparent)]
+    SearchField(#[from] SearchFieldError),
     #[error(transparent)]
     SyncPart(#[from] SyncPartError),
     #[error(transparent)]

@@ -485,6 +485,13 @@ pub async fn on_demand_email(
         (&nothing["state"], &nothing["folder"], &nothing["hits"]),
         (&json!("ok"), &json!("School"), &json!([]))
     );
+    let from = |chars| json!({ "in": ["mail"], "from": "x".repeat(chars) });
+    env.tool_ok(alice_jwt, "search", from(500)).await?;
+    let refused = env
+        .tool_err(alice_jwt, "search", from(501), "INVALID_INPUT")
+        .await?;
+    let message = json_str(&refused["error"], "message")?;
+    assert!(message.starts_with("`from`: "), "{message}");
 
     let pl_searched = env
         .tool_ok(
@@ -734,7 +741,7 @@ pub async fn on_demand_email(
     // Invalid payloads -> 400
     for (path, bad_body) in [
         (search_path, json!({ "connected_account_id": "not-a-uuid" })),
-        (search_path, json!({ "query": "x".repeat(201) })),
+        (search_path, json!({ "query": "x".repeat(501) })),
         (search_path, json!({ "cursor": "not a cursor" })),
         (preview_path, json!({ "item": "" })),
         (preview_path, json!({ "item": "WyJhIl0" })),

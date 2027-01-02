@@ -7,6 +7,7 @@ use myctx_connector_api::{
 };
 use myctx_types::{
     BoxFuture, ConnectedAccountUuid, ConnectorKind, ExternalKey, PaperlessLogin, PaperlessSettings,
+    SearchTerm,
 };
 use serde::Deserialize as _;
 use serde_json::{Map, Value};
@@ -144,7 +145,11 @@ impl Items for PaperlessConnector {
             };
             let (settings, server) = open(connection).await?;
             let found = server
-                .list(&settings.include_tags, query.text.as_deref(), place)
+                .list(
+                    &settings.include_tags,
+                    query.text.as_ref().map(SearchTerm::as_str),
+                    place,
+                )
                 .await?;
             Ok(Page {
                 items: found

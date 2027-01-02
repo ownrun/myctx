@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use jiff::civil::Date;
-use myctx_types::{ConnectedAccountUuid, EmailImportStatus, SyncPart, UserId};
+use myctx_types::{ConnectedAccountUuid, EmailImportStatus, SearchTerm, SyncPart, UserId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -22,8 +22,8 @@ const MAX_CURSOR_CHARS: usize = 16 * 1024;
 pub(super) struct FeedFilterParams {
     pub(super) limit: usize,
     pub(super) folder: Option<SyncPart>,
-    pub(super) query: Option<String>,
-    pub(super) from: Option<String>,
+    pub(super) query: Option<SearchTerm>,
+    pub(super) from: Option<SearchTerm>,
     pub(super) since: Option<Date>,
     pub(super) before: Option<Date>,
     pub(super) refresh: bool,
@@ -54,8 +54,6 @@ impl FeedFilterParams {
     pub(super) fn from_request(req: &EmailFeedRequest) -> Result<Self, ConnectedAccountError> {
         let invalid = |text: &str| ConnectedAccountError::invalid(text);
         let folder = req.folder.clone();
-        let query = trim_non_empty(req.query.as_deref());
-        let from = trim_non_empty(req.from.as_deref());
         if let (Some(s), Some(b)) = (req.since, req.before)
             && s >= b
         {
@@ -65,8 +63,8 @@ impl FeedFilterParams {
             req.connected_account_id,
             req.kind,
             &folder,
-            &query,
-            &from,
+            req.query.as_ref().map(SearchTerm::as_str),
+            req.from.as_ref().map(SearchTerm::as_str),
             req.since,
             req.before,
             req.status.map(EmailImportStatus::as_str),
@@ -95,8 +93,8 @@ impl FeedFilterParams {
         Ok(Self {
             limit,
             folder,
-            query,
-            from,
+            query: req.query.clone(),
+            from: req.from.clone(),
             since: req.since,
             before: req.before,
             refresh: req.refresh,
@@ -164,12 +162,6 @@ impl FeedFilterParams {
 /// The first connected account that a cursor goes on with. Anybody can write one, so this proves nothing.
 pub fn account_of_cursor(cursor: &str) -> Option<ConnectedAccountUuid> {
     FeedCursor::read(cursor)?.places.first().map(|(id, _)| *id)
-}
-
-fn trim_non_empty(raw: Option<&str>) -> Option<String> {
-    raw.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 /// The part of a connected account that a list shows. A connected account without parts has none.
@@ -277,7 +269,7 @@ mod tests {
 
         // A cursor of another search does not fit. The pages keep their size.
         let other = EmailFeedRequest {
-            query: Some("lease".into()),
+            query: Some(SearchTerm::try_new("lease")?),
             ..request.clone()
         };
         assert!(FeedFilterParams::from_request(&other).is_err());

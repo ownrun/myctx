@@ -9,10 +9,11 @@ use myctx_types::{
     MailAddressError, MailChangeUuidError, MailSubjectError, MimeTypeError, OidcIssuerError,
     OidcProviderIdError, OidcSubjectError, QuestionUuidError, RecordLevel,
     RecordOrVersionUuidError, RecordPrefixError, RecordTextError, RecordTitleError, RecordUuid,
-    RecordUuidError, S3BucketError, S3PrefixError, S3RegionError, SessionUuidError, Sha256HexError,
-    ShortDescriptionError, SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError,
-    StoredOidcIssuerError, SyncPartError, TagError, UploadFilenameError, UploadUuidError,
-    UserIdError, UsernameError, ValidationError, VersionUuidError,
+    RecordUuidError, S3BucketError, S3PrefixError, S3RegionError, SearchFieldError,
+    SessionUuidError, Sha256HexError, ShortDescriptionError, SpaceNameError, StoreBlobUriError,
+    StoreIdError, StoreNameError, StoredOidcIssuerError, SyncPartError, TagError,
+    UploadFilenameError, UploadUuidError, UserIdError, UsernameError, ValidationError,
+    VersionUuidError,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -273,6 +274,7 @@ impl_from_validation_error!(
     AuditReasonError,
     LinkRelationError,
     ImapFolderError,
+    SearchFieldError,
     SyncPartError,
     MailAddressError,
     MailSubjectError,

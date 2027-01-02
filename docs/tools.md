@@ -62,12 +62,12 @@ looks for the words as they are, and Paperless has rules of its own.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
-| `query` | - | text | Without it, the newest. |
+| `query` | - | text | Without it, the newest. In a connected account, up to 500 characters after trimming spaces. |
 | `in` | - | list of `myctx`, `connected_files`, `mail` | Default `myctx`. |
 | `account_id` | - | text | Only this account. Leave out `in`. |
 | `cursor` | - | text | `next_cursor` of one group, with the same inputs. Continues only that group. |
 | `limit` | - | number | For `myctx` and for each account, 1..=30 (default 10). |
-| `from` | - | text | Only `mail`. |
+| `from` | - | text | Only `mail`. The same limit as `query`. |
 | `since` | - | text | Only `mail`. `YYYY-MM-DD`, inclusive. |
 | `before` | - | text | Only `mail`. `YYYY-MM-DD`, exclusive. |
 | `folder` | - | text | Only `mail`. |

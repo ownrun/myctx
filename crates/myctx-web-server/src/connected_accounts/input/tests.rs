@@ -171,18 +171,21 @@ fn a_search_is_checked_and_kept_out_of_logs() -> anyhow::Result<()> {
         "refresh": true, "from": " Lee ", "since": "2026-12-01", "before": "2026-12-20",
         "status": "dismissed"
     }))?;
-    assert_eq!(full.from.as_deref(), Some("Lee"));
+    assert_eq!(full.from, Some(SearchTerm::try_new("Lee")?));
     assert_eq!(full.since, Some(jiff::civil::date(2026, 12, 1)));
     assert_eq!(full.before, Some(jiff::civil::date(2026, 12, 20)));
     assert_eq!(full.status, Some(EmailImportStatus::Dismissed));
     assert_eq!(full.kind, Some(ConnectorKind::Paperless));
-    assert_eq!(full.query.as_deref(), Some("lease"));
+    assert_eq!(full.query, Some(SearchTerm::try_new("lease")?));
     assert_eq!(full.cursor.as_deref(), Some("WyJhIl0"));
     assert_eq!((full.limit, full.refresh), (100, true));
     assert_eq!(search(serde_json::json!({ "limit": 0 }))?.limit, 1);
+    let longest = "x".repeat(500);
+    search(serde_json::json!({ "query": longest, "from": longest }))?;
 
     [
-        serde_json::json!({ "query": "x".repeat(201) }),
+        serde_json::json!({ "query": "x".repeat(501) }),
+        serde_json::json!({ "from": "x".repeat(501) }),
         serde_json::json!({ "query": "ok\r\nLOGOUT" }),
         serde_json::json!({ "folder": "INBOX\r\nNOOP" }),
         serde_json::json!({ "from": "ok\r\nLOGOUT" }),
