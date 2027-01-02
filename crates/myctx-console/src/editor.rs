@@ -189,6 +189,8 @@ pub struct EditorState {
     pub draft_body: String,
     pub draft_tags: Vec<String>,
     pub draft_place_and_dates: PlaceAndDates,
+    /// Last key edit in this draft. A person can change the key back during a save.
+    external_key_rev: u64,
     pub acked_search_aliases: Vec<String>,
     /// The text of the field, with one on each line.
     pub search_aliases: String,
@@ -219,6 +221,7 @@ impl EditorState {
             draft_body: doc.text.clone(),
             draft_tags: doc.tags.clone(),
             draft_place_and_dates: PlaceAndDates::of(doc),
+            external_key_rev: 0,
             search_aliases: aliases.join("\n"),
             acked_search_aliases: aliases,
             search_aliases_rev: None,
@@ -250,6 +253,7 @@ impl EditorState {
         self.search_aliases_rev = None;
         self.tags_modified = false;
         self.draft_rev = 0;
+        self.external_key_rev = 0;
         self.acked_rev = 0;
         self.in_flight_rev = None;
         self.pending_close = false;
@@ -301,8 +305,11 @@ impl EditorState {
     }
 
     pub fn set_place_and_dates(&mut self, value: PlaceAndDates) {
-        self.draft_place_and_dates = value;
         self.mark_dirty();
+        if value.external_key != self.draft_place_and_dates.external_key {
+            self.external_key_rev = self.draft_rev;
+        }
+        self.draft_place_and_dates = value;
     }
 
     pub fn set_search_aliases(&mut self, value: String) {
@@ -512,7 +519,7 @@ impl EditorState {
         self.acked_tags = updated.tags.clone();
         // A personal key can change without changing the record's revision. Do not send an
         // earlier key back with a title or text typed while the save was in flight.
-        if self.draft_place_and_dates.external_key == self.acked_place_and_dates.external_key {
+        if self.external_key_rev <= sent_rev {
             self.draft_place_and_dates
                 .external_key
                 .clone_from(&updated.external_key);
@@ -575,7 +582,11 @@ impl EditorState {
             saved_at_ms: now_ms,
             place_and_dates: Some({
                 let mut typed = self.draft_place_and_dates.clone();
-                if typed.external_key == self.acked_place_and_dates.external_key {
+                if self
+                    .in_flight_rev
+                    .is_none_or(|sent| self.external_key_rev <= sent)
+                    && matches!(typed.key_change(&self.acked_place_and_dates), Ok(None))
+                {
                     typed.external_key = None;
                 }
                 typed
@@ -1413,6 +1424,33 @@ mod tests {
         let (_, next) = ed.on_save_ok(rev, &doc).context("clear key")?;
         assert_eq!(next.expected_revision, 6);
         assert_eq!(next.external_key, Some(None));
+        Ok(())
+    }
+
+    #[test]
+    fn changing_a_key_back_while_saving_survives_the_reply_and_a_reload() -> anyhow::Result<()> {
+        let mut doc = sample_doc(5, false)?;
+        doc.external_key = Some("journal".into());
+        let mut ed = EditorState::from_document(&doc);
+        ed.enter_edit(&doc);
+        let original = ed.draft_place_and_dates.clone();
+        let mut changed = original.clone();
+        changed.external_key = Some("note".into());
+        ed.set_place_and_dates(changed);
+        let (rev, _) = ed.begin_save().context("set key")?;
+        ed.set_place_and_dates(original);
+        let draft = ed.to_backup(0.0).context("draft")?;
+
+        doc.external_key = Some("note".into());
+        let (_, retry) = ed.on_save_ok(rev, &doc).context("restore key")?;
+        assert_eq!(
+            retry.external_key,
+            Some(Some(ExternalKey::try_new("journal")?))
+        );
+        let mut restored = EditorState::from_document(&doc);
+        restored.enter_edit(&doc);
+        restored.restore_backup(&draft);
+        assert_eq!(restored.build_patch()?.context("restored key")?, retry);
         Ok(())
     }
 
