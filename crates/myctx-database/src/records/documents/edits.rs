@@ -19,12 +19,12 @@ pub struct TextReplacement {
 }
 
 impl TextReplacement {
-    /// From the `old_text` and `new_text` of each edit in a call. This refuses what is wrong in any text, before
+    /// From the paired pieces and replacements in a call. This refuses what is wrong in any text, before
     /// somebody has to allow the change.
     pub fn from_edits(edits: Vec<(String, String)>) -> Result<Vec<Self>, ServiceError> {
         if edits.len() > MAX_TEXT_REPLACEMENTS {
             return Err(refused(format!(
-                "Send at most {MAX_TEXT_REPLACEMENTS} `edits`, not {}.",
+                "Send at most {MAX_TEXT_REPLACEMENTS} edits, not {}.",
                 edits.len()
             )));
         }
@@ -33,24 +33,24 @@ impl TextReplacement {
             .zip(1..)
             .map(|((old, new), number)| {
                 if old.is_empty() {
-                    return Err(refused(format!("The `old_text` of edit {number} is empty.")));
+                    return Err(refused(format!("Entry {number} in `old_texts` is empty.")));
                 }
                 // It belongs to the letter before, so without that one nobody could find it.
                 if old.starts_with(is_left_out) {
                     return Err(refused(format!(
-                        "The `old_text` of edit {number} starts with a soft hyphen or a zero-width space. Leave it out, or start with the letter before it."
+                        "Entry {number} in `old_texts` starts with a soft hyphen or a zero-width space. Leave it out, or start with the letter before it."
                     )));
                 }
                 let text = |text: String, field: &str| {
                     RecordText::try_new(text.into()).map_err(|_nul| {
                         refused(format!(
-                            "The `{field}` of edit {number} must not contain NUL bytes."
+                            "Entry {number} in `{field}` must not contain NUL bytes."
                         ))
                     })
                 };
                 Ok(Self {
-                    old: text(old, "old_text")?,
-                    new: text(new, "new_text")?,
+                    old: text(old, "old_texts")?,
+                    new: text(new, "new_texts")?,
                 })
             })
             .collect()
@@ -157,7 +157,7 @@ fn find_once<'a>(
     TextReplacement { old, new }: &'a TextReplacement,
     number: usize,
 ) -> Result<Edit<'a>, ServiceError> {
-    let refuse = |why: &str| refused(format!("The `old_text` of edit {number} {why}"));
+    let refuse = |why: &str| refused(format!("Entry {number} in `old_texts` {why}"));
     let missing = || {
         refuse(
             "is not in the current text. Read the record again with `get_record`, for a file with `text_of: \"description\"`, and copy the piece exactly.",
@@ -250,7 +250,7 @@ fn hides_text(
         .position(|piece| piece.new.as_ref().expose().contains(character));
     refused(match added {
         Some(at) => format!(
-            "The `new_text` of edit {} has the character {code}, which can hide text or turn it around. Leave it out.",
+            "Entry {} in `new_texts` has the character {code}, which can hide text or turn it around. Leave it out.",
             at + 1
         ),
         None => format!(
@@ -341,7 +341,7 @@ mod tests {
     #[case::twice_with_another_space("5 kg, 5\u{a0}kg", "5 kg", "more than once")]
     #[case::only_left_out("a\u{ad}b", "\u{ad}", "starts with a soft hyphen")]
     #[case::starts_left_out("\u{e01}\u{200b}\u{e02}", "\u{200b}\u{e02}", "zero-width space")]
-    #[case::nul("one", "o\0", "`old_text` of edit 1 must not contain NUL")]
+    #[case::nul("one", "o\0", "Entry 1 in `old_texts` must not contain NUL")]
     #[case::a_part_of_a_letter("x\u{a0}\u{301}", " ", "is not in")]
     #[case::a_letter_without_its_accent(
         "\u{440}\u{443}\u{43a}\u{430}\u{301} 5",
@@ -377,8 +377,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::one_is_missing(&[("one", "1"), ("four", "4")], "edit 2 is not in")]
-    #[case::only_there_after_another(&[("one", "four"), ("four", "4")], "edit 2 is not in")]
+    #[case::one_is_missing(&[("one", "1"), ("four", "4")], "Entry 2 in `old_texts` is not in")]
+    #[case::only_there_after_another(&[("one", "four"), ("four", "4")], "Entry 2 in `old_texts` is not in")]
     #[case::the_same_piece(&[("one", "1"), ("one", "1")], "Edits 1 and 2")]
     #[case::overlapping(&[("two three", "2"), ("three", "3"), ("one two", "1")], "Edits 1 and 3")]
     #[case::one_in_another(&[("three", "3"), ("two", "2"), ("one two", "1")], "Edits 2 and 3")]
@@ -486,13 +486,13 @@ mod tests {
             format!("{}<60>", "-".repeat(50))
         );
         let refused = pieces(&edits).map_err(|err| err.public_message().into_owned());
-        assert!(refused.is_err_and(|message| message.contains("at most 50 `edits`, not 51.")));
+        assert!(refused.is_err_and(|message| message.contains("at most 50 edits, not 51.")));
         Ok(())
     }
 
     #[rstest]
-    #[case::in_an_edit("one two", &[("one", "1"), ("two", "a\u{202e}b")], "`new_text` of edit 2 has the character U+202E")]
-    #[case::nul_in_an_edit("one two", &[("one", "1"), ("two", "a\0b")], "`new_text` of edit 2 must not contain NUL")]
+    #[case::in_an_edit("one two", &[("one", "1"), ("two", "a\u{202e}b")], "Entry 2 in `new_texts` has the character U+202E")]
+    #[case::nul_in_an_edit("one two", &[("one", "1"), ("two", "a\0b")], "Entry 2 in `new_texts` must not contain NUL")]
     #[case::there_before("one two \u{202e}", &[("one", "1")], "current text already has the character U+202E")]
     #[case::no_longer_used("a \u{2764}\u{fe0f}", &[("\u{2764}", "b")], "After these edits, the character U+FE0F")]
     fn the_error_says_where_a_hidden_character_is(

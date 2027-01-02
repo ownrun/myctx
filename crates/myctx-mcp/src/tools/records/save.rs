@@ -10,7 +10,7 @@ use myctx_types::{
 };
 use rmcp::model::CallToolResult;
 
-use crate::schema::records::save::{ClearableField, SaveRecordInput, SaveRecordOutput, TextEdit};
+use crate::schema::records::save::{ClearableField, SaveRecordInput, SaveRecordOutput};
 use crate::schema::{parse_opt_timestamp, parse_opt_uuid};
 use crate::tools::{RELOAD, ToolDeps, console_url, json_success, require_scopes};
 
@@ -141,17 +141,28 @@ async fn update_existing_document(
         ));
     }
 
-    let edits = input.edits.unwrap_or_default();
-    if !edits.is_empty() && fields.body.is_some() {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "Send `edits` or `text`, not both.",
-        ));
-    }
-    let edits = edits
-        .into_iter()
-        .map(|TextEdit { old_text, new_text }| (old_text, new_text));
-    let replacements = TextReplacement::from_edits(edits.collect())?;
+    let replacements = match (input.old_texts, input.new_texts) {
+        (None, None) => Vec::new(),
+        _ if fields.body.is_some() => {
+            return Err(ServiceError::tool(
+                ErrorCode::InvalidInput,
+                "Send either `text` or the two lists `old_texts` and `new_texts`.",
+            ));
+        }
+        (Some(old), Some(new)) if !old.is_empty() && old.len() == new.len() => {
+            TextReplacement::from_edits(old.into_iter().zip(new).collect())?
+        }
+        (old, new) => {
+            let old = old.as_ref().map_or(0, Vec::len);
+            let new = new.as_ref().map_or(0, Vec::len);
+            return Err(ServiceError::tool(
+                ErrorCode::InvalidInput,
+                format!(
+                    "Send the same nonzero number of entries in `old_texts` and `new_texts`. Got {old} and {new}."
+                ),
+            ));
+        }
+    };
 
     let has_mutation = title.is_some()
         || !replacements.is_empty()
@@ -214,10 +225,10 @@ async fn create_or_upsert_document(
             "`expected_revision` is only valid when updating an existing `id`.",
         ));
     }
-    if input.edits.as_ref().is_some_and(|v| !v.is_empty()) {
+    if input.old_texts.is_some() || input.new_texts.is_some() {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            "`edits` is only valid when updating an existing `id`.",
+            "`old_texts` and `new_texts` are only valid when updating an existing `id`.",
         ));
     }
     if input.clear_fields.as_ref().is_some_and(|v| !v.is_empty()) {

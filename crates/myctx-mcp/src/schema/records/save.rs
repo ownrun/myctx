@@ -15,16 +15,6 @@ pub enum ClearableField {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(inline)]
-pub struct TextEdit {
-    /// A piece of the current text, copied exactly. It must be there only once.
-    pub old_text: String,
-    /// Empty deletes the piece.
-    pub new_text: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct SaveRecordInput {
     /// Document or file to update.
     pub id: Option<String>,
@@ -35,10 +25,12 @@ pub struct SaveRecordInput {
     pub prefix: Option<String>,
     /// Title or file name.
     pub title: Option<String>,
-    /// All of the Markdown. To change parts, use `edits`. For a file, its description or what it says.
+    /// Full Markdown or file description.
     pub text: Option<String>,
-    /// Update only, instead of `text`: changes parts of the document or of the file's description. All or none.
-    pub edits: Option<Vec<TextEdit>>,
+    /// Update instead of `text`. Each piece must occur once.
+    pub old_texts: Option<Vec<String>>,
+    /// One replacement per `old_texts` entry, in order. Empty deletes.
+    pub new_texts: Option<Vec<String>>,
     /// Lowercase.
     pub tags: Option<Vec<String>>,
     /// Synonyms, translations, name variants. No secrets. Replaces all. Without it, they stay.
@@ -83,4 +75,32 @@ pub struct SaveRecordOutput {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub updated_by: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn save_record_takes_two_flat_lists_of_texts() -> anyhow::Result<()> {
+        let schema = serde_json::to_value(schemars::schema_for!(SaveRecordInput))?;
+        assert_eq!(schema["required"], json!(["reason"]));
+        ["old_texts", "new_texts"].into_iter().for_each(|name| {
+            assert_eq!(schema["properties"][name]["items"]["type"], "string");
+        });
+        let input: SaveRecordInput = serde_json::from_value(json!({
+            "reason": "test", "old_texts": ["one", "two"], "new_texts": ["", "2"]
+        }))?;
+        assert_eq!(input.old_texts, Some(vec!["one".into(), "two".into()]));
+        assert_eq!(input.new_texts, Some(vec!["".into(), "2".into()]));
+        assert!(
+            serde_json::from_value::<SaveRecordInput>(json!({
+                "reason": "test", "old_texts": [{"old_text": "one", "new_text": ""}]
+            }))
+            .is_err()
+        );
+        Ok(())
+    }
 }
