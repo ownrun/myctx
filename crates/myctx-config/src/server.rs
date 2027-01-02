@@ -210,26 +210,42 @@ impl crate::Config {
         Ok(Some(path))
     }
 
+    /// Commands that inspect both lines during a replacement use the same source as startup.
+    pub fn active_database_key_source() -> Result<Option<KeySource>> {
+        let (source, encrypted) = Self::database_key_source()?.unwrap_or_default();
+        resolve_key_source(source, encrypted, Self::old_main_key_file()?)
+    }
+
     /// Read the key as at startup, without requiring settings for unrelated services.
     pub fn load_database_key() -> Result<Option<DatabaseKey>> {
-        let (source, encrypted) = Self::database_key_source()?.unwrap_or_default();
-        read_database_key(source, encrypted)
+        read_database_key(Self::active_database_key_source()?)
     }
 }
 
-fn read_database_key(source: Option<KeySource>, encrypted: bool) -> Result<Option<DatabaseKey>> {
-    let source = match (source, crate::Config::old_main_key_file()?) {
-        (None, Some(old)) if !encrypted => {
-            tracing::warn!(
-                "set server.database_key to the database_key file beside the old main key and unset MYCTX_MAIN_KEY_FILE"
-            );
-            KeySource::File {
-                file: old.with_file_name("database_key"),
-            }
-        }
-        (_, Some(_)) => anyhow::bail!("unset MYCTX_MAIN_KEY_FILE and use server.database_key"),
-        (Some(source), None) => source,
-        (None, None) => return Ok(None),
+fn resolve_key_source(
+    source: Option<KeySource>,
+    encrypted: bool,
+    old: Option<PathBuf>,
+) -> Result<Option<KeySource>> {
+    let Some(old) = old else { return Ok(source) };
+    let file = old.with_file_name("database_key");
+    anyhow::ensure!(
+        !encrypted
+            && source.as_ref().is_none_or(|key| {
+                key.file_path()
+                    .is_some_and(|path| path.as_os_str() == file.as_os_str())
+            }),
+        "unset MYCTX_MAIN_KEY_FILE and use server.database_key"
+    );
+    tracing::warn!(
+        "set server.database_key to the database_key file beside the old main key and unset MYCTX_MAIN_KEY_FILE"
+    );
+    Ok(Some(KeySource::File { file }))
+}
+
+fn read_database_key(source: Option<KeySource>) -> Result<Option<DatabaseKey>> {
+    let Some(source) = source else {
+        return Ok(None);
     };
     let text = source.read().context("cannot read server.database_key")?;
     Ok(Some(
@@ -260,9 +276,14 @@ pub(crate) fn resolve_raw_server(raw: RawServerConfig, encrypted: bool) -> Resul
         .transpose()
         .context("invalid server.db_url")?;
 
+    let source = resolve_key_source(
+        raw.database_key,
+        encrypted,
+        crate::Config::old_main_key_file()?,
+    )?;
     Ok(ServerConfig {
         db_url,
-        database_key: read_database_key(raw.database_key, encrypted)?.map(Arc::new),
+        database_key: read_database_key(source)?.map(Arc::new),
         bind_addr: raw.bind_addr,
         public_base_url: raw
             .public_base_url
@@ -288,6 +309,28 @@ mod tests {
     use super::*;
     use crate::fixtures::refused_without_the_secret;
     use crate::{Config, RuntimeSecrets};
+
+    #[test]
+    fn the_old_variable_only_allows_its_adjacent_file_in_plain_settings() -> Result<()> {
+        let resolve = |source, encrypted| {
+            resolve_key_source(source, encrypted, Some(PathBuf::from("/keys/main_key")))
+        };
+        let named = |path: &str| Some(KeySource::File { file: path.into() });
+        let adjacent = "/keys/database_key";
+        [None, named(adjacent)].into_iter().try_for_each(|source| {
+            assert!(resolve(source.clone(), true).is_err());
+            let key = resolve(source, false)?.context("missing adjacent file")?;
+            assert_eq!(key.file_path(), Some(std::path::Path::new(adjacent)));
+            anyhow::Ok(())
+        })?;
+        assert!(
+            ["/keys/other", "/other/database_key", "/keys/./database_key"]
+                .into_iter()
+                .all(|other| resolve(named(other), false).is_err())
+        );
+        assert!(resolve(Some(KeySource::Text("DEMO".into())), false).is_err());
+        Ok(())
+    }
 
     /// Everything after the address would land behind it, as in `https://ctx.example.com/?a/mcp`.
     #[rstest]

@@ -4,6 +4,7 @@ use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
 use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
 use myctx_config::{Config, KeySource, read_secret_file};
@@ -45,6 +46,9 @@ enum KeyAction {
         restore_key_file: PathBuf,
     },
     /// Prove an offline copy and allow sensitive records after restart
+    ///
+    /// For an encrypted database key, use --key-file with the copy of the main key
+    /// kept outside the server. The server cannot tell where the file came from.
     Prove {
         /// The offline copy for a plain config. For an encrypted key use --key-file instead
         #[arg(long)]
@@ -55,7 +59,13 @@ enum KeyAction {
     /// Stop the server and worker first. Put the new key above the old one in server.database_key
     ReplaceDataKey,
     #[command(hide = true)]
-    Reseal,
+    Reseal {
+        #[command(flatten)]
+        old: OldKeyArg,
+        // Accept the retired spelling to give the move instructions without echoing the value.
+        #[arg(long, value_parser = clap::builder::StringValueParser::new().map(SecretText::from))]
+        restore_recipient: Option<SecretText>,
+    },
 }
 
 #[derive(Debug, Clone, Default, Args)]
@@ -146,26 +156,49 @@ fn publish(mut new: NamedTempFile, folder: &Path, file: &Path, key: &DatabaseKey
     Ok(())
 }
 
-fn initial_key(file: &Path) -> Result<()> {
+fn check_creation_target(file: &Path, old: &OldKeyArg) -> Result<()> {
     anyhow::ensure!(
         file.is_absolute(),
         "--create-database-key-file needs an absolute path"
     );
-    let folder = file
-        .parent()
-        .context("missing folder for the database key")?;
-    publish(
-        NamedTempFile::new_in(folder)?,
-        folder,
-        file,
-        &DatabaseKey::generate(),
-    )?;
+    anyhow::ensure!(
+        old.old_main_key_file.is_none()
+            && old.restore_key_file.is_none()
+            && std::env::var_os("MYCTX_MAIN_KEY").is_none_or(|key| key.is_empty()),
+        "omit --create-database-key-file for a manual move"
+    );
+    if let Some(source) = Config::active_database_key_source()? {
+        anyhow::ensure!(
+            source
+                .file_path()
+                .is_some_and(|path| path.as_os_str() == file.as_os_str()),
+            "--create-database-key-file conflicts with server.database_key"
+        );
+    }
+    Ok(())
+}
+
+fn initial_key(file: &Path, empty: bool) -> Result<DatabaseKey> {
+    if !file.try_exists()? {
+        anyhow::ensure!(
+            empty,
+            "the database is not empty and the database key file is missing. Restore the file or omit --create-database-key-file for a keyless installation"
+        );
+        let folder = file
+            .parent()
+            .context("missing folder for the database key")?;
+        publish(
+            NamedTempFile::new_in(folder)?,
+            folder,
+            file,
+            &DatabaseKey::generate(),
+        )?;
+    }
     anyhow::ensure!(
         file.symlink_metadata()?.is_file(),
         "expected a regular database key file"
     );
-    DatabaseKey::parse(&read_secret_file(file)?)?;
-    Ok(())
+    Ok(DatabaseKey::parse(&read_secret_file(file)?)?)
 }
 
 /// Ordinary migrations do not read the settings or any key. A legacy row needs a verified move.
@@ -174,32 +207,52 @@ pub(crate) async fn key_for_upgrade(
     old: &OldKeyArg,
     create: Option<&Path>,
 ) -> Result<Option<UpgradeKey>> {
+    if let Some(file) = create {
+        check_creation_target(file, old)?;
+    }
     let (table, ids): (bool, bool) = sqlx::query_as(
         "SELECT to_regclass('mcp.database_key') IS NOT NULL, to_regclass('mcp.database_key_id') IS NOT NULL",
     )
     .fetch_one(pool)
     .await?;
-    if !table {
+    if ids
+        && let Some(saved) =
+            sqlx::query_scalar::<_, Vec<u8>>("SELECT key_id FROM mcp.database_key_id")
+                .fetch_optional(pool)
+                .await?
+    {
         if let Some(file) = create {
-            initial_key(file).context("cannot create a private database key file")?;
+            let key = initial_key(file, false)?;
+            anyhow::ensure!(
+                DataKey::new(&key)?.id().as_bytes() == saved,
+                "the database key file does not match this database"
+            );
         }
         return Ok(None);
     }
-    if ids
-        && sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT FROM mcp.database_key_id)")
+    let sealed = if table { sealed_key(pool).await? } else { None };
+    let Some(sealed) = sealed else {
+        if let Some(file) = create {
+            // setup.sql installs roles and extensions but no relations or application schemas.
+            // Even a keyless database with only the migration history is an existing installation.
+            let empty = sqlx::query_scalar::<_, bool>(
+                "SELECT NOT EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_'
+                                     AND nspname NOT IN ('information_schema', 'public'))
+                    AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)",
+            )
             .fetch_one(pool)
-            .await?
-    {
-        return Ok(None);
-    }
-    let Some(sealed) = sealed_key(pool).await? else {
+            .await?;
+            initial_key(file, empty)?;
+        }
         return Ok(None);
     };
     let (source, encrypted) = Config::database_key_source()?.unwrap_or_default();
     let path = Config::old_main_key_file()?;
     let auto = path.as_ref().is_some_and(|old| {
         source.as_ref().is_none_or(|source| {
-            source.file_path() == Some(old.with_file_name("database_key").as_path())
+            source.file_path().is_some_and(|path| {
+                path.as_os_str() == old.with_file_name("database_key").as_os_str()
+            })
         })
     });
     let (opened, key) = if let Some(source) = source
@@ -216,10 +269,6 @@ pub(crate) async fn key_for_upgrade(
             MOVE
         );
         let path = path.context(MOVE)?;
-        anyhow::ensure!(
-            create.is_none_or(|target| target == path.with_file_name("database_key")),
-            MOVE
-        );
         let args = OldKeyArg {
             old_main_key_file: Some(path.clone()),
             restore_key_file: None,
@@ -238,21 +287,8 @@ async fn open_legacy(old: &OldKeyArg) -> Result<OpenedKey> {
     old.open(&sealed)
 }
 
-fn source() -> Result<Option<KeySource>> {
-    let (source, encrypted) = Config::database_key_source()?.unwrap_or_default();
-    if source.is_none()
-        && !encrypted
-        && let Some(old) = Config::old_main_key_file()?
-    {
-        return Ok(Some(KeySource::File {
-            file: old.with_file_name("database_key"),
-        }));
-    }
-    Ok(source)
-}
-
 fn required_source() -> Result<KeySource> {
-    source()?.context("set server.database_key first")
+    Config::active_database_key_source()?.context("set server.database_key first")
 }
 
 fn proved_key(copy: Option<&Path>) -> Result<DataKey> {
@@ -298,6 +334,11 @@ async fn prove(copy: Option<&Path>) -> Result<()> {
         result.rows_affected() == 1,
         "the database has no matching key ID. Check server.database_key and start the server first"
     );
+    if copy.is_none() {
+        println!(
+            "Use the copy of the main key kept outside the server. This check cannot tell where the file came from."
+        );
+    }
     println!("Copy proved. Restart the server and worker to enable sensitive records.");
     Ok(())
 }
@@ -341,7 +382,7 @@ async fn show() -> Result<()> {
         "Database key {}. Copy proved: {proved}. Sensitive records: {enabled}.",
         hex::encode(&id)
     );
-    if let Some(source) = source()? {
+    if let Some(source) = Config::active_database_key_source()? {
         let text = source.read()?;
         if text.expose().lines().count() == 2 {
             let (new, old) = replacement(&text)?;
@@ -387,7 +428,9 @@ pub async fn cmd_key(args: KeyArgs, connectors: &Connectors) -> Result<()> {
         KeyAction::Prove { database_key_file } => prove(database_key_file.as_deref()).await?,
         KeyAction::RemoveSealed => remove_sealed().await?,
         KeyAction::ReplaceDataKey => replace_data_key(connectors).await?,
-        KeyAction::Reseal => anyhow::bail!("use myctx db key export and set server.database_key"),
+        KeyAction::Reseal { .. } => {
+            anyhow::bail!("use myctx db key export and set server.database_key")
+        }
     }
     Ok(())
 }
