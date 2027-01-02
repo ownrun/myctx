@@ -429,13 +429,24 @@ fn validate_and_build_oidc_provider(
             }
         }
         ProviderRegistrationMode::Anyone => {
+            if !allowed_groups.is_empty() {
+                anyhow::bail!(
+                    "{label} has allowed_groups, but registration = \"anyone\" lets everybody in. Write registration = \"group\" to let in only these groups, or remove allowed_groups"
+                );
+            }
             if is_public_consumer_issuer(issuer.as_str()) {
                 anyhow::bail!(
                     "{label}: registration = \"anyone\" is forbidden for public consumer issuer {issuer:?}; use registration = \"invite_only\" or \"group\""
                 );
             }
         }
-        ProviderRegistrationMode::InviteOnly => {}
+        ProviderRegistrationMode::InviteOnly => {
+            if !allowed_groups.is_empty() {
+                tracing::warn!(
+                    "{label}.allowed_groups is ignored, because without registration = \"group\" a new person needs an invite"
+                );
+            }
+        }
     }
 
     Ok(OidcProviderConfig {
@@ -456,6 +467,9 @@ fn validate_and_build_oidc_provider(
     })
 }
 
+/// The tenant that Microsoft names as the issuer of every personal account. `/consumers` is only another name for it.
+const PERSONAL_ACCOUNTS: &str = "/9188040d-6c67-4c5b-b112-36a304b66dad";
+
 fn is_public_consumer_issuer(canonical_issuer: &str) -> bool {
     let Ok(parsed) = Url::parse(canonical_issuer) else {
         return false;
@@ -472,7 +486,7 @@ fn is_public_consumer_issuer(canonical_issuer: &str) -> bool {
     }
     if host_lower == "login.microsoftonline.com" {
         let path_lower = parsed.path().trim_end_matches('/').to_ascii_lowercase();
-        return ["/common", "/consumers", "/organizations"]
+        return ["/common", "/consumers", "/organizations", PERSONAL_ACCOUNTS]
             .into_iter()
             .any(|blocked| {
                 path_lower == blocked || path_lower.starts_with(&format!("{blocked}/"))

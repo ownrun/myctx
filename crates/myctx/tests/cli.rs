@@ -165,6 +165,32 @@ fn the_server_refuses_an_open_token_and_an_old_variable(
     Ok(())
 }
 
+/// The server is then more closed than its owner thinks, but it works.
+#[rstest]
+#[case::of_nobody("", false)]
+#[case::that_count("registration = \"group\"\nallowed_groups = [\"family\"]", false)]
+#[case::without_effect("allowed_groups = [\"family\"]", true)]
+fn groups_without_an_effect_give_a_warning(
+    #[case] provider: &str,
+    #[case] warns: bool,
+) -> Result<()> {
+    let dir = TestTempDir::new("cli-groups")?;
+    let config = WITH_A_TOKEN.replace(
+        "[auth.external_as]",
+        &format!("{provider}\n[auth.external_as]"),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env("MYCTX_CONFIG_TOML", config)
+        .current_dir(dir.path())
+        .arg("doctor")
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    let warning = "auth.provider.allowed_groups is ignored";
+    assert_eq!(stderr.contains(warning), warns, "{stderr}");
+    Ok(())
+}
+
 #[test]
 fn healthcheck_ignores_the_proxy_environment() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;

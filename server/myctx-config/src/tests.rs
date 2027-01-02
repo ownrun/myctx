@@ -364,6 +364,7 @@ client_id = "lc"
         "https://login.microsoftonline.com/common",
         "https://login.microsoftonline.com/consumers/v2.0",
         "https://login.microsoftonline.com/organizations/v2.0",
+        "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
     ]
     .into_iter()
     .for_each(|bad_issuer| {
@@ -376,6 +377,21 @@ client_id = "lc"
             "expected {bad_issuer} to fail under registration = anyone"
         );
     });
+
+    // Everybody in is the opposite of only some groups.
+    let groups = "allowed_groups = [\"family\"]";
+    let load = |registration: &str| {
+        let provider = format!("registration = \"{registration}\"\n{groups}");
+        let toml = make("https://auth.example.com/auth/v1", &provider, "");
+        Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())
+    };
+    let error = format!("{:#}", load("anyone").err().context("accepted")?);
+    assert_eq!(
+        error,
+        "auth.provider has allowed_groups, but registration = \"anyone\" lets everybody in. Write registration = \"group\" to let in only these groups, or remove allowed_groups"
+    );
+    load("group")?;
+    load("invite_only")?;
 
     // console:full forbidden in scopes_supported and required_scopes.
     assert!(
