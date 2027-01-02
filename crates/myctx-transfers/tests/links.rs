@@ -1,19 +1,26 @@
 #![expect(clippy::disallowed_methods, reason = "callers of the tests")]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff::Timestamp;
-use myctx_database::Caller;
+use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_database::db::DbPools;
-use myctx_database::records::files::place::UploadPlace;
+use myctx_database::records::files::place::{UploadPlace, UploadReaders};
+use myctx_database::{Caller, Database};
 use myctx_sealing::Keys;
-use myctx_test_database::{isolated, new_data_key};
+use myctx_secret::SecretText;
+use myctx_test_basics::TestTempDir;
+use myctx_test_database::{begin_role_tx, isolated, new_data_key};
 use myctx_transfers::options::FileOptions;
-use myctx_transfers::{FileLinks, NewUploadLink, TransferError};
+use myctx_transfers::{
+    FileLinks, FileStore, FileTransfers, NewUploadLink, NoUpload, TransferError, UploadOffer,
+    UploadToken,
+};
 use myctx_types::{
-    AuditReason, AuthScope, DbRole, EffectiveScopes, RecordPrefix, RecordText, RecordUuid, UserId,
-    VersionUuid,
+    AgentId, AuditReason, AuthScope, DbRole, EffectiveScopes, RecordPrefix, RecordText, RecordUuid,
+    SpaceName, UserId, Username, VersionUuid,
 };
 use sqlx::PgPool;
 
@@ -204,6 +211,106 @@ async fn a_link_for_a_sensitive_file_keeps_its_description_encrypted() -> Result
             link.description.as_ref().expose(),
             "The door code is DEMO-42"
         );
+        pools.close().await;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_link_says_who_can_open_the_file_or_why_it_takes_none() -> Result<()> {
+    isolated(async |db| {
+        let pools = replica(&db.prepare().await?).await?;
+        let alice_id = UserId::from_non_nil(db.create_user("alice").await?)?;
+        // A link works for an assistant that the database knows.
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", alice_id.into_uuid()).await?;
+        sqlx::query("SET LOCAL myctx.scopes = 'context:read,vault:read,vault:write'")
+            .execute(&mut *tx)
+            .await?;
+        let agent: String = sqlx::query_scalar(
+            r#"SELECT id FROM context.observe_agent(
+                '{"client_id":"upload","issuer":"https://example.test","subject":"alice"}',
+                extract(epoch FROM now())::bigint + 600)"#,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        sqlx::query("UPDATE context.agents SET level = 'edit'")
+            .execute(&db.admin)
+            .await?;
+        let scopes = EffectiveScopes::from_scopes([
+            AuthScope::ContextRead,
+            AuthScope::VaultRead,
+            AuthScope::VaultWrite,
+        ])?
+        .with_agent(Some(AgentId::try_new(agent)?));
+        let root = TestTempDir::uncreated("upload-offer");
+        let store = FileStore::new(Arc::new(LocalPlaintextBlobStore::open(
+            root.path().to_path_buf(),
+        )?));
+        let database = Database::new(pools.clone(), Keys::default(), 3);
+        let options = Arc::new(options());
+        let transfers =
+            FileTransfers::new(options, database, pools.clone(), Keys::default(), store);
+        let place = UploadPlace::New {
+            space: None,
+            prefix: RecordPrefix::default(),
+            sensitive: false,
+            attach_to: None,
+            details: Default::default(),
+        };
+        let gone = UploadPlace::Replace {
+            version: VersionUuid::now_v7(),
+        };
+        let mint = async |place| {
+            let request = NewUploadLink {
+                place,
+                caller: Caller::new(alice_id, scopes.clone(), "claude-mcp"),
+                db_role: DbRole::parse("alice")?,
+                description: RecordText::default(),
+                reason: None,
+            };
+            anyhow::Ok(transfers.links().mint_upload(request).await?)
+        };
+
+        let (link, expires_at) = mint(place).await?;
+        let offer = transfers.upload_offer(&link).await?;
+        let expected = UploadOffer {
+            replaces: false,
+            readers: UploadReaders {
+                space: SpaceName::try_new("alice")?,
+                sensitive: false,
+                people: vec![Username::try_new("alice")?],
+                others: 0,
+            },
+            expires_at,
+        };
+        assert_eq!(offer, Ok(expected));
+        // While somebody uploads, the page still opens, because that upload can fail.
+        let claimed = transfers.reserve_upload(&link).await?;
+        assert!(transfers.upload_offer(&link).await?.is_ok());
+        drop(claimed);
+
+        for (outcome, why) in [
+            ("published", NoUpload::Published),
+            ("multipart", NoUpload::StartedInParts),
+            ("exhausted", NoUpload::NoRetriesLeft),
+        ] {
+            sqlx::query(
+                "UPDATE mcp.file_links SET outcome = $1, attempt = NULL, lease_until = NULL",
+            )
+            .bind(outcome)
+            .execute(&db.admin)
+            .await?;
+            assert_eq!(transfers.upload_offer(&link).await?, Err(why));
+        }
+        let (link, _) = mint(gone).await?;
+        let offer = transfers.upload_offer(&link).await?;
+        assert_eq!(offer, Err(NoUpload::PlaceGone));
+        let unknown = UploadToken::new(SecretText::generate());
+        let offer = transfers.upload_offer(&unknown).await?;
+        assert_eq!(offer, Err(NoUpload::Unknown));
         pools.close().await;
         Ok(())
     })
