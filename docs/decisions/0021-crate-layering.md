@@ -1,6 +1,6 @@
 # Give each crate one question and one promise
 
-**Accepted.** The top of each `lib.rs` has the question of the crate and what it never knows. [#390](https://github.com/ownrun/myctx/issues/390) has the work. [Decision 0022](0022-connected-accounts.md#replaced) changes parts of 2.2, 2.3, 2.4, 2.9 and 3. See [what is built](0022-connected-accounts.md#building).
+**Accepted.** The top of each `lib.rs` has the question of the crate and what it never knows. [Decision 0022](0022-connected-accounts.md#replaced) changes parts of 2.2, 2.3, 2.4, 2.9 and 3. See [what is built](0022-connected-accounts.md#building).
 
 **Changed on 2026-12-31:** each outside system, such as PostgreSQL or the file store, has one crate, and only this crate talks to it. Before, each topic had a crate with queries of its own.
 
