@@ -84,7 +84,7 @@ pub(crate) struct RawServerConfig {
     pub(crate) db_url: Option<SecretSetting>,
     #[serde(default = "default_bind_addr")]
     pub(crate) bind_addr: SocketAddr,
-    public_base_url: PublicBaseUrl,
+    pub(crate) public_base_url: Option<PublicBaseUrl>,
     #[serde(default)]
     public_tool_list: bool,
     #[serde(default)]
@@ -109,7 +109,7 @@ pub(crate) struct RawServerConfig {
     trash_days: u16,
 }
 
-fn default_bind_addr() -> SocketAddr {
+pub(crate) fn default_bind_addr() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 8090))
 }
 
@@ -216,7 +216,9 @@ pub(crate) fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
     Ok(ServerConfig {
         db_url,
         bind_addr: raw.bind_addr,
-        public_base_url: raw.public_base_url,
+        public_base_url: raw
+            .public_base_url
+            .context("missing server.public_base_url")?,
         public_tool_list: raw.public_tool_list,
         allowed_origins,
         db_max_connections: raw.db_max_connections,

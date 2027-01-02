@@ -328,7 +328,7 @@ impl Config {
         }
         let raw = if let Some(opened) = crate::encrypted::command_settings(|raw| Settings {
             server: Address {
-                db_url: raw.server.db_url.clone(),
+                db_url: raw.server.as_ref().and_then(|server| server.db_url.clone()),
             },
             files: raw.files.clone(),
         }) {

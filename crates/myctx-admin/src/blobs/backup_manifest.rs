@@ -260,7 +260,19 @@ fn resolve_physical_path(norm: &Path) -> Result<PathBuf> {
 /// - Emits restic glob-escaped (`\`, `*`, `?`, `[`, `]`) literal exclude patterns for `.tmp`,
 ///   `.maintenance.lock` (left by older versions), and all validated identity paths (both link and physical target).
 pub fn build_backup_manifest(config_path: &Path) -> Result<BackupManifest> {
-    let env_vars = collect_identity_env_vars_from_process()?;
+    manifest_with_key(config_path, None)
+}
+
+fn manifest_with_key(config_path: &Path, key_file: Option<&Path>) -> Result<BackupManifest> {
+    let mut env_vars = collect_identity_env_vars_from_process()?;
+    if let Some(path) = key_file {
+        let path = path.to_str().context("--key-file must be a UTF-8 path")?;
+        anyhow::ensure!(
+            !path.is_empty() && path == path.trim(),
+            "invalid --key-file path"
+        );
+        env_vars.push(("--key-file".into(), path.to_owned()));
+    }
     let borrowed: Vec<(&str, &str)> = env_vars
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -370,7 +382,7 @@ pub fn build_backup_manifest_with_env(
     // against every backup path (both lexical and physical/symlink-resolved).
     let mut identity_entries: Vec<(&str, PathBuf, PathBuf)> = Vec::new();
     env_vars.iter().try_for_each(|&(var_name, raw_val)| {
-        if !is_identity_file_env_var(var_name) {
+        if var_name != "--key-file" && !is_identity_file_env_var(var_name) {
             return anyhow::Ok(());
         }
         let trimmed = raw_val.trim();
@@ -470,7 +482,7 @@ pub struct BackupManifestArgs {
     restic_excludes_null: bool,
 }
 
-pub fn cmd_backup_manifest(args: BackupManifestArgs) -> Result<()> {
+pub fn cmd_backup_manifest(args: BackupManifestArgs, key_file: Option<&Path>) -> Result<()> {
     if args.config.is_none() && std::env::var_os("MYCTX_CONFIG_TOML").is_some() {
         anyhow::bail!(
             "backup-manifest needs a file to back up. Save MYCTX_CONFIG_TOML to a private file and pass its path with --config"
@@ -484,7 +496,7 @@ pub fn cmd_backup_manifest(args: BackupManifestArgs) -> Result<()> {
             )?
             .into(),
     };
-    let manifest = build_backup_manifest(&config_path)?;
+    let manifest = manifest_with_key(&config_path, key_file)?;
     if args.null {
         let stdout = std::io::stdout();
         let mut handle = stdout.lock();

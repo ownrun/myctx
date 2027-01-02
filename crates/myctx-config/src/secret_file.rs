@@ -24,10 +24,20 @@ pub enum SecretFileError {
 }
 
 /// Read a file with a key, password or token that only its owner may use. The check and the text are from the same
-/// open file, so nobody can swap the file in between.
+/// open file. For a group-readable systemd credential, also check the path in the service folder.
 ///
 /// A pipe can have any mode, because it keeps nothing. Podman gives 0777 to the one for `/dev/stdin`.
 pub fn read_secret_file(path: &Path) -> Result<SecretText, SecretFileError> {
+    // Reopening a pipe through /dev/stdin can fail after sudo changes the user.
+    // Duplicate the inherited handle so a redirected regular file also shares its position.
+    #[cfg(unix)]
+    let file = if path == Path::new("/dev/stdin") {
+        use std::os::fd::AsFd as _;
+        File::from(std::io::stdin().as_fd().try_clone_to_owned()?)
+    } else {
+        File::open(path)?
+    };
+    #[cfg(not(unix))]
     let file = File::open(path)?;
     #[cfg(unix)]
     {
@@ -39,7 +49,9 @@ pub fn read_secret_file(path: &Path) -> Result<SecretText, SecretFileError> {
         let credential = mode == 0o440
             && std::env::var_os("CREDENTIALS_DIRECTORY")
                 .is_some_and(|dir| is_credential(path, Path::new(&dir)));
-        if mode & 0o077 != 0 && !credential && !found.file_type().is_fifo() {
+        let stream = found.file_type().is_fifo()
+            || (path == Path::new("/dev/stdin") && found.file_type().is_socket());
+        if mode & 0o077 != 0 && !credential && !stream {
             return Err(SecretFileError::OpenToOthers { mode });
         }
     }

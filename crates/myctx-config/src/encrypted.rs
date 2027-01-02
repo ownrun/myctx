@@ -34,10 +34,16 @@ impl Envelope {
 
 impl RawConfig {
     fn visit_secrets(&mut self, mut visit: impl FnMut(String, &mut SecretSetting)) {
-        if let Some(url) = &mut self.server.db_url {
+        if let Some(url) = self
+            .server
+            .as_mut()
+            .and_then(|server| server.db_url.as_mut())
+        {
             visit("server.db_url".into(), url);
         }
-        self.auth.visit_secrets(&mut visit);
+        if let Some(auth) = &mut self.auth {
+            auth.visit_secrets(&mut visit);
+        }
         self.embeddings.visit_secrets(&mut visit);
         self.files.visit_secrets(&mut visit);
     }
@@ -75,6 +81,15 @@ impl StartupSettings {
 
     pub fn read_for_service() -> Result<Self> {
         let mut settings = Self::read()?;
+        settings
+            .0
+            .server
+            .as_ref()
+            .context("missing [server]")?
+            .public_base_url
+            .as_ref()
+            .context("missing server.public_base_url")?;
+        settings.0.auth.as_ref().context("missing [auth]")?;
         let names = settings.0.plain_names();
         if !names.is_empty() {
             tracing::warn!(settings = %names.join(", "), "these settings have secrets in plain text");
@@ -87,12 +102,16 @@ impl StartupSettings {
     }
 
     pub(super) fn from_raw(mut raw: RawConfig) -> Result<Self> {
-        let mut marked = false;
-        raw.visit_secrets(|_, setting| marked |= matches!(setting, SecretSetting::Encrypted));
+        let mut mark = None;
+        raw.visit_secrets(|name, setting| {
+            if matches!(setting, SecretSetting::Encrypted) {
+                mark = Some(name);
+            }
+        });
         let secrets = &raw.secrets;
         if let Some(message) = &secrets.encrypted {
             anyhow::ensure!(
-                marked,
+                mark.is_some(),
                 "secrets.encrypted has no matching marks in config.toml"
             );
             anyhow::ensure!(
@@ -102,10 +121,9 @@ impl StartupSettings {
                 "secrets.encrypted must be an armored age message"
             );
         } else {
-            anyhow::ensure!(
-                !marked,
-                "a setting is marked encrypted but secrets.encrypted is missing"
-            );
+            if let Some(name) = mark {
+                anyhow::bail!("{name} is marked encrypted but secrets.encrypted is missing");
+            }
             anyhow::ensure!(
                 secrets.unlock_listen.is_none() && secrets.transport_key_file.is_none(),
                 "unlock_listen and transport_key_file need secrets.encrypted"
@@ -119,7 +137,10 @@ impl StartupSettings {
     }
 
     pub fn bind_addr(&self) -> SocketAddr {
-        self.0.server.bind_addr
+        self.0
+            .server
+            .as_ref()
+            .map_or_else(crate::server::default_bind_addr, |server| server.bind_addr)
     }
 
     pub fn unlock_listen(&self) -> Option<SocketAddr> {
@@ -193,6 +214,7 @@ impl StartupSettings {
         if let Some(name) = missing {
             anyhow::bail!("no entry for {name} in secrets.encrypted");
         }
+        // An unexpected name in the opened list may itself be a misplaced secret.
         anyhow::ensure!(
             entries.is_empty(),
             "secrets.encrypted has an entry without a matching mark"
@@ -337,8 +359,17 @@ mod tests {
                 let first = Config::read_raw()?;
                 let next = Config::read_raw()?;
                 assert_eq!(
-                    first.server.db_url.context("first")?.into_text()?,
-                    next.server.db_url.context("second")?.into_text()?
+                    first
+                        .server
+                        .context("server")?
+                        .db_url
+                        .context("first")?
+                        .into_text()?,
+                    next.server
+                        .context("server")?
+                        .db_url
+                        .context("second")?
+                        .into_text()?
                 );
                 anyhow::Ok(())
             })

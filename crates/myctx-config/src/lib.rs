@@ -109,8 +109,9 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
-    server: RawServerConfig,
-    auth: RawAuthConfig,
+    // Commands may need only the stores or one key. The services require both tables.
+    server: Option<RawServerConfig>,
+    auth: Option<RawAuthConfig>,
     #[serde(default)]
     files: RawFilesConfig,
     connectors: Option<ConnectorsConfig>,
@@ -339,8 +340,8 @@ impl Config {
         require_identities: bool,
         load_secrets: impl FnOnce(&FilesConfig) -> Result<RuntimeSecrets>,
     ) -> Result<Self> {
-        let server = resolve_raw_server(raw.server)?;
-        let auth = resolve_raw_auth(raw.auth)?;
+        let server = resolve_raw_server(raw.server.context("missing [server]")?)?;
+        let auth = resolve_raw_auth(raw.auth.context("missing [auth]")?)?;
         let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
         let secrets = if require_identities {
             load_secrets(&files)?

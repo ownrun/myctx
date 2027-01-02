@@ -7,6 +7,7 @@
 # sign-in and the S3 keys. So only the user or the group of myctx may read it, or the server does not start.
 # To encrypt a secret, replace its value with { encrypted = true }. Put the armored age list
 # in secrets.encrypted and use --key-file. See docs/decisions/0025-key-from-outside.md.
+# Keep the main key and its copies outside all stores and backup paths.
 # The private keys are still variables (inline or `*_FILE`):
 #   MYCTX_MAIN_KEY_FILE=/etc/myctx/main_key         # for [connectors] and sensitive records
 #   MYCTX_STORE_<NAME>_IDENTITIES_FILE=/etc/myctx/blobs-pq.key   # the private keys of an encrypted store

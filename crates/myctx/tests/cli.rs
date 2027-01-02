@@ -2,9 +2,9 @@ use std::fs;
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use myctx_test_basics::TestTempDir;
 use rstest::rstest;
 
@@ -259,16 +259,20 @@ fn groups_without_an_effect_give_a_warning(
     Ok(())
 }
 
-#[test]
-fn healthcheck_ignores_the_proxy_environment() -> Result<()> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let addr = listener.local_addr()?.to_string();
-    // Not joined: if the command goes to the proxy, no connection ever arrives.
+fn answer_healthcheck(listener: TcpListener) {
+    // Not joined: if the command goes to another address, no connection ever arrives.
     std::thread::spawn(move || -> std::io::Result<()> {
         let (mut stream, _) = listener.accept()?;
         let _ = stream.read(&mut [0; 1024])?;
         stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
     });
+}
+
+#[test]
+fn healthcheck_ignores_the_proxy_environment() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?.to_string();
+    answer_healthcheck(listener);
     let dir = TestTempDir::new("cli-healthcheck")?;
     // Nothing listens on port 1, so a proxied request fails.
     let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
@@ -442,5 +446,160 @@ fn database_override_errors_name_the_setting_and_hide_the_value() -> Result<()> 
     );
     let offline = run(&[(direct, secret), (file, secret)], &["db", "setup-sql"])?;
     assert!(offline.status.success(), "{offline:?}");
+    Ok(())
+}
+
+#[rstest]
+#[case(&["recover-blob", "--key-file", "gen-1.age"])]
+#[case(&["--key-file=gen-1.age", "recover-blob"])]
+fn offline_recovery_explains_the_renamed_generation_file(#[case] args: &[&str]) -> Result<()> {
+    let dir = TestTempDir::new("cli-old-generation")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .current_dir(dir.path())
+        .args(args)
+        .output()?;
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr)?;
+    assert!(
+        error.contains("recover-blob now takes the store generation in --gen-file")
+            && error.contains("Use --key-file only for the main key with --store"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[test]
+fn only_the_store_check_needs_the_main_key() -> Result<()> {
+    let dir = TestTempDir::new("cli-open-settings")?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let (key, recipient) = myctx_age_keys::new_identity()?;
+    let message = age::encrypt_and_armor(
+        &recipient.to_age()?,
+        b"[files.stores.remote]\naccess_key_id = 'DEMO-id'\nsecret_access_key = 'DEMO-secret'",
+    )?;
+    let store_recipient = age::pq::Identity::generate().to_public();
+    let config = dir.join("config.toml");
+    let root = dir.join("blobs");
+    fs::create_dir_all(root.join("sha256"))?;
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+    fs::write(
+        &config,
+        format!(
+            r#"
+[server]
+bind_addr = "{addr}"
+[secrets]
+encrypted = '''{message}'''
+[files]
+default_store = "local"
+[files.stores.local]
+type = "local"
+blob_dir = "{}"
+[files.stores.remote]
+type = "s3"
+access_key_id = {{ encrypted = true }}
+secret_access_key = {{ encrypted = true }}
+endpoint = "https://s3.example.com"
+bucket = "test-bucket"
+region = "us-east-1"
+[files.stores.remote.encryption]
+mode = "encrypted"
+store_id = "{}"
+active_gen = 1
+min_next_gen = 2
+generations = [{{ id = 1, commitment = "{}" }}]
+recipient_policy = "pq-required"
+recipients = ["{store_recipient}"]
+"#,
+            root.display(),
+            myctx_types::StoreId::now_v7(),
+            "a".repeat(64)
+        ),
+    )?;
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+            .env_clear()
+            .env("MYCTX_CONFIG", &config)
+            .current_dir(dir.path())
+            .args(args)
+            .output()?;
+        let shown = format!("{output:?}");
+        assert!(!shown.contains("DEMO-") && !shown.contains("AGE-SECRET-KEY"));
+        anyhow::Ok(output)
+    };
+
+    // Local qualification validates both stores without contacting S3.
+    let refused = run(&["local-qualify", "--store", "local"])?;
+    assert!(!refused.status.success());
+    assert!(String::from_utf8(refused.stderr)?.contains("--key-file"));
+    let backup = run(&["backup-manifest"])?;
+    assert!(backup.status.success(), "{backup:?}");
+    let manifest: serde_json::Value = serde_json::from_slice(&backup.stdout)?;
+    assert_eq!(manifest["config_path"], serde_json::to_value(&config)?);
+
+    answer_healthcheck(listener);
+    let probe = run(&["healthcheck"])?;
+    assert!(probe.status.success(), "{probe:?}");
+
+    let path = dir.join("main.age");
+    fs::write(&path, key.as_ref().expose())?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    let check = run(&[
+        "local-qualify",
+        "--store",
+        "local",
+        "--key-file",
+        "main.age",
+    ])?;
+    assert!(check.status.success(), "{check:?}");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env("MYCTX_CONFIG", &config)
+        .args([
+            "local-qualify",
+            "--store",
+            "local",
+            "--key-file",
+            "/dev/stdin",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .context("pipe")?
+        .write_all(key.as_ref().expose().as_bytes())?;
+    let result = child.wait_with_output()?;
+    assert!(result.status.success(), "{result:?}");
+    let attempted = run(&[
+        "upsert-connected-account",
+        "--user",
+        "alice",
+        "--name",
+        "Mail",
+        "--host",
+        "imap.example.com",
+        "--username",
+        "alice@example.com",
+        "--password-stdin",
+        "--key-file",
+        "/dev/stdin",
+    ])?;
+    assert!(!attempted.status.success());
+    assert!(String::from_utf8(attempted.stderr)?.contains("--password-stdin needs standard input"));
+    let inside = root.join("sha256").join("main.key");
+    let excluded = run(&[
+        "backup-manifest",
+        "--key-file",
+        inside.to_str().context("path")?,
+    ])?;
+    assert!(!excluded.status.success());
+    assert!(String::from_utf8(excluded.stderr)?.contains("refusing to back up path"));
     Ok(())
 }

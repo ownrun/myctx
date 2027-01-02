@@ -178,24 +178,42 @@ async fn main() -> Result<()> {
                 || arg.as_encoded_bytes().starts_with(b"--database-url=")),
         "--database-url was removed. Set MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE"
     );
-    let args = || std::env::args_os().skip(1).take_while(|arg| arg != "--");
-    let has = |flag: &str| {
-        args().any(|arg| {
-            arg == flag
-                || arg
-                    .as_encoded_bytes()
-                    .strip_prefix(flag.as_bytes())
-                    .is_some_and(|rest| rest.starts_with(b"="))
-        })
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error)
+            if error.kind() == clap::error::ErrorKind::MissingRequiredArgument
+                && std::env::args_os().any(|arg| arg == "recover-blob")
+                && std::env::args_os().any(|arg| {
+                    arg == "--key-file" || arg.as_encoded_bytes().starts_with(b"--key-file=")
+                })
+                && !std::env::args_os().any(|arg| {
+                    arg == "--store" || arg.as_encoded_bytes().starts_with(b"--store=")
+                }) =>
+        {
+            anyhow::bail!(
+                "recover-blob now takes the store generation in --gen-file. Use --key-file only for the main key with --store"
+            )
+        }
+        Err(error) => error.exit(),
     };
-    anyhow::ensure!(
-        !has("recover-blob") || !has("--key-file") || has("--store"),
-        "recover-blob now takes the store generation in --gen-file. Use --key-file only for the main key with --store"
-    );
-    let cli = Cli::parse();
+    if matches!(cli.command, Command::UpsertConnectedAccount(_))
+        && let Some(path) = &cli.key_file
+    {
+        anyhow::ensure!(
+            ![
+                Path::new("/dev/stdin"),
+                Path::new("/dev/fd/0"),
+                Path::new("/proc/self/fd/0")
+            ]
+            .contains(&path.as_path()),
+            "--password-stdin needs standard input. Give --key-file a separate file"
+        );
+    }
     if !matches!(cli.command, Command::Serve(_) | Command::Worker(_)) {
         init_command_tracing();
-        if let Some(path) = cli.key_file.as_deref() {
+        if let Some(path) = cli.key_file.as_deref()
+            && !matches!(cli.command, Command::BackupManifest(_))
+        {
             return myctx_admin::with_key_file(path, run(cli.command, None)).await;
         }
     }
@@ -225,7 +243,7 @@ async fn run(command: Command, key_file: Option<&Path>) -> Result<()> {
         Command::MigrateBlobs(args) => cmd_migrate_blobs(args).await,
         Command::S3Qualify(args) => cmd_s3_qualify(args).await,
         Command::LocalQualify(args) => cmd_local_qualify(args),
-        Command::BackupManifest(args) => cmd_backup_manifest(args),
+        Command::BackupManifest(args) => cmd_backup_manifest(args, key_file),
         Command::Healthcheck { addr } => myctx_server::healthcheck(addr).await,
         Command::Doctor => cmd_doctor().await,
         Command::Keys(args) => cmd_keys(args).await,

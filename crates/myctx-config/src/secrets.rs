@@ -71,7 +71,7 @@ impl<'de> Deserialize<'de> for SecretSetting {
                 Self::Wrong("the mark must say encrypted = true")
             }
             Ok(None) => Self::Wrong("it is missing"),
-            Err(_) => Self::Wrong("must be a text in quotes"),
+            Err(_) => Self::Wrong("must be a text in quotes or { encrypted = true }"),
         })
     }
 }
