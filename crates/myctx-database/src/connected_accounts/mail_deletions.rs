@@ -76,6 +76,21 @@ pub enum MailDeleteAnswer<P> {
     },
 }
 
+/// Check before opening the mailbox, including whether its owner knows about requests to move mail to the trash.
+pub async fn check_mail_delete(
+    Database { pools, .. }: &Database,
+    caller: &Caller,
+    id: ConnectedAccountUuid,
+) -> Result<(), ServiceError> {
+    let mut tx = pools.begin_read_tx(caller).await?;
+    sqlx::query("SELECT context.check_mail_delete($1)")
+        .bind(id.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .map_err(from_sqlx)?;
+    tx.commit().await
+}
+
 /// Repeating an open question returns its original ID and never changes the list on its page.
 pub async fn ask_mail_delete<P: Serialize>(
     Database { pools, keys, .. }: &Database,

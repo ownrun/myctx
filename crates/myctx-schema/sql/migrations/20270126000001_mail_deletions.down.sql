@@ -8,7 +8,7 @@ BEGIN
   END IF;
 END;
 $$;
-ALTER TABLE ingest.connected_accounts DROP COLUMN requests_since;
+ALTER TABLE ingest.connected_accounts DROP COLUMN requests_since, DROP COLUMN account_changes_explained_at;
 ALTER TABLE context.action_requests DROP COLUMN mail_changes, DROP COLUMN mail_revision, DROP COLUMN mail_list;
 ALTER DOMAIN context.call_action DROP CONSTRAINT call_action_check;
 ALTER DOMAIN context.call_action ADD CONSTRAINT call_action_check CHECK (

@@ -447,6 +447,15 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     AND changes_explained_at IS NULL
 $$;
 
+-- Only the new page explains moving items to the trash. A click in an older client cannot grant this.
+CREATE FUNCTION context.explain_account_changes(account uuid) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  UPDATE ingest.connected_accounts SET changes_explained_at = coalesce(changes_explained_at, now()),
+    account_changes_explained_at = coalesce(account_changes_explained_at, now())
+  WHERE id = account AND owner_user_id = context._acting_enabled_user_id() AND context.is_console()
+    AND (changes_explained_at IS NULL OR account_changes_explained_at IS NULL)
+$$;
+
 -- Refuse somebody who may not change mails in this account now, or if it is paused. An assistant needs the level Edit
 -- and may do it only after the person knows about it. A worker of the server never does it.
 CREATE FUNCTION context.check_mail_change(account uuid) RETURNS void
@@ -462,6 +471,19 @@ BEGIN
     AND EXISTS (SELECT FROM ingest.connected_accounts c WHERE c.id = account AND c.changes_explained_at IS NULL) THEN
     RAISE EXCEPTION 'permission denied: the person does not know yet that assistants can change mails'
       USING ERRCODE = '42501', DETAIL = 'mail_changes_not_explained';
+  END IF;
+END;
+$$;
+
+-- The assistant checks this before looking in the mailbox. A previous notice covered only archive and drafts.
+CREATE FUNCTION context.check_mail_delete(account uuid) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM context.check_mail_change(account);
+  IF NOT EXISTS (SELECT FROM ingest.connected_accounts c WHERE c.id = account AND c.kind = 'imap') THEN
+    RAISE EXCEPTION 'mailbox not found' USING ERRCODE = 'P0002';
+  ELSIF EXISTS (SELECT FROM ingest.connected_accounts c WHERE c.id = account AND c.account_changes_explained_at IS NULL) THEN
+    RAISE EXCEPTION 'new account changes not explained' USING ERRCODE = '42501', DETAIL = 'account_changes_not_explained';
   END IF;
 END;
 $$;
@@ -507,6 +529,7 @@ BEGIN
         OR k.key !~ '^email:[0-9a-f]{32}:[0-9a-f]{24}$') THEN
     RAISE EXCEPTION 'invalid mailbox request' USING ERRCODE = '42501';
   END IF;
+  PERFORM context.check_mail_delete(account);
   RETURN QUERY SELECT * FROM context._ask_action(
     jsonb_build_object('do', 'delete_mail', 'connected_account_id', account,
       'keys', p_keys, 'digest', p_digest::context.sha256_hex),
@@ -547,7 +570,8 @@ BEGIN
   JOIN context.agents a USING (user_id, agent_id)
   JOIN ingest.connected_accounts c ON c.id = account AND c.owner_user_id = q.user_id
   WHERE q.id = p_request AND c.enabled AND c.kind = 'imap' AND q.mail_revision >= c.requests_since
-    AND c.changes_explained_at IS NOT NULL AND a.access_revision = q.access_revision
+    AND c.changes_explained_at IS NOT NULL AND c.account_changes_explained_at IS NOT NULL
+    AND a.access_revision = q.access_revision
     AND a.level = 'edit' AND NOT a.selected_only AND a.client_id <> 'external-as'
     AND context._account_access(q.user_id, q.agent_id, account) = 'allow'
   FOR NO KEY UPDATE OF c;
@@ -596,7 +620,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     AND q.answer_until > clock_timestamp()
     AND (q.mail_changes IS NOT NULL OR q.denied_at IS NOT NULL OR context.request_open(q))
     AND context.is_assistant() AND context.my_level('document') = 3 AND context.may_use_account(c.id)
-    AND c.enabled AND c.kind = 'imap' AND c.changes_explained_at IS NOT NULL
+    AND c.enabled AND c.kind = 'imap' AND c.changes_explained_at IS NOT NULL AND c.account_changes_explained_at IS NOT NULL
 $$;
 GRANT EXECUTE ON FUNCTION context.ask_mail_delete(uuid, timestamptz, text[], text, uuid, bytea, text),
 context.claim_mail_delete(uuid, uuid[], bytea[], text[], integer, uuid[]),
@@ -612,6 +636,8 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     AND c.owner_user_id = context.acting_user_id() AND (m.action <> 'delete' OR context.is_console())
 $$;
 GRANT EXECUTE ON FUNCTION context.explain_mail_changes(uuid),
+context.explain_account_changes(uuid),
+context.check_mail_delete(uuid),
 context.check_mail_change(uuid),
 context.begin_mail_changes(uuid, text, uuid[], text[], uuid[], bytea[], integer),
 context.end_mail_changes(uuid[], text[], bytea[]) TO myctx_request;

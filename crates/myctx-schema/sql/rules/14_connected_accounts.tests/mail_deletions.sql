@@ -25,14 +25,26 @@ DECLARE
 BEGIN
   INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login, assistant_access)
   VALUES (alice, 'Mail', 'imap', '{}', sealed, 'allow') RETURNING id, updated_at INTO box, revision;
+  UPDATE ingest.connected_accounts SET account_changes_explained_at = NULL WHERE id = box RETURNING updated_at INTO revision;
   keys := ARRAY(SELECT 'email:' || replace(box::text, '-', '') || ':' || repeat(n::text, 24) FROM generate_series(1, 3) n);
   ask := format('SELECT * FROM context.ask_mail_delete(%L, %L, %L::text[], ''test'', uuidv7(), %L, repeat(''a'', 64))',
     box, revision, keys, sealed);
   SET LOCAL ROLE myctx_request;
+  PERFORM pg_temp.assistant(alice, 'app');
+  PERFORM context.check_mail_change(box);
+  PERFORM context.explain_account_changes(box);
+  PERFORM pg_temp.console(bob);
+  PERFORM context.explain_account_changes(box);
+  PERFORM pg_temp.console(alice);
+  PERFORM context.explain_mail_changes(box);
+  PERFORM pg_temp.assistant(alice, 'app');
+  PERFORM pg_temp.same('not explained by an old page, another person or an assistant', pg_temp.refusal(ask), '42501');
+  PERFORM pg_temp.console(alice);
+  PERFORM context.explain_account_changes(box);
   PERFORM pg_temp.assistant(alice, 'app', 'context:read');
   PERFORM pg_temp.same('read alone', pg_temp.refusal(ask), '42501');
   PERFORM pg_temp.assistant(bob, 'app');
-  PERFORM pg_temp.same('a mailbox of somebody else', pg_temp.refusal(ask), '42501');
+  PERFORM pg_temp.same('a mailbox of somebody else', pg_temp.refusal(ask), 'P0002');
   PERFORM pg_temp.assistant(alice, 'app');
   PERFORM pg_temp.same('no direct move to trash', pg_temp.refusal(format(
     'SELECT context.begin_mail_changes(%L, ''delete'', %L, %L, NULL, %L, 60)', box, chosen, keys, mails)), '42501');

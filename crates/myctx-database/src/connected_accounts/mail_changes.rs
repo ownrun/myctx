@@ -275,6 +275,21 @@ pub async fn explain_mail_changes(
     tx.commit().await
 }
 
+/// Only the page explaining both previous and new actions may mark the current disclosure as read.
+pub async fn explain_account_changes(
+    Database { pools, .. }: &Database,
+    caller: &Caller,
+    connected_account_id: ConnectedAccountUuid,
+) -> Result<(), ServiceError> {
+    let mut tx = pools.begin_write_tx(caller).await?;
+    sqlx::query("SELECT context.explain_account_changes($1)")
+        .bind(connected_account_id.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .map_err(from_sqlx)?;
+    tx.commit().await
+}
+
 pub(super) fn seal<'a, M: Serialize + 'a>(
     keys: &Keys,
     mails: impl Iterator<Item = (MailChangeUuid, &'a M)>,
