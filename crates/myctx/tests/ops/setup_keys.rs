@@ -196,7 +196,7 @@ async fn setup_creates_a_key_only_on_request_and_proof_needs_a_copy() -> Result<
         cli_with(
             db,
             &[],
-            &["db", "revert", "--yes"],
+            &["db", "revert", "--to", "20270125000001", "--yes"],
             Some("Cannot discard a proof"),
         )?;
         Ok(())
@@ -255,6 +255,33 @@ async fn a_manual_move_checks_the_export_and_keeps_the_old_row() -> Result<()> {
         assert!(!keys.copy_proved());
         assert!(keys.require_for_texts().is_err());
         assert!(!dir.join("database_key").exists());
+
+        // The original sealed row is sufficient for rollback only until proof.
+        let revert = ["db", "revert", "--to", "20270125000001", "--yes"];
+        cli_with(db, &[], &revert, None)?;
+        assert!(cli_with(db, &[], &export, None)? == exported);
+        cli_with(db, &settings, &migrate, None)?;
+        let copy = dir.join("copy");
+        fs::write(&copy, &exported)?;
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o400))?;
+        cli_with(
+            db,
+            &settings,
+            &[
+                "db",
+                "key",
+                "prove",
+                "--database-key-file",
+                copy.to_str().context("path")?,
+            ],
+            None,
+        )?;
+        cli_with(db, &[], &revert, Some("Cannot discard a proof"))?;
+        assert!(
+            open_data_key(&db.admin, Some(opened.database_key()), KeyUse::Check)
+                .await?
+                .copy_proved()
+        );
         Ok(())
     })
     .await
