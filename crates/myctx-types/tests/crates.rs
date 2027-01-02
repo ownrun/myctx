@@ -13,6 +13,8 @@ use serde::Deserialize;
 
 struct FoundCrate {
     name: String,
+    has_introduction: bool,
+    forbidden_connections: Vec<String>,
     /// Its public items that hand out the database, each with its file.
     gives_database: Vec<(String, PathBuf)>,
     /// Its files with an exception that covers too much for `clippy::disallowed_methods`.
@@ -239,15 +241,10 @@ struct Package {
 #[derive(Deserialize)]
 struct Dependency {
     name: String,
-    kind: Option<String>,
 }
 
 // Use the package name, even when the dependency has a different name in the code.
-fn forbidden_connection(package: &str, dependency: &Dependency) -> bool {
-    if dependency.kind.as_deref() == Some("dev") {
-        return false;
-    }
-    let name = dependency.name.as_str();
+fn forbidden_connection(package: &str, name: &str) -> bool {
     let connector = name.starts_with("myctx-connector-");
     match package {
         "myctx-database" => {
@@ -304,17 +301,6 @@ fn found_crates(metadata: Metadata) -> Result<Vec<FoundCrate>> {
         .packages
         .into_iter()
         .map(|package| {
-            if let Some(dependency) = package
-                .dependencies
-                .iter()
-                .find(|dep| forbidden_connection(&package.name, dep))
-            {
-                anyhow::bail!(
-                    "{} must not use {} directly. See decision 0021.",
-                    package.name,
-                    dependency.name
-                );
-            }
             let target = |kind: &str| {
                 let is_kind = |target: &&Target| target.kind.iter().any(|k| k == kind);
                 package.targets.iter().find(is_kind)
@@ -327,14 +313,16 @@ fn found_crates(metadata: Metadata) -> Result<Vec<FoundCrate>> {
                 .into_iter()
                 .map(|path| Ok((fs::read_to_string(&path)?, path)))
                 .collect::<Result<_>>()?;
-            anyhow::ensure!(
-                files
+            Ok(FoundCrate {
+                has_introduction: files
                     .iter()
                     .any(|(code, path)| path == &root.src_path && has_introduction(code)),
-                "Start {} with the crate's question and what it never knows.",
-                root.src_path.display()
-            );
-            Ok(FoundCrate {
+                forbidden_connections: package
+                    .dependencies
+                    .into_iter()
+                    .map(|dep| dep.name)
+                    .filter(|name| forbidden_connection(&package.name, name))
+                    .collect(),
                 gives_database: files
                     .iter()
                     .flat_map(|(code, path)| {
@@ -365,6 +353,18 @@ fn problems(found: &[FoundCrate]) -> Vec<String> {
         .flat_map(|c| {
             feature_problem(c)
                 .into_iter()
+                .chain((!c.has_introduction).then(|| {
+                    format!(
+                        "Start {} with its question and what it never knows.",
+                        c.name
+                    )
+                }))
+                .chain(c.forbidden_connections.iter().map(move |name| {
+                    format!(
+                        "{} must not use {name} directly. See decision 0021.",
+                        c.name
+                    )
+                }))
                 .chain(connector_problem(c))
                 .chain(database_problems(c))
                 .chain(exception_problems(c))
@@ -549,24 +549,19 @@ fn a_crate_starts_with_its_question_and_limit(#[case] code: &str, #[case] expect
 }
 
 #[rstest]
-#[case("myctx-database", "myctx-connector-files", None, true)]
-#[case("myctx-database", "myctx-net-guard", None, true)]
-#[case("myctx-database", "sqlx", None, false)]
-#[case("myctx-database", "tokio-rustls", Some("dev"), false)]
-#[case("myctx-connector-host", "myctx-connector-files", None, true)]
-#[case("myctx-connector-host", "myctx-connector-api", None, false)]
-#[case("myctx-connector-host", "myctx-connector-imap", None, false)]
+#[case("myctx-database", "myctx-connector-files", true)]
+#[case("myctx-database", "myctx-net-guard", true)]
+#[case("myctx-database", "sqlx", false)]
+#[case("myctx-database", "tokio-rustls", true)]
+#[case("myctx-connector-host", "myctx-connector-files", true)]
+#[case("myctx-connector-host", "myctx-connector-api", false)]
+#[case("myctx-connector-host", "myctx-connector-imap", false)]
 fn direct_connections_are_checked(
     #[case] package: &str,
     #[case] name: &str,
-    #[case] kind: Option<&str>,
     #[case] forbidden: bool,
 ) {
-    let dep = Dependency {
-        name: name.to_owned(),
-        kind: kind.map(str::to_owned),
-    };
-    assert_eq!(forbidden_connection(package, &dep), forbidden);
+    assert_eq!(forbidden_connection(package, name), forbidden);
 }
 
 #[rstest]
@@ -656,10 +651,26 @@ fn names_of_systems_are_found(#[case] code: &str, #[case] expected: Option<&str>
 fn example(name: &str) -> FoundCrate {
     FoundCrate {
         name: name.to_owned(),
+        has_introduction: true,
+        forbidden_connections: Vec::new(),
         gives_database: Vec::new(),
         broad_exceptions: Vec::new(),
         features: Vec::new(),
         clippy: None,
+    }
+}
+
+#[test]
+fn a_missing_introduction_does_not_hide_forbidden_connections() {
+    let found = FoundCrate {
+        has_introduction: false,
+        forbidden_connections: vec!["myctx-net-guard".to_owned(), "async-imap".to_owned()],
+        ..example("myctx-database")
+    };
+    let problems = problems(&[found]);
+    assert_eq!(problems.len(), 3);
+    for text in ["question", "myctx-net-guard", "async-imap"] {
+        assert!(problems.iter().any(|p| p.contains(text)), "{problems:#?}");
     }
 }
 
