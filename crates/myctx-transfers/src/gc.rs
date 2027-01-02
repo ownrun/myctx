@@ -50,10 +50,11 @@ pub struct Report {
 
 /// The claim must finish as failed. The command can still show what the pass did.
 #[derive(Debug, thiserror::Error)]
-#[error("gc-blobs could not delete everything (totals.failed={failed})")]
+#[error("clean-up incomplete")]
 pub struct IncompleteSweep {
     pub report: Report,
-    failed: u64,
+    #[source]
+    pub cause: anyhow::Error,
 }
 
 fn running(stop: Option<&watch::Receiver<bool>>) -> Result<()> {
@@ -99,18 +100,26 @@ pub async fn clean(
                 }
             }
         }
-        if let Some(plan) = stores {
-            running(stop)?;
-            let files = contents(db, plan, stop).await?;
-            let failed = files.totals.failed;
-            report.contents = Some(files);
-            if op != Operation::Partial && failed != 0 {
-                return Err(IncompleteSweep { report, failed }.into());
+        // A failed refresh still permits collecting files. Keep the counts of each finished step.
+        let result = async {
+            if let Some(plan) = stores {
+                running(stop)?;
+                let files = contents(db, plan, stop).await?;
+                let failed = files.totals.failed;
+                report.contents = Some(files);
+                anyhow::ensure!(
+                    op == Operation::Partial || failed == 0,
+                    "gc-blobs could not delete everything (totals.failed={failed})"
+                );
             }
+            refreshed?;
+            running(stop)
         }
-        refreshed?;
-        running(stop)?;
-        Ok(report)
+        .await;
+        match result {
+            Ok(()) => Ok(report),
+            Err(cause) => Err(IncompleteSweep { report, cause }.into()),
+        }
     };
     if dry {
         pass.await.map(Some)

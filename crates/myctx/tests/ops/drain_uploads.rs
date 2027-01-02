@@ -32,6 +32,13 @@ impl<'a> Uploads<'a> {
             r#"
 [server]
 db_url = "{runtime}"
+public_base_url = "https://ctx.example.com"
+
+[auth.provider]
+issuer = "https://id.example.com"
+client_id = "myctx-console"
+[auth.external_as]
+
 [files]
 default_store = "myb2"
 
@@ -66,6 +73,23 @@ allow_insecure_http = true
             old_commitment,
             toml,
         })
+    }
+
+    async fn failed_gc(&self, cause: &str) -> Result<serde_json::Value> {
+        let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+            .arg("gc")
+            .env_clear()
+            .env("MYCTX_CONFIG_TOML", &self.toml)
+            .output()
+            .await?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains(cause), "{stderr}");
+        let stdout = String::from_utf8(output.stdout)?;
+        let (trash, files) = stdout.split_once('\n').context("missing report")?;
+        let prefix = "Removed from the trash: 0 records";
+        assert!(trash.starts_with(prefix), "{stdout}");
+        serde_json::from_str(files).context("file report")
     }
 
     /// All parts arrived, and S3 joined them.
@@ -193,32 +217,30 @@ async fn full_gc_reports_a_failed_file_and_exits_with_an_error() -> Result<()> {
         let uploads = Uploads::new(db).await?;
         let key = "prod/blobs/00/04/01890000-0000-7000-8000-000000000004";
         uploads.s3.put_raw_object(key, vec![1]);
-        let changed = uploads.s3.set_object_last_modified(key, SystemTime::UNIX_EPOCH);
+        let changed = uploads
+            .s3
+            .set_object_last_modified(key, SystemTime::UNIX_EPOCH);
         assert!(changed);
         uploads.s3.set_delete_error_keys([key.to_owned()]);
 
-        let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
-            .arg("gc")
-            .env_clear()
-            .env("MYCTX_CONFIG_TOML", &uploads.toml)
-            .output()
-            .await?;
-        let stderr = String::from_utf8(output.stderr)?;
-        assert!(!output.status.success(), "{stderr}");
-        assert!(stderr.contains("totals.failed=1"), "{stderr}");
-        let stdout = String::from_utf8(output.stdout)?;
-        let (trash, files) = stdout.split_once('\n').context("missing report")?;
-        let prefix = "Removed from the trash: 0 records";
-        assert!(trash.starts_with(prefix), "{stdout}");
-        let report: serde_json::Value = serde_json::from_str(files)?;
+        let report = uploads.failed_gc("totals.failed=1").await?;
         assert_eq!(report["totals"]["failed"], 1);
         assert_eq!(report["stores"][0]["failed"], 1);
         assert!(uploads.s3.get_raw_object(key).is_some());
-        let released: bool = sqlx::query_scalar(
-            "SELECT ticket IS NULL AND last_success IS NULL FROM mcp.maintenance",
+        // The next pass can delete the file even if the database refresh fails.
+        uploads.s3.set_delete_error_keys([]);
+        sqlx::query(
+            "CREATE OR REPLACE FUNCTION mcp.refresh_search(token uuid, samples boolean)
+             RETURNS void LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'refresh interrupted'; END; $$",
         )
-        .fetch_one(&db.admin)
+        .execute(&db.admin)
         .await?;
+        let report = uploads.failed_gc("refresh interrupted").await?;
+        assert_eq!(report["totals"]["failed"], 0);
+        assert!(uploads.s3.get_raw_object(key).is_none());
+        let sql = "SELECT ticket IS NULL AND last_success IS NULL FROM mcp.maintenance";
+        let released: bool = sqlx::query_scalar(sql).fetch_one(&db.admin).await?;
         assert!(released);
         Ok(())
     })
