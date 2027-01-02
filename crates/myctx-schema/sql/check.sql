@@ -182,10 +182,11 @@ SELECT r.rolname || ' must not have direct access to ' || t.name
 FROM request_role r JOIN relation t
   ON
     CASE r.rolname
-      WHEN 'myctx_runtime' THEN
-        t.schema_name <> 'mcp' OR t.name IN (
-          'mcp.maintenance', 'mcp.maintenance_decisions', 'mcp.database_key', 'mcp.database_key_id'
-        )
+      WHEN 'myctx_runtime'
+        THEN
+          t.schema_name <> 'mcp' OR t.name IN (
+            'mcp.maintenance', 'mcp.maintenance_decisions', 'mcp.database_key', 'mcp.database_key_id'
+          )
       ELSE t.schema_name = 'mcp' OR t.name = 'context.users'
     END
 WHERE
