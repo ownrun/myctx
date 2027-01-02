@@ -330,7 +330,9 @@ async fn get_api_auth(
         .into_iter()
         .map(|rec| user_identity_view(rec, &state.options))
         .collect();
-    let fresh_auth_until = session.fresh_auth_until(state.options.fresh_auth_ttl);
+    let fresh_auth_until = session
+        .fresh_auth_until(state.options.fresh_auth_ttl)
+        .map_err(|err| ServiceError::Internal(err.into()))?;
     let target_space = SpaceName::try_new(session.db_role.as_str())
         .map_err(|err| ServiceError::Internal(err.into()))?;
 

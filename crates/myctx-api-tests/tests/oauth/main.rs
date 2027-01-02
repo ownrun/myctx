@@ -788,7 +788,8 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
     sqlx::query(
         "UPDATE mcp.web_sessions
          SET last_seen_at = now() - interval '6 minutes',
-             idle_expires_at = now() + interval '10 minutes'
+             idle_expires_at = now() + interval '10 minutes',
+             absolute_expires_at = now() + interval '45 minutes'
          WHERE id = $1",
     )
     .bind(sess_id)
@@ -802,7 +803,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(me2.status(), StatusCode::OK);
     let after_row =
-        sqlx::query("SELECT authenticated_at, idle_expires_at FROM mcp.web_sessions WHERE id = $1")
+        sqlx::query("SELECT authenticated_at, idle_expires_at, absolute_expires_at FROM mcp.web_sessions WHERE id = $1")
             .bind(sess_id)
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
@@ -810,6 +811,8 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
     let after_idle: Timestamp = after_row.timestamp("idle_expires_at");
     assert_eq!(after_auth_at, orig_auth_at);
     assert!(after_idle > Timestamp::now() + jiff::SignedDuration::from_mins(30));
+    // This server renews for an hour, but the session has only 45 minutes left.
+    assert_eq!(after_idle, after_row.timestamp("absolute_expires_at"));
 
     // 4. Stale `eligibility_checked_at` triggers `401 eligibility_recheck_required`.
     sqlx::query(
