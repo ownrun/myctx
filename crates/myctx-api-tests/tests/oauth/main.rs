@@ -578,7 +578,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     let up_link = srv
         .call_tool(
             &jit_vault,
-            "create_upload_link",
+            "upload_file",
             json!({ "reason": "test", "document_id": document_id }),
         )
         .await?;

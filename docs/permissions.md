@@ -702,7 +702,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
 | `manage_record_access`, also `move` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
 | `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page, but cannot get an account. To ask for an account, it needs `context:read` |
-| `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
+| `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | [`search`](tools.md#search) in `mail` and `connected_files`, `get_connected_item` | `context:read`, and the account set to [Allow](#use-connected-accounts) |
 | `search_passwords`, `get_password` | `context:read`, and the account set to [Allow](#use-connected-accounts). For `get_password` also a click and the phone |
 | [`import_connected_items`](tools.md#import_connected_items) | `context:write`, and the account set to Allow. Attachments that it may not add are left out and named |
