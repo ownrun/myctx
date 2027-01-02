@@ -1,4 +1,4 @@
-//! Moves mails to the archive and back. [`move_mails`] is the only code that opens a folder for writing.
+//! Moves mails to the archive and back or to the trash. [`move_mails`] is the only code that opens a folder for writing.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -45,13 +45,15 @@ pub struct FindToMove<'a> {
 pub struct MovableMail {
     pub mail: FoundMail,
     pub message_id: Option<String>,
-    pub to: ImapFolder,
-    /// See [`myctx_connector_api::PlannedMove::stays`].
+    /// Missing when the person has to move the mail to the trash by hand.
+    pub to: Option<ImapFolder>,
+    /// A mail in the folder with all mails stays there.
     pub stays: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct MailMove {
+    pub action: MoveAction,
     pub place: ImapMessageFetchRef,
     pub to: ImapFolder,
     pub stays: bool,
@@ -72,13 +74,21 @@ struct Abilities {
     is_gmail: bool,
 }
 
+#[derive(Clone)]
+enum Destination {
+    Archive(Archive),
+    Back(Archive),
+    Trash(Option<ImapFolder>),
+}
+
+#[derive(Clone)]
 struct Archive {
     folder: ImapFolder,
     /// It is the folder of Gmail with all mails, so each mail is always in it.
     has_all: bool,
 }
 
-/// Only reads. Fails if nothing can be moved here.
+/// Only reads. A mail without a safe trash destination has no plan.
 pub(crate) async fn find_to_move<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
     session: &mut async_imap::Session<S>,
     request: &FindToMove<'_>,
@@ -90,24 +100,24 @@ pub(crate) async fn find_to_move<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
             uid_plus: capabilities.has_str("UIDPLUS"),
             is_gmail: capabilities.has_str("X-GM-EXT-1"),
         };
-        if !can.moves && !can.uid_plus {
+        if request.action != MoveAction::Delete && !can.moves && !can.uid_plus {
             return Err(ConnectorError::Refused(
                 "This mail server cannot move a single mail safely, so nothing was moved."
                     .to_owned(),
             ));
         }
         let folders = list_folders(session, can_name_use(&capabilities)).await?;
-        let archive = Archive::of(&folders, can.is_gmail).ok_or_else(|| {
-            ConnectorError::Refused(
-                "This mail server does not say which folder is the archive, so nothing was moved. The person can move the mails in their mail program."
-                    .to_owned(),
-            )
-        })?;
+        let archive = || Archive::of(&folders, can.is_gmail);
+        let destination = match request.action {
+            MoveAction::Archive => Destination::Archive(archive()?),
+            MoveAction::Unarchive => Destination::Back(archive()?),
+            MoveAction::Delete => Destination::Trash(trash(&folders, can.moves)),
+        };
         let mut finder = Finder {
             session,
             request,
             can,
-            archive,
+            destination,
             folders: folders.into_iter().collect(),
             open: None,
             headers: HashMap::new(),
@@ -123,8 +133,22 @@ pub(crate) async fn find_to_move<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
     Ok(found)
 }
 
+/// Never guess a name. A server can advertise several trash folders, for example in shared mailboxes.
+fn trash(folders: &[(String, Vec<FolderUse>)], can_move: bool) -> Option<ImapFolder> {
+    let mut marked = folders
+        .iter()
+        .filter(|(_, uses)| uses.contains(&FolderUse::Trash));
+    let (name, _) = marked.next()?;
+    if !can_move || marked.next().is_some() {
+        return None;
+    }
+    // A normalized name could point at a different folder.
+    let folder = ImapFolder::try_new(name.as_str()).ok()?;
+    (folder.as_str() == name.as_str() && folder.as_str() != "INBOX").then_some(folder)
+}
+
 impl Archive {
-    fn of(folders: &[(String, Vec<FolderUse>)], is_gmail: bool) -> Option<Self> {
+    fn of(folders: &[(String, Vec<FolderUse>)], is_gmail: bool) -> Result<Self, ConnectorError> {
         let with = |wanted: FolderUse| {
             folders
                 .iter()
@@ -144,6 +168,12 @@ impl Archive {
                     has_all: true,
                 })
             })
+            .ok_or_else(|| {
+                ConnectorError::Refused(
+                    "This mail server does not say which folder is the archive, so nothing was moved. The person can move the mails in their mail program."
+                        .to_owned(),
+                )
+            })
     }
 }
 
@@ -151,7 +181,7 @@ struct Finder<'a, S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> {
     session: &'a mut async_imap::Session<S>,
     request: &'a FindToMove<'a>,
     can: Abilities,
-    archive: Archive,
+    destination: Destination,
     folders: HashMap<String, Vec<FolderUse>>,
     open: Option<(ImapFolder, ImapUidValidity)>,
     /// The headers and the size of the mails that are there. Without headers above [`MAX_HEADER_BYTES`].
@@ -196,23 +226,32 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
     }
 
     async fn find_one(&mut self, wanted: &WantedMail) -> Result<MovableMail, ConnectorError> {
-        let archive = self.archive.folder.clone();
         let is_there = self.headers.contains_key(&wanted.place);
-        let in_archive = wanted.place.folder == archive;
-        let (place, to) = match self.request.action {
-            MoveAction::Archive => {
+        let (place, to, stays) = match self.destination.clone() {
+            Destination::Trash(to) => {
+                let folder = wanted.place.folder.as_str();
+                let uses = self.folders.get(folder);
+                if uses.is_some_and(|uses| uses.contains(&FolderUse::Trash)) {
+                    return Err(ConnectorError::Invalid(
+                        "This mail is already in the trash.".to_owned(),
+                    ));
+                }
+                (wanted.place.clone(), to, false)
+            }
+            Destination::Archive(archive) => {
                 // The folder comes first, so the answer is the same for each mail in such a folder.
-                self.check_folder(&wanted.place.folder)?;
+                self.check_folder(&wanted.place.folder, &archive)?;
                 self.check_headers(&wanted.place)?;
-                let place = match in_archive {
+                let place = match wanted.place.folder == archive.folder {
                     // A conversation names the mails of Gmail in the folder that has all.
                     true => self.find_in_inbox(&wanted.place).await?,
                     false if is_there => wanted.place.clone(),
                     false => return Err(ConnectorError::NotFound),
                 };
-                (place, archive)
+                (place, Some(archive.folder), false)
             }
-            MoveAction::Unarchive => {
+            Destination::Back(archive) => {
+                let in_archive = wanted.place.folder == archive.folder;
                 self.check_headers(&wanted.place)?;
                 // After a change of the login, another mail can be at this place.
                 let id = wanted.message_id.as_ref();
@@ -225,21 +264,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
                             "This mail is still in its folder and not in the archive.".to_owned(),
                         ));
                     }
-                    (Some(id), _) => self.find_by_id(&archive, id).await?,
+                    (Some(id), _) => self.find_by_id(&archive.folder, id).await?,
                     (None, _) => return Err(ConnectorError::NotFound),
                 };
                 let back_to = wanted.back_to.clone();
                 let back_to = back_to.filter(|folder| self.folders.contains_key(folder.as_str()));
                 let to = back_to.map_or_else(inbox, Ok)?;
-                (place, to)
+                (place, Some(to), archive.has_all)
             }
         };
-        if place.folder == to {
+        if to.as_ref() == Some(&place.folder) {
             return Err(ConnectorError::Invalid(
                 "This mail is in that folder already.".to_owned(),
             ));
         }
-        let from_archive = place.folder == self.archive.folder;
         self.check_headers(&place)?;
         let Some((Some(raw_headers), size)) = self.headers.get(&place).cloned() else {
             return Err(ConnectorError::NotFound);
@@ -267,20 +305,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
             },
             message_id,
             to,
-            stays: from_archive && self.archive.has_all,
+            stays,
         })
     }
 
     /// If a mail in this folder can be archived.
-    fn check_folder(&self, folder: &ImapFolder) -> Result<(), ConnectorError> {
+    fn check_folder(&self, folder: &ImapFolder, archive: &Archive) -> Result<(), ConnectorError> {
         let uses = self.folders.get(folder.as_str());
         let has = |wanted| uses.is_some_and(|uses| uses.contains(&wanted));
-        let why = if *folder == self.archive.folder {
-            match self.archive.has_all {
+        let why = if *folder == archive.folder {
+            match archive.has_all {
                 true => return Ok(()),
                 false => "This mail is in that folder already.",
             }
-        } else if self.archive.has_all && *folder != inbox()? {
+        } else if archive.has_all && *folder != inbox()? {
             // Gmail would take away the label of the other folder and leave the mail in the inbox.
             "In Gmail, only a mail in the inbox can be archived."
         } else if has(FolderUse::Sent) || has(FolderUse::LeftOut) {
@@ -467,11 +505,30 @@ pub(crate) async fn move_mails<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
             let Ok(Ok(capabilities)) = capabilities else {
                 break;
             };
+            let can_move = capabilities.has_str("MOVE");
+            if moves.iter().any(|one| one.action == MoveAction::Delete) {
+                // The connection used to prepare the question is gone. Ask this server again.
+                let listed = list_folders(session, can_name_use(&capabilities));
+                let Ok(Ok(folders)) = timeout_at(last_start, listed).await else {
+                    break;
+                };
+                let Some(folder) = trash(&folders, can_move) else {
+                    return moves.iter().map(|_| refused()).collect();
+                };
+                if moves.iter().any(|one| {
+                    one.action != MoveAction::Delete
+                        || one.stays
+                        || one.to != folder
+                        || one.place.folder == folder
+                }) {
+                    return moves.iter().map(|_| refused()).collect();
+                }
+            }
             mover = Some(Mover {
                 session: &mut *session,
                 moves,
                 deadline,
-                can_move: capabilities.has_str("MOVE"),
+                can_move,
                 can_expunge: capabilities.has_str("UIDPLUS"),
                 open: None,
             });
@@ -583,7 +640,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Mover<'_, S> {
                 Answer::Refused => refused(),
             });
         }
-        if !one.stays && !self.can_expunge {
+        if one.action == MoveAction::Delete || !one.stays && !self.can_expunge {
             return Ok(refused());
         }
         let place = match self.send(&format!("UID COPY {uid} {to}")).await? {

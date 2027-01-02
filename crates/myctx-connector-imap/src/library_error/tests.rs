@@ -180,6 +180,7 @@ async fn a_move_logs_no_mail(#[case] breaks_at: &'static str) -> Result<()> {
     let moves = [MailMove {
         place: ImapMessageFetchRef::try_new("INBOX", 1, 42)?,
         to: ImapFolder::try_new("Archive")?,
+        action: myctx_types::MoveAction::Archive,
         stays: false,
     }];
     let mut session = session(breaks_at).await?;

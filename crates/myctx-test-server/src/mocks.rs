@@ -846,7 +846,16 @@ impl ImapTransport for MockImapTransport {
             wait_if_told(cfg, &MAIL_WAITS, &WAITING_MAIL).await;
             let one = |wanted: &WantedMail| {
                 let (place, to) = match request.action {
-                    MoveAction::Archive => (wanted.place.clone(), "Archive"),
+                    MoveAction::Archive => (wanted.place.clone(), Some("Archive")),
+                    MoveAction::Delete => {
+                        if wanted.place.folder.as_str() == "Trash" {
+                            return Err(ConnectorError::Invalid(
+                                "This mail is already in the trash.".to_owned(),
+                            ));
+                        }
+                        let target = (cfg.host != NO_TRASH_SERVER).then_some("Trash");
+                        (wanted.place.clone(), target)
+                    }
                     MoveAction::Unarchive => {
                         if wanted.place.folder.as_str() != "Archive" && wanted.message_id.is_none()
                         {
@@ -856,7 +865,7 @@ impl ImapTransport for MockImapTransport {
                         }
                         let to = wanted.back_to.as_ref().map(ImapFolder::as_str);
                         let to = to.filter(|to| *to != DELETED_FOLDER).unwrap_or("INBOX");
-                        (moved_place(&wanted.place, "Archive")?, to)
+                        (moved_place(&wanted.place, "Archive")?, Some(to))
                     }
                 };
                 let raw = mock_message(&place)?.raw_rfc822;
@@ -867,7 +876,10 @@ impl ImapTransport for MockImapTransport {
                         raw_headers: raw.clone(),
                         raw: Some(raw),
                     },
-                    to: ImapFolder::try_new(to).map_err(ValidationError::from)?,
+                    to: to
+                        .map(ImapFolder::try_new)
+                        .transpose()
+                        .map_err(ValidationError::from)?,
                     stays: false,
                 })
             };
@@ -895,6 +907,9 @@ impl ImapTransport for MockImapTransport {
         };
         Box::pin(async move {
             wait_if_told(cfg, &MOVE_WAITS, &WAITING_MOVE).await;
+            let trash = moves.iter().filter(|one| one.action == MoveAction::Delete);
+            let observed = trash.map(|one| (cfg.host.clone(), one.place.clone()));
+            TRASH_MOVES.lock().await.extend(observed);
             moves.iter().map(one).collect()
         })
     }
@@ -904,6 +919,10 @@ impl ImapTransport for MockImapTransport {
 pub const ARCHIVED_UID: u32 = 10_000;
 /// The person deletes this folder after its mails moved to the archive.
 pub const DELETED_FOLDER: &str = "Old school";
+/// This mailbox has no marked trash folder.
+pub const NO_TRASH_SERVER: &str = "no-trash.example.com";
+/// Requests to move mail to the trash. Tests use different hostnames.
+pub static TRASH_MOVES: Mutex<Vec<(String, ImapMessageFetchRef)>> = Mutex::const_new(Vec::new());
 /// The server refuses to move this mail.
 pub const STAYS: u32 = 204;
 /// The connection breaks while the server gets a draft with this text.

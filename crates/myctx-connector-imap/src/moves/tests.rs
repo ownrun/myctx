@@ -289,7 +289,10 @@ async fn plan(server: FakeServer, action: MoveAction, mail: WantedMail) -> Resul
         }) => {
             let ImapMessageFetchRef { folder, uid, .. } = mail.place;
             let stays = if stays { " and stays" } else { "" };
-            format!("{folder} {uid} to {to}{stays}")
+            match to {
+                Some(to) => format!("{folder} {uid} to {to}{stays}"),
+                None => format!("{folder} {uid} by hand"),
+            }
         }
         Err(error) => error.to_string(),
     })
@@ -492,10 +495,19 @@ async fn moved(
     server: FakeServer,
     moves: &[(&str, u32, &str, bool)],
 ) -> Result<(Vec<String>, FakeServer, Vec<String>)> {
+    moved_as(server, MoveAction::Archive, moves).await
+}
+
+async fn moved_as(
+    server: FakeServer,
+    action: MoveAction,
+    moves: &[(&str, u32, &str, bool)],
+) -> Result<(Vec<String>, FakeServer, Vec<String>)> {
     let moves = moves
         .iter()
         .map(|(from, uid, to, stays)| {
             Ok(MailMove {
+                action,
                 place: place(from, *uid)?,
                 to: ImapFolder::try_new(*to)?,
                 stays: *stays,
@@ -713,5 +725,94 @@ async fn a_break_before_the_move_is_no_unknown_result() -> Result<()> {
     let (results, _, commands) = moved(server, &[ONE, TWO]).await?;
     assert_eq!(results, ["failed", "failed"]);
     assert!(commands.is_empty(), "{commands:?}");
+    Ok(())
+}
+
+#[rstest]
+#[case::no_archive_needed(MOVE, r"\Trash", "", "INBOX 1 to Old mails")]
+#[case::no_marker(MOVE, "", "", "INBOX 1 by hand")]
+#[case::not_selectable(MOVE, r"\Trash \NoSelect", "", "INBOX 1 by hand")]
+#[case::two_trash_folders(MOVE, r"\Trash", r"\Trash", "INBOX 1 by hand")]
+#[case::uidplus_is_not_enough("UIDPLUS", r"\Trash", "", "INBOX 1 by hand")]
+#[tokio::test]
+async fn only_one_selectable_trash_folder_can_be_offered(
+    #[case] capabilities: &'static str,
+    #[case] uses: &'static str,
+    #[case] school: &'static str,
+    #[case] expected: &str,
+) -> Result<()> {
+    let mut server = server(capabilities, uses);
+    server.folders[1].uses = school;
+    let plan = plan(server, MoveAction::Delete, wanted("INBOX", 1)?).await?;
+    assert_eq!(plan, expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn trash_is_never_guessed_from_the_name() -> Result<()> {
+    let mut server = server(MOVE, "");
+    server.folders[2].name = "Trash";
+    let how = plan(server, MoveAction::Delete, wanted("INBOX", 1)?).await?;
+    assert_eq!(how, "INBOX 1 by hand");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_mail_in_the_trash_cannot_be_deleted_again() -> Result<()> {
+    let trash = server(MOVE, r"\Trash");
+    let how = plan(trash, MoveAction::Delete, wanted("Old mails", 70)?).await?;
+    assert_eq!(how, "This mail is already in the trash.");
+    Ok(())
+}
+
+#[rstest]
+#[case::move(MOVE, r"\Trash", 42, false, "done Old mails 71")]
+#[case::lost_move("UIDPLUS", r"\Trash", 42, false, "failed")]
+#[case::lost_marker(MOVE, "", 42, false, "failed")]
+#[case::lost_access(MOVE, r"\Trash \NoSelect", 42, false, "failed")]
+#[case::renumbered(MOVE, r"\Trash", 43, false, "failed")]
+#[case::never_copy(MOVE, r"\Trash", 42, true, "failed")]
+#[tokio::test]
+async fn trash_is_checked_again_and_only_uid_move_can_change_it(
+    #[case] capabilities: &'static str,
+    #[case] uses: &'static str,
+    #[case] validity: u32,
+    #[case] stays: bool,
+    #[case] expected: &str,
+) -> Result<()> {
+    let mut mail = server(capabilities, uses);
+    mail.uidvalidity = validity;
+    let moves = [("INBOX", 1, "Old mails", stays)];
+    let (results, server, commands) = moved_as(mail, MoveAction::Delete, &moves).await?;
+    assert_eq!(results, [expected]);
+    if expected == "failed" {
+        assert!(commands.is_empty(), "{commands:?}");
+        assert_eq!(server.uids("INBOX"), [1, 2]);
+        assert_eq!(server.uids("Old mails"), [70]);
+    } else {
+        assert_eq!(commands, [r#"UID MOVE 1 "Old mails""#]);
+        assert_eq!(server.uids("INBOX"), [2]);
+        assert_eq!(server.uids("Old mails"), [70, 71]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn moving_to_a_different_trash_folder_needs_a_new_decision() -> Result<()> {
+    let mut mail = server(MOVE, "");
+    mail.folders[1].uses = r"\Trash";
+    let (results, _, commands) = moved_as(mail, MoveAction::Delete, &[ONE]).await?;
+    assert_eq!(results, ["failed"]);
+    assert!(commands.is_empty(), "{commands:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn losing_the_answer_does_not_repeat_a_move_to_trash() -> Result<()> {
+    let mut mail = server(MOVE, r"\Trash");
+    mail.breaks_after = Some("UID MOVE");
+    let (results, _, commands) = moved_as(mail, MoveAction::Delete, &[ONE, TWO]).await?;
+    assert_eq!(results, ["unknown", "failed"]);
+    assert_eq!(commands, [r#"UID MOVE 1 "Old mails""#]);
     Ok(())
 }
