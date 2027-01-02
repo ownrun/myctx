@@ -400,7 +400,7 @@ Only the click starts the moves. While they run, `UNAVAILABLE` means to check la
 
 ### `manage_connected_account`
 
-**Built.** Prepares a link where the person connects an account, tests one, or starts the sync of a mailbox that syncs by itself. `dismiss` hides an item from the list of new ones, only in myctx.
+**Built.** Prepares a link where the person connects an account, tests one, or starts the sync of a mailbox that syncs by itself. `dismiss` hides an item from the list of new ones, only in myctx. It and `undismiss` need the level Edit.
 `sync` and `test` need `account_id` and take nothing else.
 
 | Argument | Needed | Type or values | Details |

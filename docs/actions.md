@@ -193,8 +193,8 @@ For all but the first and **Add a connected account**, the account has to be [se
 | Change the server, login, folders or rules | At once | It gives a link to the page | `orient` | `PUT /api/connected-accounts/{id}` |
 | Test | At once | At once | `manage_connected_account: test` | `POST /api/connected-accounts/{id}/test` |
 | Sync now, only if it syncs by itself | At once | At once | `manage_connected_account: sync` | `POST /api/connected-accounts/{id}/sync` |
-| Hide an item | At once | At once | `manage_connected_account: dismiss` | `POST /api/connected-accounts/items/dismiss` |
-| Show it again | At once | At once | `manage_connected_account: undismiss` | `POST /api/connected-accounts/items/undismiss` |
+| Hide an item | At once | At once with Edit | `manage_connected_account: dismiss` | `POST /api/connected-accounts/items/dismiss` |
+| Show it again | At once | At once with Edit | `manage_connected_account: undismiss` | `POST /api/connected-accounts/items/undismiss` |
 | Choose Allow, Ask or Deny for all assistants, or for one | At once | One click for itself, if the account is set to Ask. Otherwise it gives a link to the page | `manage_assistant: use_account`, `orient` | `PUT /api/connected-accounts/{id}/access`, `PUT /api/connected-accounts/{id}/assistants/{agent}` |
 | Delete a connected account | Dialog | It gives a link to the page | `orient` | `DELETE /api/connected-accounts/{id}` |
 

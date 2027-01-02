@@ -567,6 +567,14 @@ In the same way an assistant can ask for another level or other limits of its ow
 | If the server keeps deleted records for 0 days, there is no request to delete. The assistant gets a link to the record, and a request from before cannot be allowed. | Server |
 | No request restores something from the trash or empties it, renames or forgets an assistant, or signs anybody out. | Server: there is none |
 
+**Moving [mail](#move-mails) or [files](#connected-files) to the trash of a connected account has its own rules.**
+The server checks the list without trying the move. It saves the person's answer and reserves the selected items in one transaction.
+Only then does it ask the other system to move them. Reading the result cannot start another move.
+
+After a denial the same assistant cannot ask to move any item of that account to the trash for a day, unless the person ends the denial earlier.
+Only the assistant that asked can read the result for one day after the answer, with the same access and `context:write`. Changing its limits, pausing the account or changing the connection
+ends both open requests and access to earlier results.
+
 <a name="assistants"></a>
 
 ## 6. Assistants
@@ -612,7 +620,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | --- | --- | --- |
 | New assistant | Level Edit, as far as its scopes go, and no selection. Sensitive records need an approval from the start | Function |
 | **Limit new assistants** on | An assistant that connects for the first time starts with an empty selection. Known assistants keep their limits | Function |
-| Level **Find** or **Read** | See [above](#levels). It asks before it reads or edits more. It cannot create, share, move, archive or mark records, or change circles | Row rule and function |
+| Level **Find** or **Read** | See [above](#levels). It asks before it reads or edits more. It cannot create, share, move, archive or mark records, change circles, skip items in the feed or show them again | Row rule, trigger and function |
 | **Only selected documents, files and circles** | Finds only those. Loses `sharing:write` | Row rule and function |
 | | Cannot see or use connected accounts. When the person ends the selection, the [setting of each account](#use-connected-accounts) counts again | Row rule and function |
 | | Cannot create documents or circles. It can add a file only to a document in its selection. The new file joins the selection | Row rule and function |
@@ -724,7 +732,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_mail`, `save_mail_draft` | `context:write`, the level Edit, and the account set to [Allow](#use-connected-accounts). [More rules](#move-mails) |
 | [`save_connected_file`](tools.md#save_connected_file) | [Changing connected files](#connected-files) and reading the record |
 | [`manage_connected_file`](tools.md#manage_connected_file) | [Changing connected files](#connected-files) and a click for each request |
-| `manage_connected_account` | `context:write`, and the account set to Allow, but not to prepare a new connection. To sync, also the level Edit, and `vault:write` if the connected account saves attachments |
+| `manage_connected_account` | `context:write`, and the account set to Allow, but not to prepare a new connection. To sync, skip items or show them again, also the level Edit. To sync with attachments, also `vault:write` |
 
 Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the connected account tools are hidden only when the server has them turned off. An assistant that you limit to a selection of records and circles has no right to share or to see connected accounts, and is told so.
 

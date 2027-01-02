@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use myctx_database::connected_accounts::audit::ConnectedAccountAuditMeta;
 use myctx_database::connected_accounts::triage::{set_triage_with_audit, undismiss_triage_key};
-use myctx_database::{AuthUser, Caller};
+use myctx_database::{AuthUser, Caller, ErrorCode};
 use myctx_types::{ConnectedAccountItem, ConnectedAccountUuid, ExternalKey};
 
 use crate::error::ConnectedAccountError;
@@ -87,6 +87,11 @@ impl ConnectedAccountSyncEngine {
             if let Err(err) =
                 undismiss_triage_key(&self.pools, caller, connected_account_id, key).await
             {
+                // Finding a conversation that is already saved does not need Edit. Clearing its marks
+                // does, and the same refusal applies to every mail of the conversation.
+                if err.code() == ErrorCode::WriteAccessDenied {
+                    return;
+                }
                 tracing::warn!(
                     connected_account_id = %connected_account_id,
                     owner_user_id = %caller.user_id(),
