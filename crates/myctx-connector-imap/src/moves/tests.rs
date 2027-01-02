@@ -774,6 +774,8 @@ async fn trash_lookup_recognizes_gmail_labels() -> Result<()> {
 #[case::flag("", r"FLAGS (\Draft) X-GM-LABELS (\Inbox)")]
 #[case::no_flags("", r"X-GM-LABELS (\Inbox)")]
 #[case::no_labels("", "FLAGS ()")]
+#[case::quoted_draft("", r#"FLAGS () X-GM-LABELS ("\\Inbox" "\\Draft")"#)]
+#[case::quoted_drafts("", r#"FLAGS () X-GM-LABELS ("\\Inbox" "\\Drafts")"#)]
 #[tokio::test]
 async fn gmail_drafts_are_refused_even_under_another_label_or_after_approval(
     #[case] uses: &'static str,
@@ -803,11 +805,60 @@ async fn gmail_drafts_are_refused_even_under_another_label_or_after_approval(
 #[tokio::test]
 async fn a_gmail_move_checks_draft_status_for_each_uid() -> Result<()> {
     let mut mailbox = server(GMAIL, r"\Trash");
+    mailbox.folders[0].mails[0].gmail =
+        r#"FLAGS () X-GM-LABELS ("\\Inbox" "\\Important" Trip Draft)"#;
     mailbox.folders[0].mails[1].gmail = r"FLAGS (\Draft) X-GM-LABELS (\Inbox)";
     let (results, after, commands) = moved_as(mailbox, MoveAction::Delete, &[ONE, TWO]).await?;
     assert_eq!(results, ["done Old mails 71", "failed"]);
     assert_eq!(after.uids("INBOX"), [2]);
     assert_eq!(commands, [r#"UID MOVE 1 "Old mails""#]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missing_gmail_uid_keeps_its_position_in_the_list() -> Result<()> {
+    let mut mailbox = server(GMAIL, r"\Trash");
+    mailbox.folders[0].mails[0].gmail =
+        r#"FLAGS () X-GM-LABELS ("\\Inbox" "\\Important" Trip Drafts)"#;
+    let mails = [
+        wanted("INBOX", 1)?,
+        wanted("INBOX", 9)?,
+        wanted("School", 8)?,
+    ];
+    let (found, commands) = find(mailbox, MoveAction::Delete, &mails).await?;
+    let found = found?;
+    assert!(matches!(
+        found.as_slice(),
+        [
+            Ok(_),
+            Err(ConnectorError::NotFound),
+            Err(ConnectorError::NotFound)
+        ]
+    ));
+    let checks = commands
+        .iter()
+        .filter(|cmd| cmd.contains("X-GM-LABELS"))
+        .collect::<Vec<_>>();
+    assert_eq!(checks.len(), 1);
+    assert!(checks[0].contains("UID FETCH 1 (UID FLAGS X-GM-LABELS)"));
+    Ok(())
+}
+
+#[rstest]
+#[case::refused(false)]
+#[case::broken(true)]
+#[tokio::test]
+async fn a_failed_gmail_draft_check_never_sends_a_move(#[case] broken: bool) -> Result<()> {
+    let mut mailbox = server(GMAIL, r"\Trash");
+    if broken {
+        mailbox.breaks_after = Some("X-GM-LABELS");
+    } else {
+        mailbox.refuses = Some("X-GM-LABELS");
+    }
+    let (results, after, commands) = moved_as(mailbox, MoveAction::Delete, &[ONE]).await?;
+    assert_eq!(results, ["failed"]);
+    assert_eq!(after.uids("INBOX"), [1, 2]);
+    assert!(commands.is_empty());
     Ok(())
 }
 

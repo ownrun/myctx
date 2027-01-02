@@ -146,6 +146,17 @@ fn unsafe_draft() -> ConnectorError {
     )
 }
 
+// imap-proto keeps the escaped backslash of a quoted IMAP string.
+// A user label named "Draft" without a leading backslash is ordinary mail.
+fn draft_label(label: &str) -> bool {
+    label
+        .strip_prefix(r"\\")
+        .or_else(|| label.strip_prefix('\\'))
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("Draft") || name.eq_ignore_ascii_case("Drafts")
+        })
+}
+
 // Gmail exposes the same mail under several labels. Its current folder alone cannot rule out a draft.
 // Require one complete response for each UID. Never take a missing flag list as an empty one.
 async fn gmail_allows_trash<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
@@ -162,29 +173,30 @@ async fn gmail_allows_trash<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debu
         let mut flags = false;
         let mut labels = false;
         let mut draft = false;
-        for value in values {
-            match value {
-                AttributeValue::Uid(number) => uid = ImapUid::new(*number),
-                AttributeValue::Flags(names) => {
-                    flags = true;
-                    draft |= names
-                        .iter()
-                        .any(|name| name.eq_ignore_ascii_case(r"\Draft"));
-                }
-                AttributeValue::GmailLabels(names) => {
-                    labels = true;
-                    draft |= names.iter().any(|name| {
-                        name.eq_ignore_ascii_case(r"\Draft")
-                            || name.eq_ignore_ascii_case(r"\Drafts")
-                    });
-                }
-                _ => {}
+        values.iter().for_each(|value| match value {
+            AttributeValue::Uid(number) => uid = ImapUid::new(*number),
+            AttributeValue::Flags(names) => {
+                flags = true;
+                draft |= names
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(r"\Draft"));
             }
-        }
+            AttributeValue::GmailLabels(names) => {
+                labels = true;
+                draft |= names.iter().any(|name| draft_label(name));
+            }
+            _ => {}
+        });
         uid.filter(|id| uids.contains(id))
             .map(|id| (id, flags && labels && !draft))
     })
-    .await?;
+    .await;
+    let answers = match answers {
+        Ok(answers) => answers,
+        // The server's refusal can contain folder names.
+        Err(Failed::Refused(_)) => return Ok(false),
+        Err(broken) => return Err(broken),
+    };
     let mut checked = HashSet::new();
     Ok(answers
         .into_iter()
@@ -268,15 +280,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
                 let uids: Vec<_> = same.map(|one| one.uid).collect();
                 match self.open(folder).await {
                     Ok(actual) if actual == *uidvalidity => {
-                        if request.action == MoveAction::Delete && self.can.is_gmail {
-                            let uses = self.folders.get(folder.as_str());
-                            if uses.is_some_and(|uses| uses.contains(&FolderUse::Drafts))
-                                || !gmail_allows_trash(self.session, &uids).await?
-                            {
-                                return Err(unsafe_draft());
-                            }
-                        }
                         self.fetch_headers(&uids).await?;
+                        if request.action == MoveAction::Delete && self.can.is_gmail {
+                            self.check_gmail_drafts(folder, *uidvalidity).await?;
+                        }
                     }
                     // Then these mails are not found.
                     Ok(_) | Err(Failed::Refused(_)) => {}
@@ -292,6 +299,30 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
             }
         }
         Ok(found)
+    }
+
+    async fn check_gmail_drafts(
+        &mut self,
+        folder: &ImapFolder,
+        validity: ImapUidValidity,
+    ) -> Result<(), ConnectorError> {
+        // A missing mail must keep its position and its own NotFound result.
+        let present: Vec<_> = self
+            .headers
+            .keys()
+            .filter(|place| place.folder == *folder && place.uidvalidity == validity)
+            .map(|place| place.uid)
+            .collect();
+        if present.is_empty() {
+            return Ok(());
+        }
+        let uses = self.folders.get(folder.as_str());
+        if uses.is_some_and(|uses| uses.contains(&FolderUse::Drafts))
+            || !gmail_allows_trash(self.session, &present).await?
+        {
+            return Err(unsafe_draft());
+        }
+        Ok(())
     }
 
     async fn find_one(&mut self, wanted: &WantedMail) -> Result<MovableMail, ConnectorError> {
@@ -714,7 +745,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Mover<'_, S> {
                 Ok(Ok(false) | Err(Failed::Refused(_))) => {
                     return Ok(MailMoved::Failed(unsafe_draft()));
                 }
-                Ok(Err(Failed::Broken(_))) | Err(_) => return Err(Broken::Before),
+                Ok(Err(Failed::Broken(error))) => {
+                    tracing::warn!(%error, "a mailbox broke while checking for a draft");
+                    return Err(Broken::Before);
+                }
+                Err(_elapsed) => {
+                    tracing::warn!("a mailbox did not answer the draft check in time");
+                    return Err(Broken::Before);
+                }
             }
         }
         if self.can_move && !one.stays {

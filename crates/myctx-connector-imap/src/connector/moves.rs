@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn two_names_for_the_same_mail_cannot_make_two_entries() -> Result<()> {
         let id = ConnectedAccountUuid::now_v7();
-        for target in [None, Some("Bin")] {
+        [None, Some("Bin")].into_iter().try_for_each(|target| {
             let one = mail(7, "Trip", target)?;
             let bare = ItemRef::of(&one.mail.place)?;
             let keyed = read_mail(id, one.clone(), 1024)?.item;
@@ -338,8 +338,8 @@ mod tests {
                 check_trash(id, &[bare, keyed], vec![one.clone(), one], 1024),
                 Err(ConnectorError::Invalid(_))
             ));
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     #[test]
@@ -357,9 +357,7 @@ mod tests {
             check_trash(id, &items, copies.clone(), 1024)?,
             TrashCheck::Ready(_)
         ));
-        for one in &mut copies {
-            one.is_gmail = true;
-        }
+        copies.iter_mut().for_each(|one| one.is_gmail = true);
         assert!(matches!(
             check_trash(id, &items, copies, 1024),
             Err(ConnectorError::Invalid(_))
