@@ -18,8 +18,8 @@ use crate::error::{from_commit, from_sqlx};
 #[must_use = "it is undone unless it is committed"]
 pub struct UserTx(Transaction<'static, Postgres>);
 
-/// A transaction of the server without a person. The database allows it only sign-in, links, uploads and the queues
-/// of background work.
+/// A transaction of the server without a person. The database allows sign-in, links, uploads, the queues
+/// of background work and clean-up.
 #[derive(Debug)]
 #[must_use = "it is undone unless it is committed"]
 pub struct SystemTx(Transaction<'static, Postgres>);

@@ -1,5 +1,7 @@
 //! What do tests share that need a real PostgreSQL?
 //!
+//! Never knows: How the server starts or answers requests.
+//!
 //! Each test gets a database of its own with the tables and rules of `myctx-schema`. It is gone after the test, also if
 //! the test fails. This is a crate and not a part of `myctx-schema`, because no program that we ship may contain it.
 #![expect(
