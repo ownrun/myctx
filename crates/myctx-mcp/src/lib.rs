@@ -545,7 +545,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "search_passwords",
-        description = "Find password manager items by query, kind or both. No secrets.",
+        description = "Find password manager items by `query` (name, website, username, folder, collection), `kind` or both. No secrets.",
         annotations(
             title = "Search Passwords",
             read_only_hint = true,
