@@ -56,7 +56,7 @@ fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
     assert_eq!(place.space.as_ref().map(SpaceName::as_str), Some("family"));
     assert_eq!(place.prefix, Some(RecordPrefix::default()));
     assert_eq!(place.attach_to, Some(target));
-    assert!(place.sensitive);
+    assert_eq!(place.sensitive, Some(true));
 
     ["", "   ", "not-a-uuid", &Uuid::nil().to_string()]
         .into_iter()

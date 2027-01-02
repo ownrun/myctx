@@ -203,7 +203,8 @@ async fn post_api_content_file_multipart_init(
     let place = PlaceRequest {
         space: parse_given(req.space, SpaceName::try_new)?,
         prefix: parse_prefix(req.prefix)?,
-        sensitive: req.sensitive,
+        // The console always says it, also for a new version.
+        sensitive: req.sensitive.then_some(true),
         attach_to: req.attach_to,
         details: file_details(req.details),
         replace,
@@ -349,7 +350,7 @@ fn parse_single_shot_place(query: SingleShotUploadQuery) -> Result<PlaceRequest,
     Ok(PlaceRequest {
         space: parse_given(query.space, SpaceName::try_new)?,
         prefix: parse_prefix(query.prefix)?,
-        sensitive: query.sensitive,
+        sensitive: query.sensitive.then_some(true),
         attach_to: id(query.attach_to, "attach_to")?,
         // They come in the form, because titles do not belong in an address.
         details: place::NewFileDetails::default(),
@@ -387,7 +388,8 @@ async fn parse_and_stage_single_shot_multipart(
         max_fields: Some(MAX_SINGLE_SHOT_FIELDS),
         reject_unnamed_fields: true,
         allow_reason: true,
-        place: Some(&place),
+        place: &place,
+        allow_details: true,
         duplicate_file_message: "Only one file may be uploaded per request.",
     };
     let parsed = parse_and_stage_multipart_upload(opts, multipart).await?;

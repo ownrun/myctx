@@ -45,7 +45,7 @@ pub struct NewContents {
     pub place: UploadPlace,
     /// The title of a new file that has no other.
     pub filename: String,
-    /// Not used for a new version, which keeps the description of the file.
+    /// Empty for a new version, which keeps the description of the file.
     pub description: RecordText,
     pub mime_type: String,
 }
@@ -81,6 +81,7 @@ pub(crate) async fn add_contents(
         description,
         mime_type,
     } = new;
+    place.check_description(&description)?;
     let (version, saved_title) = match &place {
         UploadPlace::New {
             space,

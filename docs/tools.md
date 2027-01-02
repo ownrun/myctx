@@ -250,7 +250,7 @@ A credit card has several secrets, and each needs this. If the password manager 
 | `expected_revision` | - | number | The revision that was read. If somebody changed the record since, the call is refused. |
 | `mime_type` | - | text | Such as `application/pdf`. |
 | `prefix` | - | text | Like `Travel/2026`. |
-| `replace_file_id` | - | text | Add a version (needs `expected_revision`). The file keeps its place, title, tags and all other details, so leave them out. |
+| `replace_file_id` | - | text | Add a version (needs `expected_revision`). The file keeps its place, title, tags and all other details, so leave them out. Change them with `save_record`. |
 | `search_aliases` | - | list of texts | Other words to find it by. No secrets. |
 | `sensitive` | - | yes or no | New file only. Later reads need approval. |
 | `space` | - | text | The personal space or a circle. |

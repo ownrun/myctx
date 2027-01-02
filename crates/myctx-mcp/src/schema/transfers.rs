@@ -29,7 +29,7 @@ pub(crate) struct CreateUploadLinkInput {
     pub starts_on: Option<String>,
     pub ends_on: Option<String>,
     pub search_aliases: Option<Vec<String>>,
-    /// Add a version (needs `expected_revision`).
+    /// Add a version (needs `expected_revision`). Change the `text` with `save_record`.
     pub replace_file_id: Option<String>,
     pub expected_revision: Option<i32>,
     pub reason: String,
@@ -57,7 +57,7 @@ pub(crate) struct UploadFileInput {
     pub starts_on: Option<String>,
     pub ends_on: Option<String>,
     pub search_aliases: Option<Vec<String>>,
-    /// Add a version (needs `expected_revision`).
+    /// Add a version (needs `expected_revision`). Change the `text` with `save_record`.
     pub replace_file_id: Option<String>,
     pub expected_revision: Option<i32>,
     pub reason: String,

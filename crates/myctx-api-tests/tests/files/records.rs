@@ -13,7 +13,7 @@ use myctx_test_server::fixtures::{
 use myctx_transfers::text::Extractor;
 use myctx_transfers::{TransferError, UploadState, UploadToken, publish_staged};
 use myctx_types::{
-    ApprovalTime, EffectiveScopes, RecordPrefix, RecordUuid, SpaceName, VersionUuid,
+    ApprovalTime, EffectiveScopes, RecordPrefix, RecordText, RecordUuid, SpaceName, VersionUuid,
 };
 use reqwest::Response;
 use serde_json::{Value, json};
@@ -296,6 +296,7 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
         json!({"sensitive": true, "search_aliases": ["Flat"]}),
         json!({"replace_file_id": id, "expected_revision": 1, "title": "Another"}),
         json!({"replace_file_id": id, "expected_revision": 1, "tags": ["x"]}),
+        json!({"replace_file_id": id, "expected_revision": 1, "text": "Another"}),
         json!({"replace_file_id": id, "expected_revision": 1, "sensitive": false}),
         json!({"tags": ["bad\ntag"]}),
     ] {
@@ -340,6 +341,96 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
         (&shown["title"], &shown["text"], &shown["tags"]),
         (&json!("Lease"), &json!(text), &json!(["home", "rent"]))
     );
+    Ok(())
+}
+
+/// A new version keeps the description of the file. Another one is refused before anything is saved, not dropped.
+pub async fn a_new_version_takes_no_description(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let text = [("description", "Signed in May")];
+    let first = created(upload_with(&alice, "", &text, "lease.txt", "unsigned").await?).await?;
+    let id = json_str(&first, "file_id")?;
+    // A blank text is none.
+    let place =
+        json!({"replace_file_id": id, "expected_revision": 1, "text": " ", "reason": "test"});
+    let link = env.tool_ok(&jwt, "create_upload_link", place).await?;
+    const PDF: &[u8] = b"%PDF-1.7 signed";
+    let before = count_disk_blobs(&env.blob_dir);
+    let refused = async |response: Response| {
+        let (status, said) = (response.status(), response.text().await?);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+        assert!(said.contains("keeps the description of the file"), "{said}");
+        anyhow::Ok(())
+    };
+    // The field comes after the file, so the contents are stored already.
+    let form = |description: &str| {
+        let file = Some(("file", "signed.pdf", "application/pdf", PDF));
+        let mut body = build_multipart_body("file", &[], file);
+        body.truncate(body.len() - "--file--\r\n".len());
+        body.extend(build_multipart_body(
+            "file",
+            &[("description", description)],
+            None,
+        ));
+        body
+    };
+    let send = async |request: reqwest::RequestBuilder, description: &str| {
+        let kind = "multipart/form-data; boundary=file";
+        let request = request
+            .header(header::ORIGIN, &env.base_url)
+            .header(header::CONTENT_TYPE, kind);
+        request.body(form(description)).send().await
+    };
+    let console = || {
+        let url = format!("/api/content/files?replace_file_id={id}&expected_revision=1");
+        let request = env.http.post(env.url(&url));
+        request
+            .header(header::COOKIE, &alice.cookie)
+            .header("x-csrf-token", &alice.csrf)
+    };
+    let page = json_str(&link, "upload_url")?;
+    refused(send(console(), "Another").await?).await?;
+    refused(send(env.http.post(page), "Another").await?).await?;
+    // This store names the contents by their hash, so only the clean-up knows that nobody else has them.
+    remove_unused_contents(env).await?;
+    assert_eq!(count_disk_blobs(&env.blob_dir), before);
+    // A raw upload is refused before its first byte.
+    let raw = env.http.put(json_str(&link, "raw_upload_url")?);
+    let raw = raw
+        .header("x-filename", "signed.pdf")
+        .header("x-description", "Another");
+    refused(raw.body(PDF).send().await?).await?;
+    assert_eq!(count_disk_blobs(&env.blob_dir), before);
+
+    // The link still works. The page sends an empty description.
+    let saved = send(env.http.post(page), " ").await?;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let shown = alice
+        .get_json(&format!("/api/content/records/{id}?text_of=description"))
+        .await?;
+    assert_eq!(
+        (&shown["version"], &shown["text"]),
+        (&json!(2), &json!("Signed in May"))
+    );
+
+    // For an assistant a blank one is none either. It hears of another one before it asks the person for the file.
+    let direct = |file: &str, revision: i32, text: &str| {
+        json!({
+            "replace_file_id": file, "expected_revision": revision, "filename": "signed.txt",
+            "content_text": "by an assistant", "text": text, "reason": "test"
+        })
+    };
+    env.tool_ok(&jwt, "upload_file", direct(id, 2, " ")).await?;
+    let locked = sensitive_file(env, "scan.txt", "a blurred scan").await?;
+    let locked = locked.to_string();
+    let described = direct(&locked, 1, "Another");
+    env.tool_err(&jwt, "upload_file", described, "INVALID_INPUT")
+        .await?;
+    let described = json!({
+        "replace_file_id": locked, "expected_revision": 1, "text": "Another", "reason": "test"
+    });
+    env.tool_err(&jwt, "create_upload_link", described, "INVALID_INPUT")
+        .await?;
     Ok(())
 }
 
@@ -975,7 +1066,20 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         assert_eq!(refused.err().map(|err| err.code()), Some(code), "{text}");
         assert_eq!(saved().await?, in_database, "{text}");
     }
-    assert_eq!(count_disk_blobs(&env.blob_dir), expected_in_store);
+    // Whoever publishes a new version with a description hears it too, so nothing drops it without a word.
+    let described = NewContents {
+        description: RecordText::try_entered("Another")?,
+        ..contents(UploadPlace::Replace { version: current })
+    };
+    let refused =
+        publish_staged(&env.transfers, &alice, described, store("described").await?).await;
+    let refused = refused.err().context("a description was dropped")?;
+    assert!(
+        refused.to_string().contains("keeps the description"),
+        "{refused}"
+    );
+    assert_eq!(saved().await?, in_database);
+    assert_eq!(count_disk_blobs(&env.blob_dir), expected_in_store + 1);
     remove_unused_contents(env).await?;
     assert_eq!(count_disk_blobs(&env.blob_dir), in_store);
 
