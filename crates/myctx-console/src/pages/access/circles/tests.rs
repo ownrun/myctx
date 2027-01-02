@@ -2,8 +2,9 @@ use std::collections::HashMap;
 
 use myctx_console_api::Timestamp;
 use myctx_console_api::access::{AclRole, CircleMemberView, CircleView, CirclesListResponse};
+use myctx_types::{CircleName, ShortDescription, Username};
 
-use super::*;
+use crate::pages::access::circles::model::*;
 
 fn sample_circle_named(
     name: &str,
