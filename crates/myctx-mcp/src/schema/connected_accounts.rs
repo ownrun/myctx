@@ -300,6 +300,15 @@ pub(crate) struct ManageMailInput {
     /// 1..=100, of one account.
     pub items: Vec<String>,
     pub reason: String,
+    pub request_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MailResult {
+    Kept,
+    #[serde(untagged)]
+    Changed(MailChangeState),
 }
 
 #[derive(Debug, Serialize)]
@@ -311,7 +320,7 @@ pub(crate) struct ManageMailOutput {
 #[derive(Debug, Serialize)]
 pub(crate) struct ManageMailResult {
     pub item: ConnectedAccountItem,
-    pub result: MailChangeState,
+    pub result: MailResult,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_item: Option<ConnectedAccountItem>,
     #[serde(skip_serializing_if = "Option::is_none")]

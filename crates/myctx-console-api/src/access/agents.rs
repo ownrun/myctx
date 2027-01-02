@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, AgentId, AgentName, CircleName, QuestionUuid, RecordPrefix, RecordUuid, Sha256Hex,
-    SpaceName, StoredOidcIssuer,
+    AclRole, AgentId, AgentName, CircleName, ConnectedAccountName, QuestionUuid, RecordPrefix,
+    RecordUuid, Sha256Hex, SpaceName, StoredOidcIssuer, SyncPart,
 };
 pub use myctx_types::{ApprovalTime, AuthScope, RecordKind, RecordLevel};
 use serde::{Deserialize, Serialize};
@@ -123,7 +123,7 @@ pub struct QuestionRecordView {
     pub access: DocumentAccessSummary,
 }
 
-/// What an assistant asked for, at `/a/{id}`. Without open records, somebody answered it or its time is over.
+/// What an assistant asked for, at `/a/{id}`. Only a question about access to records has `records`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestionView {
     pub id: QuestionUuid,
@@ -142,12 +142,40 @@ pub struct QuestionView {
     pub records: Vec<QuestionRecordView>,
     /// Then it does not ask to read or edit, and `records` is empty.
     pub change: Option<ChangeView>,
+    /// The person chooses which of these mails to move. The ordinary answer can only deny it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_delete: Option<MailDeleteView>,
     /// Which secret of a password manager the `change` is about. Missing if the list does not have it like this any more.
     #[serde(default)]
     pub password: Option<AskedPasswordView>,
     /// The person allowed to show a secret before, and the assistant did not get it yet. They can still deny it.
     #[serde(default)]
     pub allowed: bool,
+}
+
+/// The exact list the assistant asked to move to the trash of this mailbox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailDeleteView {
+    pub connected_account: ConnectedAccountName,
+    pub seen: Sha256Hex,
+    pub mails: Vec<MailToDeleteView>,
+}
+
+/// The person can identify the mail without its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailToDeleteView {
+    pub folder: SyncPart,
+    pub sender: String,
+    pub subject: String,
+    pub date: Option<Timestamp>,
+}
+
+/// Only the positions in the list that the person saw, starting at zero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveMailDeleteRequest {
+    pub seen: Sha256Hex,
+    pub selected: Vec<usize>,
 }
 
 /// The secret that an assistant asks for, as the saved list of the password manager names it.
@@ -261,4 +289,24 @@ pub struct DeniedRequestView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndedApprovalsResponse {
     pub ended: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mail_move_needs_a_digest_and_positions_and_cannot_choose_a_folder() {
+        let seen = "a".repeat(64);
+        [
+            serde_json::json!({"selected": [0]}),
+            serde_json::json!({"seen": seen}),
+            serde_json::json!({"seen": seen, "selected": [-1]}),
+            serde_json::json!({"seen": seen, "selected": [0], "folder": "Other"}),
+        ]
+        .into_iter()
+        .for_each(|body| {
+            assert!(serde_json::from_value::<ApproveMailDeleteRequest>(body).is_err());
+        });
+    }
 }

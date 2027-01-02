@@ -3,7 +3,7 @@ use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::requests::{AskedAction, RequestAnswer, RequestStatus, request_answer};
 use myctx_database::changes::{AccessChanged, AssistantAnswer, ask_action, change_or_ask};
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
-use myctx_types::{AgentId, AuditReason, QuestionUuid, RecordKind};
+use myctx_types::{AgentId, AuditReason, QuestionUuid, RecordKind, RecordUuid};
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
@@ -22,7 +22,7 @@ pub(super) async fn change(
 ) -> Result<AccessChanged, ServiceError> {
     match change_or_ask(&deps.database, &auth.caller, action, why).await? {
         AssistantAnswer::Done(done) => Ok(done),
-        AssistantAnswer::Asked(asked) => Err(after_asking(deps, auth, action, &asked)),
+        AssistantAnswer::Asked(asked) => Err(after_asking(deps, auth, action.records(), &asked)),
     }
 }
 
@@ -36,14 +36,14 @@ pub(super) async fn ask_person(
     let why = AuditReason::try_new(reason)?;
     let caller = auth.caller.with_reason(why.as_str().to_string());
     let asked = ask_action(&deps.database, &caller, action, &why).await?;
-    Err(after_asking(deps, auth, action, &asked))
+    Err(after_asking(deps, auth, action.records(), &asked))
 }
 
 /// What the assistant does next. That is always an error, so that nobody takes the link for the result.
-fn after_asking(
+pub(super) fn after_asking(
     deps: &ToolDeps,
     auth: &AuthUser,
-    action: &AssistantAction,
+    records: &[RecordUuid],
     asked: &AskedAction,
 ) -> ServiceError {
     match (asked.status, asked.id, asked.ends_at) {
@@ -55,7 +55,7 @@ fn after_asking(
             json!({ "console_url": assistants_url(deps) }),
         ),
         (RequestStatus::Link, ..) => {
-            let url = match action.records().first() {
+            let url = match records.first() {
                 // The console opens a file here too. With several records the person starts with the first one.
                 Some(id) => console_url(deps, RecordKind::Document, *id),
                 None => assistants_url(deps),

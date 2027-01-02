@@ -5,9 +5,10 @@ use anyhow::{Context, Result};
 use myctx_console_api::OkResponse;
 use myctx_console_api::access::{
     AgentApprovalsResponse, AgentLimitsRequest, AgentRecordsView, AgentView, AllowedRecord,
-    AnswerQuestionRequest, AnswerQuestionResponse, AskedPasswordView, ChangeView,
-    ChangedRecordView, DeniedRequestView, DocumentMemberView, EndedApprovalsResponse,
-    InactiveAgentView, NewAgentDefaults, OpenQuestionView, QuestionView,
+    AnswerQuestionRequest, AnswerQuestionResponse, ApproveMailDeleteRequest, AskedPasswordView,
+    ChangeView, ChangedRecordView, DeniedRequestView, DocumentMemberView, EndedApprovalsResponse,
+    InactiveAgentView, MailDeleteView, MailToDeleteView, NewAgentDefaults, OpenQuestionView,
+    QuestionView,
 };
 use myctx_console_api::connected_accounts::PasswordRequestView;
 use myctx_console_tests::fixtures::{
@@ -17,7 +18,8 @@ use myctx_console_tests::fixtures::{
 };
 use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
-    AclRole, ApprovalTime, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Sha256Hex, Username,
+    AclRole, ApprovalTime, ConnectedAccountName, QuestionUuid, RecordKind, RecordLevel, RecordUuid,
+    Sha256Hex, SyncPart, Username,
 };
 use tokio::sync::{Mutex, Notify, watch};
 
@@ -378,6 +380,123 @@ async fn a_change_is_allowed_with_what_the_person_saw() -> Result<()> {
     button(&page, "Deny").click().await?;
     page.get_by_text("Denied").wait_for().await?;
     assert_eq!(answers.lock().await.len(), 1);
+    page.close().await
+}
+
+type MailMoves = Arc<Mutex<Vec<ApproveMailDeleteRequest>>>;
+
+/// The browser gets only the list for the person. The move itself is a separate request.
+async fn mail_question(page: &Page) -> Result<(QuestionView, Answers, MailMoves)> {
+    let mut question = question_view(
+        QuestionUuid::now_v7(),
+        [(); 3].map(|()| RecordUuid::now_v7()),
+    )?;
+    question.records.clear();
+    question.why = Some("The sale ended last week.".into());
+    let folder = SyncPart::try_new("Offers, old")?;
+    question.mail_delete = Some(MailDeleteView {
+        connected_account: ConnectedAccountName::try_new("Home mail")?,
+        seen: Sha256Hex::try_new("ac".repeat(32))?,
+        mails: ["Winter sale", "Receipt", "Last chance"]
+            .into_iter()
+            .map(|subject| MailToDeleteView {
+                folder: folder.clone(),
+                sender: "shop@example.com".into(),
+                subject: subject.into(),
+                date: Some(question.asked_at),
+            })
+            .collect(),
+    });
+    let answers = serve_question(page, &question, false, None).await?;
+    let moves = MailMoves::default();
+    let seen = Arc::clone(&moves);
+    page.route(
+        format!("**/api/questions/{}/trash", question.id),
+        move |req| {
+            let seen = Arc::clone(&seen);
+            async move {
+                if req.method != "POST" {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                let Ok(approval) = req.post_data_as::<ApproveMailDeleteRequest>() else {
+                    return RouteAction::json_status(400, api_error("Missing selection"));
+                };
+                seen.lock().await.push(approval);
+                RouteAction::json(myctx_console_api::endpoint::EmptyJson {})
+            }
+        },
+    )
+    .await?;
+    Ok((question, answers, moves))
+}
+
+#[tokio::test]
+async fn only_the_ticked_mails_go_to_the_trash_after_a_click() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let (question, answers, moves) = mail_question(&page).await?;
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    let send = button(&page, "Move to trash");
+    send.wait_for().await?;
+    page.get_by_text("Home mail").wait_for().await?;
+    page.get_by_text("Gmail drafts cannot be moved here")
+        .wait_for()
+        .await?;
+    page.get_by_text("The sale ended last week.")
+        .wait_for()
+        .await?;
+    let row = page.locator(".question-record").filter_has_text("Receipt");
+    row.get_by_text("Mail 2. Receipt").wait_for().await?;
+    row.get_by_text("Offers, old").wait_for().await?;
+    row.get_by_text("shop@example.com").wait_for().await?;
+    let checks = page.locator(".question-record input");
+    assert_eq!(checks.count().await?, 3);
+    assert!(checks.nth(1).is_checked().await?);
+    checks.nth(1).click().await?;
+    page.get_by_text("2 selected").wait_for().await?;
+    assert!(moves.lock().await.is_empty());
+    assert!(answers.lock().await.is_empty());
+    send.click().await?;
+    page.get_by_text("Move approved").wait_for().await?;
+    page.get_by_text("Check the results in").wait_for().await?;
+    assert_eq!(
+        *moves.lock().await,
+        vec![ApproveMailDeleteRequest {
+            seen: question.mail_delete.context("the list of mails")?.seen,
+            selected: vec![0, 2],
+        }]
+    );
+    assert!(answers.lock().await.is_empty());
+    page.close().await
+}
+
+#[tokio::test]
+async fn the_person_can_deny_without_moving_any_mail() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let (question, answers, moves) = mail_question(&page).await?;
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    let checks = page.locator(".question-record input");
+    checks.nth(0).click().await?;
+    checks.nth(1).click().await?;
+    checks.nth(2).click().await?;
+    page.get_by_text("0 selected").wait_for().await?;
+    assert!(button(&page, "Move to trash").is_disabled().await?);
+    button(&page, "Deny").click().await?;
+    page.get_by_text("Denied").wait_for().await?;
+    assert_eq!(
+        *answers.lock().await,
+        vec![AnswerQuestionRequest {
+            allow: Vec::new(),
+            seen: None
+        }]
+    );
+    assert!(moves.lock().await.is_empty());
     page.close().await
 }
 

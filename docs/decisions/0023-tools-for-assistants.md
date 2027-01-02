@@ -1,6 +1,6 @@
 # Give assistants one search, and say what is slow
 
-**Accepted.** The [first two steps](#building) are built.
+**Accepted.** The [six steps](#building) are built. Before release, `manage_mail` with `delete` still needs the [assistant check](0022-connected-accounts.md#building).
 
 [Decision](#decision) | [Risks](#risks) | [Alternatives](#alternatives) | [Building it](#building)
 

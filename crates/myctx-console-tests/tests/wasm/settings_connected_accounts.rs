@@ -1025,21 +1025,27 @@ async fn the_page_of_an_older_mailbox_says_what_is_new() -> Result<()> {
     let count = Arc::clone(&told);
     let heard = Arc::new(Notify::new());
     let hears = Arc::clone(&heard);
-    page.route("**/api/connected-accounts/*/explained", move |req| {
-        if req.method != "POST"
-            || !req.url.contains(&account.id.to_string())
-            || !req.has_csrf(CONNECTED_ACCOUNTS_CSRF)
-        {
-            return std::future::ready(RouteAction::json_status(400, api_error("Not this one")));
-        }
-        count.fetch_add(1, Ordering::AcqRel);
-        hears.notify_one();
-        let mut connected_account = account.clone();
-        connected_account.changes_explained = true;
-        std::future::ready(RouteAction::json(ConnectedAccountEnvelope {
-            connected_account,
-        }))
-    })
+    page.route(
+        "**/api/connected-accounts/*/changes-explained",
+        move |req| {
+            if req.method != "POST"
+                || !req.url.contains(&account.id.to_string())
+                || !req.has_csrf(CONNECTED_ACCOUNTS_CSRF)
+            {
+                return std::future::ready(RouteAction::json_status(
+                    400,
+                    api_error("Not this one"),
+                ));
+            }
+            count.fetch_add(1, Ordering::AcqRel);
+            hears.notify_one();
+            let mut connected_account = account.clone();
+            connected_account.changes_explained = true;
+            std::future::ready(RouteAction::json(ConnectedAccountEnvelope {
+                connected_account,
+            }))
+        },
+    )
     .await?;
 
     page.goto(&env.url("/?tab=connected-accounts")).await?;
@@ -1059,6 +1065,10 @@ async fn the_page_of_an_older_mailbox_says_what_is_new() -> Result<()> {
     page.goto(&env.url("/?tab=connected-accounts")).await?;
     open("Old mail").click().await?;
     news.wait_for().await?;
+    page.locator("p.security-note")
+        .filter_has_text("Moving mail to the trash needs your click each time.")
+        .wait_for()
+        .await?;
     page.screenshots("account-news").await?;
     tokio::time::timeout(Duration::from_secs(10), heard.notified()).await?;
     // It stays to be read, and the server hears it once.

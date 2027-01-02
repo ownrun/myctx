@@ -460,11 +460,11 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_mail",
-        description = "Move mails in the mailbox: `archive`, or `unarchive` to where they were. After `unknown`, search first and do not repeat it.",
+        description = "Move mail. `delete` asks before trashing. Repeat with `request_id` for results. After `unknown`, search first.",
         annotations(
             title = "Manage Mail",
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = false,
             open_world_hint = true
         )
@@ -967,7 +967,7 @@ mod tests {
             .as_ref()
             .context("manage_mail annotations")?;
         assert_eq!(manage_mail_ann.read_only_hint, Some(false));
-        assert_eq!(manage_mail_ann.destructive_hint, Some(false));
+        assert_eq!(manage_mail_ann.destructive_hint, Some(true));
         assert_eq!(manage_mail_ann.idempotent_hint, Some(false));
         assert_eq!(manage_mail_ann.open_world_hint, Some(true));
 

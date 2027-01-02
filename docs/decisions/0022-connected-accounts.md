@@ -230,8 +230,8 @@ start the sync of a mailbox, and read a secret after the user allowed it. The re
    work.
 2. **Assistants see the accounts, and each account has Allow, Ask or Deny.** This is built. [Permissions](../permissions.md#use-connected-accounts) has
    the rules. If the user ends the limit of an assistant to some records, the settings count for it again.
-3. **Mail:** pull a whole thread, archive, delete, save a draft. All but deleting is built. myctx keeps the folder, ID, subject and sender of a
-   moved mail encrypted for 90 days, and the user can move it back for that long.
+3. **Mail:** pull a whole thread, archive, delete, save a draft. Deletion needs the check below before release. myctx keeps the folder, ID, subject and sender of a
+   moved mail encrypted for 90 days. The user can move archived mail back for that long.
 4. **Paperless:** upload and delete.
 5. **Send a mail.**
 6. **Save a new login.** First we check that the password manager lets myctx add one after the approval on the phone.
@@ -297,12 +297,12 @@ The names are a draft. Hiding an item, the test and the sync are left out here.
 - **The setting of an account is a column,** and a table has the assistants with a setting of their own.
 - **`myctx-connector-host` checks and prepares each action.** For an upload it reads the record with the rights of the assistant and hands over only the text or
   the file. It also searches the saved list of a password manager.
-- **For what only a mailbox can do, the host calls `myctx-connector-imap` directly,** also to delete and send mails later. What systems share is a trait.
+- **For what only a mailbox can do, the host calls `myctx-connector-imap` directly,** including moves to the trash and, later, sending. What systems share is a trait.
   [Decision 0021](0021-crate-layering.md#traits) says which. How Paperless uploads and deletes is decided with step 4. A password manager keeps its steps for
   the phone, as today.
 
-Tests will check each row of the table in [1.1](#11-what-a-connector-offers). In step 2 we also send mails with instructions to several assistants, to see which
-of them follow.
+Tests will check each row of the table in [1.1](#11-what-a-connector-offers). Before assistants can ask to delete or send mail, we still need to check how several assistants
+respond to instructions in fictional mails. The API tests check that the server waits for a click even when a mail asks it to skip that step.
 
 **Not part of this:** changing a login that exists, Gmail without IMAP, photos in Immich, files that stay in the other system, the original `.eml` of a mail, and
 imported threads that get new replies by themselves. Each needs a decision of its own. Older plans are in the history of

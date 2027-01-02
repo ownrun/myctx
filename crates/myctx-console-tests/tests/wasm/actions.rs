@@ -368,6 +368,10 @@ async fn archived_mails_move_back() -> Result<()> {
         mail("", MailChangeState::Failed, false),
         mail("Invoice", MailChangeState::Unknown, true),
     ];
+    // This archive succeeded but the mail has since gone to the mailbox trash.
+    let mut no_longer_archived = action(CallAction::ArchiveMail, Vec::new())?;
+    no_longer_archived.to = Some("Mail".to_string());
+    no_longer_archived.mails = vec![mail("Old offer", MailChangeState::Done, false)];
     let mut draft = action(CallAction::DraftMail, Vec::new())?;
     draft.to = Some("Mail".to_string());
     draft.mails = vec![ActionMailView {
@@ -389,7 +393,7 @@ async fn archived_mails_move_back() -> Result<()> {
             mails.for_each(|mail| mail.can_move_back = false);
         }
         std::future::ready(RouteAction::json(ActionsResponse {
-            actions: vec![action, draft.clone()],
+            actions: vec![action, no_longer_archived.clone(), draft.clone()],
             next_cursor: None,
         }))
     })
@@ -420,6 +424,14 @@ async fn archived_mails_move_back() -> Result<()> {
     ] {
         row.get_by_text(text).wait_for().await?;
     }
+    let old = page.locator(".action-row").filter_has_text("Old offer");
+    old.wait_for().await?;
+    assert_eq!(
+        old.get_by_role("button", Some(NameMatch::exact("Move back")))
+            .count()
+            .await?,
+        0
+    );
     let draft = page
         .locator(".action-row")
         .filter_has_text("Tried to save a draft in Mail");

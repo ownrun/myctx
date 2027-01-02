@@ -232,7 +232,7 @@ pub struct ConnectedAccountView {
     pub consecutive_errors: i16,
     pub last_error: Option<String>,
     pub assistant_access: AccountAccess,
-    /// Whether the person has seen that assistants can also change mails in it.
+    /// Whether the person has seen the current notice about what assistants can do.
     pub changes_explained: bool,
     /// Every assistant that can have a setting of its own. An app that cannot be identified is not here.
     pub assistants: Vec<AccountAssistantView>,

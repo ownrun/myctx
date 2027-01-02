@@ -20,7 +20,7 @@ use myctx_connector_host::sync::{
 };
 use myctx_connector_host::{ConnectedAccountError, Settings};
 use myctx_console_api::DeletedResponse;
-use myctx_console_api::access::MovedBackResponse;
+use myctx_console_api::access::{ApproveMailDeleteRequest, MovedBackResponse};
 use myctx_console_api::connected_accounts::{
     AccountAccessRequest, AccountAssistantView, AssistantAccountRequest, ConnectedAccountDraftView,
     ConnectedAccountEnvelope, ConnectedAccountToggleResponse, ConnectedAccountsListEnvelope,
@@ -31,6 +31,7 @@ use myctx_console_api::connected_accounts::{
 pub use myctx_console_api::connected_accounts::{
     ConnectedAccountDefaultsView, ConnectedAccountView,
 };
+use myctx_console_api::endpoint::EmptyJson;
 use myctx_console_api::endpoints;
 use myctx_database::connected_accounts::assistants::{
     AssistantSettings, assistant_settings, set_account_access, set_assistant_account,
@@ -39,7 +40,9 @@ use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta,
 };
 use myctx_database::connected_accounts::drafts::{ConnectedAccountDraft, DraftToken};
-use myctx_database::connected_accounts::mail_changes::explain_mail_changes;
+use myctx_database::connected_accounts::mail_changes::{
+    explain_account_changes, explain_mail_changes,
+};
 use myctx_database::{AuthUser, ServiceError};
 use myctx_identity::WebSessionUser;
 use myctx_types::{
@@ -57,12 +60,12 @@ use crate::connected_accounts::views::{feed_view, imported_view, preview_view};
 use crate::error::of_connected_account;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
-use crate::http::{ApiErr, ApiResult, api_error, api_json, parse_json, parse_uuid};
+use crate::http::{ApiErr, ApiResult, api_error, api_json, no_cache_json, parse_json, parse_uuid};
 use crate::session::Session;
 use crate::session::web_session_auth_user;
 
 /// Less than the limit of the route, so that the person gets an answer for each mail.
-const MOVE_BACK_TIME: Duration = Duration::from_secs(90);
+const MOVE_MAIL_TIME: Duration = Duration::from_secs(90);
 
 pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
     use axum::middleware;
@@ -103,6 +106,7 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
             endpoints::UNDISMISS_CONNECTED_ACCOUNT_ITEMS,
             post_api_undismiss_items,
         )
+        .on(endpoints::APPROVE_MAIL_DELETE, post_api_approve_mail_delete)
         .on(endpoints::MOVE_MAILS_BACK, post_api_move_back);
     let management = ConsoleRouter::new()
         .on(endpoints::TAKE_CONNECTED_ACCOUNT_DRAFT, get_api_draft)
@@ -128,6 +132,7 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
         )
         .on(endpoints::SET_ACCOUNT_ACCESS, put_api_account_access)
         .on(endpoints::EXPLAIN_MAIL_CHANGES, post_api_explain)
+        .on(endpoints::EXPLAIN_ACCOUNT_CHANGES, post_api_explain_account)
         .on(endpoints::SET_ASSISTANT_ACCOUNT, put_api_assistant_account)
         .on(endpoints::GET_PASSWORD_LIST, get_api_passwords);
     let guard = |routes: ConsoleRouter| {
@@ -417,6 +422,34 @@ async fn post_api_explain(
     saved_account(&state, &session, id).await
 }
 
+async fn post_api_explain_account(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let id = parse_uuid(&raw_id, "connected account")?;
+    explain_account_changes(&state.database, &session.caller(), id).await?;
+    saved_account(&state, &session, id).await
+}
+
+async fn post_api_approve_mail_delete(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+    payload: Result<Json<ApproveMailDeleteRequest>, JsonRejection>,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let id = parse_uuid(&raw_id, "request")?;
+    let ApproveMailDeleteRequest { seen, selected } = parse_json(payload)?;
+    if selected.is_empty() {
+        return Err(ServiceError::Invalid("Choose at least one mail to move.".into()).into());
+    }
+    let auth = web_session_auth_user(&session);
+    sync.approve_mail_delete(&auth, id, seen, &selected, MOVE_MAIL_TIME)
+        .await?;
+    Ok(no_cache_json(&EmptyJson {}))
+}
+
 async fn post_api_move_back(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
@@ -425,7 +458,7 @@ async fn post_api_move_back(
     let sync = require_sync(&state)?;
     let call = parse_uuid(&raw_id, "action")?;
     let auth = web_session_auth_user(&session);
-    let results = sync.move_back(&auth, call, MOVE_BACK_TIME).await?;
+    let results = sync.move_back(&auth, call, MOVE_MAIL_TIME).await?;
     let done = |one: &&ChangedMail| one.state == MailChangeState::Done;
     let moved = results.iter().filter(done).count();
     let errors: BTreeSet<_> = results

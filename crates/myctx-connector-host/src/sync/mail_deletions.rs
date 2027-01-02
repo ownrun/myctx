@@ -15,13 +15,14 @@ use myctx_database::connected_accounts::mail_deletions::{
 use myctx_database::connected_accounts::originals::{refuse_deleted, require_originals};
 use myctx_database::{AuthUser, Caller};
 use myctx_types::{
-    AuditReason, ConnectedAccountItem, ConnectedAccountUuid, MailChangeState, QuestionUuid,
-    Sha256Hex, SyncPart,
+    AuditReason, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, MailChangeState,
+    QuestionUuid, Sha256Hex, SyncPart,
 };
 use serde::Serialize;
 use tokio::time::Instant;
 use tracing::Instrument as _;
 
+use crate::accounts::get_user_connected_account;
 use crate::error::ConnectedAccountError;
 use crate::sync::ConnectedAccountSyncEngine;
 use crate::sync::item::name_item;
@@ -34,6 +35,12 @@ pub struct AskedMail {
     pub sender: String,
     pub subject: String,
     pub date: Option<Timestamp>,
+}
+
+pub struct AskedMailDelete {
+    pub connected_account: ConnectedAccountName,
+    pub seen: Sha256Hex,
+    pub mails: Vec<AskedMail>,
 }
 
 pub enum MailDelete {
@@ -116,6 +123,37 @@ impl ConnectedAccountSyncEngine {
         let asked =
             ask_mail_delete(&self.database, &caller, account.revision(), why, &mails).await?;
         Ok(MailDelete::Asked(asked))
+    }
+
+    /// The owner reviews the saved list. Opening the page never contacts the mail server.
+    pub(super) async fn mail_delete_view(
+        &self,
+        caller: &Caller,
+        id: QuestionUuid,
+    ) -> Result<Option<AskedMailDelete>, ConnectedAccountError> {
+        let Some(request) = open_mail_delete::<ItemRef>(&self.database, caller, id).await? else {
+            return Ok(None);
+        };
+        let Some(account) =
+            get_user_connected_account(&self.connections, caller, request.connected_account_id)
+                .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(AskedMailDelete {
+            connected_account: account.name,
+            seen: request.seen,
+            mails: request
+                .mails
+                .into_iter()
+                .map(|one| AskedMail {
+                    folder: one.mail.from,
+                    sender: one.mail.sender,
+                    subject: one.mail.subject,
+                    date: one.date,
+                })
+                .collect(),
+        }))
     }
 
     /// A repeated call with the question ID reads only the original answers, even when a move is uncertain.
