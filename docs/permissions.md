@@ -667,7 +667,7 @@ The automatic sync of a mailbox treats a move like one in a mail program. It can
 
 <a name="use-passwords"></a>
 
-**In a password manager that is set to Allow,** an assistant can find logins, cards, notes and personal details in the list. It sees names, web addresses, apps, usernames, folders, collections, the names of own fields and which secrets there are. It sees no secret there, but it can ask for one with `get_password`.
+**In a password manager that is set to Allow,** an assistant can find logins, cards, notes and personal details in the list. It can find a card by its kind. It sees names, web addresses, apps, usernames, folders, collections, the names of own fields and which secrets there are. It sees no secret there, but it can ask for one with `get_password`.
 
 | Rule | Enforced by |
 | --- | --- |

@@ -1,7 +1,7 @@
 //! The saved list of a password manager, and what an assistant may find in it.
 
 use jiff::Timestamp;
-use myctx_connector_api::{PasswordItem, PasswordList};
+use myctx_connector_api::{PasswordItem, PasswordItemKind, PasswordList};
 use myctx_database::access::assistant_action::AskedSecret;
 use myctx_database::connected_accounts::passwords::{SealedList, accounts_with_lists, saved_list};
 use myctx_database::{AuthUser, Caller};
@@ -55,7 +55,8 @@ fn fold(text: &str) -> String {
 /// Where an item belongs among those that have all words somewhere: first those with all of them in the name. `None` if
 /// a word is missing.
 fn rank(item: &PasswordItem, words: &[String]) -> Option<(bool, String)> {
-    let has_all = |text: &str| words.iter().all(|word| text.contains(word));
+    // "card" and "credit card" can stand for the kind. A search for "credit" alone still needs a text match.
+    let by_kind = item.kind == PasswordItemKind::Card && words.iter().any(|word| word == "CARD");
     let texts: Vec<&str> = [&item.name]
         .into_iter()
         .chain(&item.username)
@@ -65,9 +66,14 @@ fn rank(item: &PasswordItem, words: &[String]) -> Option<(bool, String)> {
         .map(String::as_str)
         .collect();
     // No word has a line break in it, so none matches across two texts.
-    has_all(&fold(&texts.join("\n"))).then(|| {
+    let text = fold(&texts.join("\n"));
+    let has_all = words
+        .iter()
+        .all(|word| text.contains(word) || (by_kind && matches!(word.as_str(), "CARD" | "CREDIT")));
+    has_all.then(|| {
         let name = fold(&item.name);
-        (!has_all(&name), name)
+        let name_first = words.iter().all(|word| name.contains(word));
+        (!name_first, name)
     })
 }
 
@@ -213,7 +219,6 @@ impl ConnectedAccountSyncEngine {
 
 #[cfg(test)]
 mod tests {
-    use myctx_connector_api::PasswordItemKind;
     use rstest::rstest;
     use uuid::Uuid;
 
@@ -236,6 +241,12 @@ mod tests {
 
     #[rstest]
     #[case::name_first("BANK", &["Bank", "Savings"])]
+    #[case::card_name_first("card", &["Work card", "Daily"])]
+    #[case::card_kind("CrEdit CARD", &["Daily"])]
+    #[case::kind_and_folder("travel card", &["Daily"])]
+    #[case::missing_word("card bank", &[])]
+    #[case::credit_alone("credit", &[])]
+    #[case::part_of_a_word("car", &["Work card"])]
     #[case::words_of_several_fields("savings alice", &["Savings"])]
     #[case::website("example.org", &["Water"])]
     #[case::folder("money", &["Bank", "Savings"])]
@@ -247,6 +258,18 @@ mod tests {
     fn finds_all_words(#[case] query: &str, #[case] expected: &[&str]) {
         let words: Vec<String> = query.split_whitespace().map(fold).collect();
         let mut found: Vec<_> = [
+            PasswordItem {
+                kind: PasswordItemKind::Card,
+                username: None,
+                websites: Vec::new(),
+                ..item("Daily", "", "", "Travel")
+            },
+            item(
+                "Work card",
+                "bob@example.com",
+                "https://shop.example.com",
+                "Shops",
+            ),
             item(
                 "Water",
                 "alice@example.com",
