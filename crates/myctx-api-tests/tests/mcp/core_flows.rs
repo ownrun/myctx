@@ -64,7 +64,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     let tools = json_arr(&list_rpc["result"], "tools")?;
     assert_eq!(
         tools.len(),
-        19,
+        18,
         "expected all unified MCP tools with connected accounts enabled"
     );
     let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
@@ -96,6 +96,13 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
             "missing MCP tool {expected}"
         );
     });
+
+    assert!(!tool_names.contains(&"create_upload_link"));
+    let upload = tools
+        .iter()
+        .find(|tool| tool["name"] == "upload_file")
+        .context("upload_file")?;
+    assert_eq!(upload["inputSchema"]["required"], json!(["reason"]));
 
     // 3.1 orient
     let orient_out = env.tool_ok(alice_jwt, "orient", json!({})).await?;
@@ -439,7 +446,7 @@ pub async fn moving_a_sensitive_document(
     assert!(withheld.get("text").is_none(), "{withheld}");
     env.tool_err(
         kid_jwt,
-        "create_upload_link",
+        "upload_file",
         json!({ "reason": "test", "document_id": document_id }),
         "INSUFFICIENT_SCOPE",
     )
@@ -472,7 +479,7 @@ pub async fn file_transfers(
     let upload_link = env
         .tool_ok(
             alice_jwt,
-            "create_upload_link",
+            "upload_file",
             json!({
                 "document_id": priv_document_id,
                 "text": "Bio page scan",
@@ -728,7 +735,7 @@ pub async fn file_transfers(
     let ul2 = env
         .tool_ok(
             alice_jwt,
-            "create_upload_link",
+            "upload_file",
             json!({ "reason": "test", "document_id": priv_document_id }),
         )
         .await?;

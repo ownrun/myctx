@@ -5,7 +5,7 @@ use myctx_database::ServiceError;
 use myctx_transfers::TransferError;
 use myctx_types::BlobError;
 
-pub(crate) use crate::tools::transfers::uploads::{create_upload_link, upload_file};
+pub(crate) use crate::tools::transfers::uploads::upload_file;
 
 /// What an assistant hears if the store of the contents failed.
 pub(super) fn of_store(err: BlobError) -> ServiceError {

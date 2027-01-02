@@ -102,7 +102,7 @@
 - **A sign-out also ends the session if your groups have to be checked again.** Before, it only removed the cookie, and had no entry in the log.
 - **If the main key is missing, the setup says so and makes no new one** while the database has a key. See [what to do](docs/operations/secrets.md#main-key-is-missing).
 - **A file now has the same versions as a document.** Every saved change of its name, description, tags, dates or contents makes a version. Going back to a version brings all of them back, and the console shows what each version changed. A version with the same contents stores, reads and embeds nothing again. See [replace or restore a file](docs/using.md#replace-or-restore-a-file).
-- **A new file takes a title, description, tags, dates and search aliases right away**, in the console, in `upload_file` and in `create_upload_link`. The description can be long and have several lines, as it could when you edited it.
+- **A new file takes a title, description, tags, dates and search aliases right away**, in the console and in `upload_file`, also with a link. The description can be long and have several lines, as it could when you edited it.
 - **Files count in the limits like documents.** `documents` in `[quotas]` counts both, and `content_bytes` also counts the names and descriptions of files. The same contents in several versions of a file count only once in `file_bytes`, so going back to an earlier version needs no more of `file_bytes`. The name and description that are current then count in `content_bytes`. [Check your limits](#upgrade-from-v020) before you upgrade.
 - Replacing a file with the same contents and the same type changes nothing, and makes no version.
 - **If you take a person or a circle out of semantic search, the worker stops sending a long text at the next request.** Before, up to seven more requests with parts of this text could still go to the encoder. The same happened if you ended this only for files, or moved a file to a space without it.
@@ -474,6 +474,7 @@ Everything here is about apps that call the MCP tools, and about saved prompts. 
 | `search_documents`, `search_files` | `search`. `kind` is `document` or `file` |
 | `get_document`, `get_file` | `get_record` |
 | `save_document` | `save_record` |
+| `create_upload_link` | [`upload_file`](docs/tools.md#upload_file) without `filename`, `mime_type`, `content_text` or `content_base64`. The old name is refused |
 | `manage_document` | `manage_record`. For `move_space` see below |
 | `manage_document_access` | `manage_record_access` |
 | `manage_document_links` | `manage_record_links` |

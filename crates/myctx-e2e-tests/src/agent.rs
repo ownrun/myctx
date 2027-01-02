@@ -129,9 +129,14 @@ pub(crate) fn cookies(response: &Response) -> Result<String> {
 /// Upload a text file through a link and attach it to the document. Returns the ID of the file.
 pub async fn upload(agent: &Agent, document: &Value, name: &str, contents: &str) -> Result<Value> {
     let link = json!({"document_id": document, "reason": "test"});
-    let link = agent.call("create_upload_link", link).await?;
+    let link = agent.call("upload_file", link).await?;
+    put_file(&link, name, contents).await
+}
+
+/// Send the file to a link from either version of the server.
+pub async fn put_file(link: &Value, name: &str, contents: &str) -> Result<Value> {
     let request = Client::new()
-        .put(text(&link, "raw_upload_url")?)
+        .put(text(link, "raw_upload_url")?)
         .header("x-filename", name)
         .header(header::CONTENT_TYPE, "text/plain")
         .body(contents.to_owned());

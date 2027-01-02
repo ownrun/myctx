@@ -115,6 +115,36 @@ async fn an_uploaded_file_can_be_searched_and_downloaded(
 
 #[rstest]
 #[tokio::test]
+async fn an_agent_can_send_and_replace_a_small_file(#[future] stack: Result<Stack>) -> Result<()> {
+    let _stack = stack.await?;
+    let agent = Agent::connect(ALICE, &["vault:read", "vault:write"]).await?;
+    let incomplete = json!({"filename": "list.txt", "reason": "test"});
+    assert_eq!(
+        agent.call_refused("upload_file", incomplete).await?,
+        "INVALID_INPUT"
+    );
+    let first = json!({"filename": "list.txt", "content_text": "Rope", "reason": "test"});
+    let saved = agent.call("upload_file", first).await?;
+    let file = &saved["id"];
+    assert_eq!(download(&agent, file).await?, "Rope");
+
+    let next = json!({
+        "filename": "list.txt", "content_text": "Rope and twine", "reason": "test",
+        "replace_file_id": file, "expected_revision": saved["revision"]
+    });
+    let replaced = agent.call("upload_file", next.clone()).await?;
+    assert_eq!(replaced["id"], *file);
+    assert_eq!(replaced["version"], 2);
+    assert_eq!(
+        agent.call_refused("upload_file", next).await?,
+        "VERSION_CONFLICT"
+    );
+    assert_eq!(download(&agent, file).await?, "Rope and twine");
+    Ok(())
+}
+
+#[rstest]
+#[tokio::test]
 async fn a_file_on_a_shared_document_stays_private_until_it_is_shared_too(
     #[future] stack: Result<Stack>,
 ) -> Result<()> {
