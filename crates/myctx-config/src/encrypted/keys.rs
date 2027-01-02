@@ -106,7 +106,9 @@ impl Sources {
 }
 
 pub(crate) fn key_files(text: &str) -> Result<Vec<PathBuf>> {
-    parse_toml::<Sources>(text)?.check_disk()
+    parse_toml::<Sources>(text)
+        .context("failed to parse configuration")?
+        .check_disk()
 }
 
 impl ConfigToml {

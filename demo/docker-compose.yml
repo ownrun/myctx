@@ -31,16 +31,7 @@ services:
       POSTGRES_PASSWORD: *postgres-password
       CONTEXT_OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:-demo-only-context-password}
       MYCTX_MCP_PASSWORD: ${MYCTX_MCP_PASSWORD:-demo-only-myctx-mcp-password}
-      # Turns on sensitive notes. Both keys are public.
-      MYCTX_MAIN_KEY: &main-key ${MYCTX_MAIN_KEY:-AGE-SECRET-KEY-PQ-1FMHPEMQ9USLUM3N30HH7VHXLMZNN4MUHGZD2UKMWQSEKXET3YP4QLNR4FV}
-      MYCTX_RESTORE_RECIPIENT: ${MYCTX_RESTORE_RECIPIENT:-age1pq1gcw2x6jj5kz6vu8v39e8g57fgyczqzaqdnmwj9dv7a2c0xuxgmu2unuhz5dgjshur2rwzx6z6jp2gc82crnq2tp8skarvfyt6cmrutvtrhcpwpq88d8qpgr2aca2e09fx856pvd36mz764ggd2mc43g5dp7njtc3r3w9489cwuj94dut4eaakj4w2yhp0dj57szphajf8dxdpn587pk5p4nshhgfuyp2frhgdvfpzc3qag62g6vmusyxxnjlvr56dyrh5a2y322eq58y3ngjqahl4nz39qgg7k3903r8s304qyg39wcf0rxv86gt3fqyp9j5495thqljnadqcannf8zzsnze9n8ds594225rkayzv0835vegxukd2qvjf8r7cm6cs7z5jepd4tvwj9uuacgkjx2h3mr9g4r8g2c5e99d2e68mj2yhyr6tfsmxpuyvd5fzkyuqmcuayw8htdwzc6fngq9cddd8ws2wjfyptx2eph86j0ka7pc3ugef6kmyvmf9gsh5xm5j7282u28rq4gqlrhfzkvspdnufwfyr4ufjyvt3jdj8uzszmhyjju80nmm4jenryg0fkgkdjl5ychwz55zkh8ynp4yw7pkh9z5d2sapnhyg3c23j2fwnt9w4gcemqv72g8wpj5cpm08dhueyusj53daavfsdf0t8ct35ysdly6g9z2lv3d9759dulkf4z64hgyw2vajjudshs4v8qz7m9t2pm8xf7zgnm6g4626un5t54lfus0xs8umjxg6kvr55rkf6mjf7c0u555egpsykhyxz6z04lxsj7tw7wwggpzk9gdcm5pzpswgzj9ac2sh6xwwjfq7anj3wtxs8w7ky8akyn0n9fvkhsz6m9jkl5j2xz4av3j65fne7wg9n8jkacl9c53ktru32fh5gkx5aryz8t4yywn39e2v32sqmrwdchwwfclatd97r6qk74d2mqv3mca9slswgr9j49v4zvvzpqxjcn2crn0uy4uctxddqqg42lrxz67uxflkyha86fdkrkeqcacve27v98zfasd8t5aep6y8p0t3mtwxgy9d6aed2z0wc406fcpvuj9gg94pavy7nfms95tzlm0sg60qgvpvmw8wtxfxsnp8g3tdqazplgv9makakt8uekcrjn5xgsv59akqja0ctg93mthee6t8zwv3zh8snmeew88wfqp4v3kxzhpvlkjyucez94gw9jxjxns483ukjlkzkd7cwxlcdksq9gszyw9gq9944admznhum5xy8wsa06sunvxxjwp0cuwj2xhrnpk5wyqah0ufff9c4g2fyvw9al2ertg6w402n7rkkpxcuqrkv4z40wrgexmwuwj2cg5gy24wqrj2352y8k4ad078pf6uwr9j7840yy6v6pwu5973dvszkf50n80x242p3rj5r2qxyfdmr5p24f25h6n3pdsyp2s7fp6skm2l29kmq2a9uc7sz3jzg2pxjyx38ywggqzc8lkmyfrug8ec5x3qfed9g3vvgyl3e5edpcy3z4hn4gcjchpzrpg69ed79g530qfx9pgskq5qs2wunxyh6xn7vm2sr82u5rspke4gapsgtk679vg702w39ltdh4w5xtfr3p3j8ndr44kgmmmv4ml2nchaemcjzm45rqe08y7f778q47m66clt255p0z38ldq4ldrv9cwvg82nuhtfg6krjqj4ufyq48zycf7f7zxw3k2x5w0we7lapwz03stxyy2c59w5fnuxx28fn8nagthzs98ynghf9q03jv6f56xz52h2usnqr45cspzk0z5zjxhg42f69xnhpq9yqqwjm3t3jnjuekkgks7trlqlslschu07agy7893yrrux20kq3nshv2genkdxpmylfeveupwuhrf5f3yzs5vkv95z4je9c9rm3lqrc5wwzv0y0g50sc}
     command: ["db", "bootstrap", "--host", "postgres"]
-
-  admin:
-    <<: *myctx
-    profiles: [admin]
-    environment:
-      MYCTX_DATABASE_URL: postgresql://myctx_owner:${CONTEXT_OWNER_PASSWORD:-demo-only-context-password}@postgres:5432/context
 
   rauthy:
     image: ghcr.io/sebadob/rauthy:0.38.5
@@ -82,14 +73,15 @@ services:
     ports:
       - "127.0.0.1:8090:8090"
     environment:
-      MYCTX_MAIN_KEY: *main-key
       RUST_LOG: info,myctx=info,myctx_web_server::auth=debug,sqlx=warn
-      MYCTX_CONFIG_TOML: |
+      MYCTX_CONFIG_TOML: &demo-config |
         # myctx configuration in external-AS (RFC 9728 Resource Server) mode backed by Rauthy
         # with group-gated JIT peer provisioning and scoped PostgreSQL 18 RLS.
         # LOCAL DEVELOPMENT ONLY: plain HTTP on http://localhost:8090.
 
         [server]
+        # Public test value for the optional sensitive notes exercise.
+        database_key = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
         db_url = "postgresql://myctx_runtime:${MYCTX_MCP_PASSWORD:-demo-only-myctx-mcp-password}@postgres:5432/context"
         bind_addr = "0.0.0.0:8090"
         public_base_url = "http://localhost:8090"
@@ -129,6 +121,13 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+
+  admin:
+    <<: *myctx
+    profiles: [admin]
+    environment:
+      MYCTX_CONFIG_TOML: *demo-config
+      MYCTX_DATABASE_URL: postgresql://myctx_owner:${CONTEXT_OWNER_PASSWORD:-demo-only-context-password}@postgres:5432/context
 
 volumes:
   pgdata:

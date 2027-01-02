@@ -98,7 +98,7 @@ RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 COPY --from=builder /out/bin/ /usr/local/bin/
 COPY --from=builder --chown=65532:65532 /var/lib/myctx /var/lib/myctx
-# For the volume in which the setup makes the main key. A new volume gets the owner of this folder.
+# For the private volume that can hold the database key. A new volume gets the owner of this folder.
 COPY --from=builder --chown=65532:65532 /var/lib/myctx-keys /var/lib/myctx-keys
 COPY crates/myctx-connector-bitwarden/NOTICE /usr/share/doc/myctx/NOTICE
 

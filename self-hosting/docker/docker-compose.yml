@@ -29,14 +29,9 @@ services:
     profiles: [admin]
     environment:
       MYCTX_DATABASE_URL_FILE: /etc/myctx/owner_url
-      # `db migrate` makes the main key in the file. A key that you set in .env counts before it.
-      MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
-      MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
-      # Turns on sensitive records.
-      MYCTX_RESTORE_RECIPIENT: ${MYCTX_RESTORE_RECIPIENT:-}
     volumes:
       - myctx_keys:/var/lib/myctx-keys
-    # Without the volume, a new main key would be gone with the container. So making one must fail then.
+    # The setup job can write a database key only on the persistent volume.
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid
@@ -58,8 +53,6 @@ services:
       - "127.0.0.1:8090:8090"
     environment:
       MYCTX_CONFIG: /etc/myctx/config.toml
-      MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
-      MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
       RUST_LOG: info,myctx=info,sqlx=warn
     volumes:
       - ./config.toml:/etc/myctx/config.toml:ro
@@ -88,7 +81,7 @@ services:
 volumes:
   pgdata:
   myctx_state:
-  # Only the main key. Never put it into the backup of the others.
+  # Keep copies of private keys apart from backups of pgdata and myctx_state.
   myctx_keys:
 
 secrets:

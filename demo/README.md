@@ -126,6 +126,14 @@ To test revocation, open **Studio access** as `demo@localhost` in the [web conso
 
 ### 2.3 Allow one of two sensitive notes (optional)
 
+After the first start, prove the copy of the demo database key and restart. This test key is public. Use it only with the fictional demo data.
+
+```sh
+printf '%s\n' 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=' |
+  docker compose run --rm -T admin db key prove --database-key-file /dev/stdin
+docker compose restart myctx
+```
+
 Ask your agent to save two sensitive notes with made-up text.
 
 > Save two private notes in myctx and mark them as sensitive. "Home Wi-Fi": The password is DEMO-maple-42. "Router": The PIN is DEMO-private.
