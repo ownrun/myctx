@@ -403,6 +403,14 @@ async fn backup_manifest_validates_identities_and_escapes_restic_excludes() -> R
     let outside =
         build_backup_manifest_with_env(&cfg_path, &[("MYCTX_MAIN_KEY_FILE", &sibling_id_s)])?;
     assert!(outside.restic_excludes.contains(&sibling_id_s));
+    assert!(
+        outside.restic_excludes.contains(
+            &sibling_id
+                .with_file_name("database_key")
+                .display()
+                .to_string()
+        )
+    );
 
     // 3c. Symlink loop as identity file fails closed.
     let loop_a = sibling_keys_dir.join("loop-a.key");

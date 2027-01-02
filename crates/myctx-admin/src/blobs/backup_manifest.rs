@@ -335,7 +335,7 @@ pub fn build_backup_manifest_with_env(
             abs_config_path.display()
         )
     })?;
-    let (files, mut key_files) = Config::backup_settings(&toml_str).with_context(|| {
+    let (files, key_files) = Config::backup_settings(&toml_str).with_context(|| {
         format!(
             "backup-manifest: failed validating [files] in {}",
             abs_config_path.display()
@@ -381,24 +381,30 @@ pub fn build_backup_manifest_with_env(
     // Validate all configured private age identity file env vars and check fail-closed containment
     // against every backup path (both lexical and physical/symlink-resolved).
     let mut identity_entries: Vec<(&str, PathBuf, PathBuf)> = Vec::new();
-    if let Some((_, old)) = env_vars
+    let sibling = env_vars
         .iter()
         .find(|(name, path)| *name == "MYCTX_MAIN_KEY_FILE" && !path.trim().is_empty())
-    {
-        key_files.push(Path::new(old.trim()).with_file_name("database_key"));
-    }
-    key_files.iter().try_for_each(|path| {
-        let name = "key file in config.toml";
-        let raw = path.to_str().context("key file path must be UTF-8")?;
-        let normalized = normalize_abs_path_strict(raw, name)?;
-        let physical = resolve_physical_path(&normalized)?;
-        anyhow::ensure!(
-            physical != Path::new("/"),
-            "a key must not resolve to the root folder"
-        );
-        identity_entries.push((name, normalized, physical));
-        anyhow::Ok(())
-    })?;
+        .map(|(_, old)| {
+            (
+                "database_key beside MYCTX_MAIN_KEY_FILE",
+                Path::new(old.trim()).with_file_name("database_key"),
+            )
+        });
+    key_files
+        .into_iter()
+        .map(|path| ("key file in config.toml", path))
+        .chain(sibling)
+        .try_for_each(|(name, path)| {
+            let raw = path.to_str().context("key file path must be UTF-8")?;
+            let normalized = normalize_abs_path_strict(raw, name)?;
+            let physical = resolve_physical_path(&normalized)?;
+            anyhow::ensure!(
+                physical != Path::new("/"),
+                "a key must not resolve to the root folder"
+            );
+            identity_entries.push((name, normalized, physical));
+            anyhow::Ok(())
+        })?;
     env_vars.iter().try_for_each(|&(var_name, raw_val)| {
         if var_name != "--key-file" && !is_identity_file_env_var(var_name) {
             return anyhow::Ok(());
@@ -443,7 +449,7 @@ pub fn build_backup_manifest_with_env(
         identity_entries.iter().try_for_each(|(var_name, norm_id, phys_id)| {
             if norm_id.starts_with(&norm_bp) || phys_id.starts_with(&phys_bp) {
                 anyhow::bail!(
-                    "backup-manifest: refusing to back up path containing private age identity file ({var_name}={}): {}",
+                    "backup-manifest: refusing to back up path containing a private key ({var_name}={}): {}",
                     norm_id.display(),
                     norm_bp.display()
                 );
