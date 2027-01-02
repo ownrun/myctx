@@ -42,6 +42,7 @@ pub enum TrashCheck {
 #[derive(Debug, Clone)]
 pub struct PlannedMove {
     action: MoveAction,
+    is_gmail: bool,
     /// Where the mail is now.
     pub item: ItemRef,
     pub from: SyncPart,
@@ -182,6 +183,7 @@ impl MailConnector {
 fn mail_move(plan: &PlannedMove) -> Result<MailMove, ConnectorError> {
     Ok(MailMove {
         action: plan.action,
+        is_gmail: plan.is_gmail,
         place: plan.item.read()?,
         to: folder_of(&plan.to)?,
         stays: plan.stays,
@@ -198,6 +200,7 @@ fn moved_item(before: &ItemRef, place: ImapMessageFetchRef) -> Option<ItemRef> {
 }
 
 struct LocatedMail {
+    is_gmail: bool,
     item: ItemRef,
     preview: Preview,
     message_id: Option<String>,
@@ -211,6 +214,7 @@ impl LocatedMail {
         Ok(MailToMove {
             plan: PlannedMove {
                 action,
+                is_gmail: self.is_gmail,
                 item: self.item,
                 from: self.preview.folder.clone().ok_or_else(unreadable)?,
                 to: to.as_part().map_err(ValidationError::from)?,
@@ -230,6 +234,7 @@ fn read_mail(
     let place = found.mail.place.clone();
     let message = thread_message(id, found.mail, max_file_bytes)?.ok_or_else(unreadable)?;
     Ok(LocatedMail {
+        is_gmail: found.is_gmail,
         // With the key also for a mail without an ID, because myctx finds the earlier move by it.
         item: ItemRef::of(&MailItem::new(place, Some(&message.preview.key)))?,
         preview: message.preview,
@@ -260,12 +265,11 @@ fn check_trash(
         // A list can omit the import key. If present, it must still name this mail.
         let bare = ItemRef::of(place)?;
         let identity = place.clone();
-        let is_gmail = one.is_gmail;
         let mut mail = read_mail(id, one, max_file_bytes)?;
         if *item != bare && *item != mail.item {
             return Err(ConnectorError::NotFound);
         }
-        if !seen.insert(identity) || (is_gmail && !labels.insert(mail.preview.key.clone())) {
+        if !seen.insert(identity) || (mail.is_gmail && !labels.insert(mail.preview.key.clone())) {
             return Err(ConnectorError::Invalid(
                 "This mail is in `items` twice.".to_owned(),
             ));

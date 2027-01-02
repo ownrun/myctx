@@ -13,6 +13,7 @@ struct FakeMail {
     /// Empty for a mail without one.
     id: &'static str,
     deleted: bool,
+    gmail: &'static str,
 }
 
 struct FakeFolder {
@@ -49,6 +50,7 @@ fn mail(uid: u32, id: &'static str) -> FakeMail {
         uid,
         id,
         deleted: false,
+        gmail: r"FLAGS () X-GM-LABELS (\Inbox)",
     }
 }
 
@@ -223,6 +225,9 @@ type Task = JoinHandle<Result<(FakeServer, Vec<String>)>>;
 impl FakeMail {
     fn answer(&self, command: &str) -> String {
         let Self { uid, id, .. } = self;
+        if command.ends_with("(UID FLAGS X-GM-LABELS)") {
+            return format!("* 1 FETCH (UID {uid} {})\r\n", self.gmail);
+        }
         let id = match *id {
             "" => String::new(),
             id => format!("Message-ID: <{id}>\r\n"),
@@ -508,6 +513,7 @@ async fn moved_as(
         .map(|(from, uid, to, stays)| {
             Ok(MailMove {
                 action,
+                is_gmail: server.capabilities.contains("X-GM-EXT-1"),
                 place: place(from, *uid)?,
                 to: ImapFolder::try_new(*to)?,
                 stays: *stays,
@@ -758,6 +764,50 @@ async fn trash_lookup_recognizes_gmail_labels() -> Result<()> {
     assert_eq!(mails.len(), 2);
     assert!(mails.iter().all(|one| one.is_gmail));
     assert_eq!(mails[0].message_id, mails[1].message_id);
+    Ok(())
+}
+
+#[rstest]
+#[case::folder(r"\Drafts", r"FLAGS () X-GM-LABELS (\Inbox)")]
+#[case::label("", r"FLAGS () X-GM-LABELS (\Inbox \Drafts)")]
+#[case::draft("", r"FLAGS () X-GM-LABELS (\Draft)")]
+#[case::flag("", r"FLAGS (\Draft) X-GM-LABELS (\Inbox)")]
+#[case::no_flags("", r"X-GM-LABELS (\Inbox)")]
+#[case::no_labels("", "FLAGS ()")]
+#[tokio::test]
+async fn gmail_drafts_are_refused_even_under_another_label_or_after_approval(
+    #[case] uses: &'static str,
+    #[case] metadata: &'static str,
+) -> Result<()> {
+    let changed = || {
+        let mut mailbox = server(GMAIL, r"\Trash");
+        mailbox.folders[1].uses = uses;
+        mailbox.folders[1].mails[0].gmail = metadata;
+        mailbox
+    };
+    let item = wanted("School", 5)?;
+    let refused = plan(changed(), MoveAction::Delete, item.clone()).await?;
+    assert!(refused.contains("Gmail may discard a draft"), "{refused}");
+
+    // Even a mail which was safe during the lookup must pass a fresh check on the writing connection.
+    let safe = plan(server(GMAIL, r"\Trash"), MoveAction::Delete, item).await?;
+    assert_eq!(safe, "School 5 to Old mails");
+    let moves = [("School", 5, "Old mails", false)];
+    let (results, after, commands) = moved_as(changed(), MoveAction::Delete, &moves).await?;
+    assert_eq!(results, ["failed"]);
+    assert_eq!(after.uids("School"), [5]);
+    assert!(commands.is_empty(), "{commands:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_gmail_move_checks_draft_status_for_each_uid() -> Result<()> {
+    let mut mailbox = server(GMAIL, r"\Trash");
+    mailbox.folders[0].mails[1].gmail = r"FLAGS (\Draft) X-GM-LABELS (\Inbox)";
+    let (results, after, commands) = moved_as(mailbox, MoveAction::Delete, &[ONE, TWO]).await?;
+    assert_eq!(results, ["done Old mails 71", "failed"]);
+    assert_eq!(after.uids("INBOX"), [2]);
+    assert_eq!(commands, [r#"UID MOVE 1 "Old mails""#]);
     Ok(())
 }
 

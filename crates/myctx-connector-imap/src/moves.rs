@@ -4,14 +4,14 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use async_imap::imap_proto::rfc4315::UidSetMember;
-use async_imap::imap_proto::{MailboxDatum, Response, ResponseCode};
+use async_imap::imap_proto::{AttributeValue, MailboxDatum, Response, ResponseCode};
 use myctx_connector_api::{ConnectorError, Reason};
 use myctx_email::Headers;
 use myctx_types::{ImapFolder, MoveAction};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 
-use crate::fetch::{MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS};
+use crate::fetch::{MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS, format_uid_seq_set};
 use crate::place::{ImapMessageFetchRef, ImapUid, ImapUidValidity};
 use crate::search::encode_imap_search_string;
 use crate::session::{
@@ -56,6 +56,8 @@ pub struct MovableMail {
 #[derive(Debug, Clone)]
 pub struct MailMove {
     pub action: MoveAction,
+    /// Do not skip the label check if the writing connection loses the Gmail extension.
+    pub is_gmail: bool,
     pub place: ImapMessageFetchRef,
     pub to: ImapFolder,
     pub stays: bool,
@@ -138,6 +140,58 @@ pub(crate) async fn find_to_move<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
     Ok(found)
 }
 
+fn unsafe_draft() -> ConnectorError {
+    ConnectorError::Invalid(
+        "Gmail may discard a draft for good. Leave out drafts and mails whose draft status could not be checked.".to_owned(),
+    )
+}
+
+// Gmail exposes the same mail under several labels. Its current folder alone cannot rule out a draft.
+// Require one complete response for each UID. Never take a missing flag list as an empty one.
+async fn gmail_allows_trash<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    session: &mut async_imap::Session<S>,
+    uids: &[ImapUid],
+) -> Result<bool, Failed> {
+    let set = format_uid_seq_set(uids);
+    let command = format!("UID FETCH {set} (UID FLAGS X-GM-LABELS)");
+    let answers = run(session, &command, |response| {
+        let Response::Fetch(_, values) = response else {
+            return None;
+        };
+        let mut uid = None;
+        let mut flags = false;
+        let mut labels = false;
+        let mut draft = false;
+        for value in values {
+            match value {
+                AttributeValue::Uid(number) => uid = ImapUid::new(*number),
+                AttributeValue::Flags(names) => {
+                    flags = true;
+                    draft |= names
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(r"\Draft"));
+                }
+                AttributeValue::GmailLabels(names) => {
+                    labels = true;
+                    draft |= names.iter().any(|name| {
+                        name.eq_ignore_ascii_case(r"\Draft")
+                            || name.eq_ignore_ascii_case(r"\Drafts")
+                    });
+                }
+                _ => {}
+            }
+        }
+        uid.filter(|id| uids.contains(id))
+            .map(|id| (id, flags && labels && !draft))
+    })
+    .await?;
+    let mut checked = HashSet::new();
+    Ok(answers
+        .into_iter()
+        .all(|(id, safe)| safe && checked.insert(id))
+        && uids.iter().all(|id| checked.contains(id)))
+}
+
 /// Never guess a name. A server can advertise several trash folders, for example in shared mailboxes.
 fn trash(folders: &[(String, Vec<FolderUse>)], can_move: bool) -> Option<ImapFolder> {
     let mut marked = folders
@@ -213,7 +267,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
                     places.filter(|one| one.folder == *folder && one.uidvalidity == *uidvalidity);
                 let uids: Vec<_> = same.map(|one| one.uid).collect();
                 match self.open(folder).await {
-                    Ok(actual) if actual == *uidvalidity => self.fetch_headers(&uids).await?,
+                    Ok(actual) if actual == *uidvalidity => {
+                        if request.action == MoveAction::Delete && self.can.is_gmail {
+                            let uses = self.folders.get(folder.as_str());
+                            if uses.is_some_and(|uses| uses.contains(&FolderUse::Drafts))
+                                || !gmail_allows_trash(self.session, &uids).await?
+                            {
+                                return Err(unsafe_draft());
+                            }
+                        }
+                        self.fetch_headers(&uids).await?;
+                    }
                     // Then these mails are not found.
                     Ok(_) | Err(Failed::Refused(_)) => {}
                     Err(broken) => return Err(broken.into()),
@@ -524,8 +588,15 @@ pub(crate) async fn move_mails<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
                 let Some(folder) = trash(&folders, can_move) else {
                     return moves.iter().map(|_| trash_changed()).collect();
                 };
+                let is_gmail = capabilities.has_str("X-GM-EXT-1");
                 if moves.iter().any(|one| {
                     one.action != MoveAction::Delete
+                        || one.is_gmail != is_gmail
+                        || is_gmail
+                            && folders.iter().any(|(name, uses)| {
+                                name == one.place.folder.as_str()
+                                    && uses.contains(&FolderUse::Drafts)
+                            })
                         || one.stays
                         || one.to != folder
                         || one.place.folder == folder
@@ -636,6 +707,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Mover<'_, S> {
             Ok(to) => to,
             Err(error) => return Ok(MailMoved::Failed(error)),
         };
+        if one.action == MoveAction::Delete && one.is_gmail {
+            let check = gmail_allows_trash(self.session, std::slice::from_ref(uid));
+            match timeout_at(self.deadline, check).await {
+                Ok(Ok(true)) => {}
+                Ok(Ok(false) | Err(Failed::Refused(_))) => {
+                    return Ok(MailMoved::Failed(unsafe_draft()));
+                }
+                Ok(Err(Failed::Broken(_))) | Err(_) => return Err(Broken::Before),
+            }
+        }
         if self.can_move && !one.stays {
             return Ok(match self.send(&format!("UID MOVE {uid} {to}")).await? {
                 // Without `UIDPLUS` there is no better sign. With it, another mail can be the one that is gone.

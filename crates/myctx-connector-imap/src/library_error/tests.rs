@@ -178,6 +178,7 @@ async fn looking_for_a_mail_names_no_other(#[case] breaks_at: &'static str) -> R
 #[tokio::test]
 async fn a_move_logs_no_mail(#[case] breaks_at: &'static str) -> Result<()> {
     let moves = [MailMove {
+        is_gmail: false,
         place: ImapMessageFetchRef::try_new("INBOX", 1, 42)?,
         to: ImapFolder::try_new("Archive")?,
         action: myctx_types::MoveAction::Archive,
