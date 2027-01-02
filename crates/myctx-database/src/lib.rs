@@ -9,13 +9,14 @@
 //!
 //! A [`Caller`] says who asks, and a [`ServiceError`] why it was refused.
 //!
-//! There are two values to call the functions of the topics with. Web addresses and tools have a [`Database`], whose
-//! functions check everything themselves. Only what `myctx-server` starts has [`DbPools`](db::DbPools), because those
-//! functions trust their caller.
+//! Web addresses and tools have a [`Database`], whose functions check everything themselves. Only what
+//! `myctx-server` starts has [`DbPools`](db::DbPools), because those functions trust their caller.
+//! The worker uses [`Maintenance`](maintenance::Maintenance) for clean-up. `myctx-admin` also uses it
+//! for file moves and backups.
 //!
-//! It also turns the rows and errors of PostgreSQL into our types. `myctx-admin` uses this part, the address of
+//! This crate also turns the rows and errors of PostgreSQL into our types. `myctx-admin` uses this part, the address of
 //! the database, how [`records::texts`] reads encrypted columns, the [`TokenHash`] of an invitation, and the name of the
-//! lock of an upload in parts. It also uses [`maintenance`] for clean-up, file moves and backups.
+//! lock of an upload in parts. It checks the [maintenance claim](maintenance::lock) in its own transactions.
 //!
 //! It logs what the answer to an error of PostgreSQL leaves out: that the database is down, which column cannot be
 //! read, or an error that has no answer of its own. It also logs the cause that a [`ServiceError`] hides, a failure to

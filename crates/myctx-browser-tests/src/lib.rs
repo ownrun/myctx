@@ -2,4 +2,4 @@
 //!
 //! Never knows: How the browser control protocol works.
 //!
-//! `myctx-console-tests` controls the browser and also tests it with a fake server.
+//! `myctx-console-tests` controls the browser and tests the console with a fake server.

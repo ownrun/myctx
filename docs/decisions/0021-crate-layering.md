@@ -105,7 +105,7 @@ flowchart TB
 
 A crate may only use layers below its own. In the same layer it may only follow the arrows, also over
 several steps. The arrows between layers show the main path.
-Crates used only for tests are outside these layers. [Section 2.7](#27-settings-errors-and-tests) says what they can use.
+Crates used only for tests are outside these layers.
 The web app is a program of its own. It shares only layer 0 with the server
 and talks to it over HTTP. The server contains its finished files and sends them to the browser.
 
@@ -168,7 +168,7 @@ Each promise needs only the crates in the last column, not the whole code.
 | The server makes a change for an assistant with the rights of the person only if the person allowed that change | One private function has these rights. It is alone in its file, and it always undoes what it tries. The click of the person makes the change, in the transaction that answers the request. PostgreSQL lets only the console answer. A file that makes a `Caller` needs an exception from Clippy, and a test refuses one that covers more than one function or statement | `changes/attempt.rs` in `myctx-database`, `context.answer_request` in `10_approvals.sql`, a search for `clippy::disallowed_methods` |
 | All queries that answer a request are in one place | No other crate that does this can use `sqlx`. At the start, `myctx-schema` also checks the version and the rights, and opens the data key | `myctx-database`, `deny.toml` |
 | Routes, tools and workflows cannot open a transaction | The types for it are private, and each public function does one complete thing | `myctx-database` |
-| No request or job waits for another system inside a database transaction | No transaction leaves the crate. Only `sqlx` opens connections there. `deny.toml` restricts direct use of `reqwest` and the file stores. The [crate tests](#26-known-tools-check-the-borders) check connectors and sockets | `myctx-database`, `deny.toml`, `crates/myctx-types/tests/crates.rs` |
+| No request or job waits for another system inside a database transaction | No transaction leaves the crate. Only `sqlx` opens connections there. `deny.toml` restricts direct use of `reqwest` and the file stores. The [crate tests](#26-known-tools-check-the-borders) check direct connector dependencies and look for socket type names | `myctx-database`, `deny.toml`, `crates/myctx-types/tests/crates.rs` |
 | An address that a person enters cannot reach our own network | Connectors open every connection through one crate | `myctx-net-guard` |
 | Texts go to an embedding provider in one place | Only one crate talks to it, and of the workflows only `myctx-search` may use that crate. Its errors have no text, answer or token | `myctx-embeddings`, `myctx-search`, `deny.toml` |
 | Only a token that the provider signed for this server counts | One crate checks the signature, the issuer and for whom each token was made. It gives out what a token says only after that | `myctx-oidc` |
@@ -200,7 +200,7 @@ Each function of `myctx-database` shows in its signature with whose rights it ru
 | Type | Rights | Who can use it |
 | --- | --- | --- |
 | `UserTx` | One person or assistant. The access rules apply | `myctx-database` |
-| `SystemTx` | The server without a person. The database allows it only sign-in, links, uploads and the queues of background work | `myctx-database` |
+| `SystemTx` | The server without a person. The database allows sign-in, links, uploads, the queues of background work and clean-up | `myctx-database` |
 | `OwnerTx` | The owner. The access rules do not apply | Only `myctx-admin` |
 
 - **No transaction leaves `myctx-database`.** What must happen together is one function there. For example,
@@ -210,11 +210,13 @@ Each function of `myctx-database` shows in its signature with whose rights it ru
   ([decision 0018](0018-locking.md#22-slow-work)).
 - **A function for a person takes a `Caller`,** which says who asks. Some need the rights of the server inside, such as
   the list of sign-ins of a person. Such a function checks itself that it acts only for this person, and says so.
-- **There are two values to call functions with.** Web addresses and tools hold the first one, `Database`. Its
-  functions check everything themselves, so workflows use it for these too. `myctx-server` gives the second one only
-  to workflows and jobs, because its functions trust who calls them: they work without a person, save a file by the
-  checksum of its stored bytes, or return the opened login of a connected account. The last two take the `Caller` too.
+- **Web addresses and tools hold a `Database`.** Its functions check everything themselves. Workflows can call them too.
+  `myctx-server` gives `DbPools` only to workflows and jobs because its functions trust who calls them.
+  They work without a person, save a file by the checksum of its stored bytes, or return the opened login of a
+  connected account. The last two take the `Caller` too.
   With the checksum alone, a tool could take the file of somebody else.
+- **The worker gets `Maintenance` from `DbPools`** for clean-up. In `myctx-admin`, commands for clean-up, file moves
+  and backups make a `Maintenance` from a pool with [the login they need](0026-clean-up-in-the-worker.md#database-addresses).
 - **Few places create a `Caller`:** `myctx-identity` after a sign-in, `myctx-transfers` for a file link,
   one module of `myctx-database` to try what an assistant asks for and undo it before it asks the person,
   the command of an administrator that connects a system for a person, and the jobs of the server,
@@ -248,6 +250,7 @@ that change something. All modules may read. No tool checks this, so look at it 
 **The modules have an order, and each uses only those before it:** `auth`, `access`, `records`, `transfers`,
 `connected_accounts`, `changes`, `search`, `maintenance`. `changes` has no tables. It makes what an assistant asked for with the
 functions of those before it. The compiler does not check the order inside a crate, so a test does.
+Outside the topics, `db` checks the maintenance claim, if any, when `DbPools` starts a system transaction.
 
 Only `myctx-admin` may change the tables of all topics, because its commands work across them. It also owns `17_keys`.
 Questions, requests and answers belong to `access`, although `changes` makes the change.
@@ -265,11 +268,12 @@ Three other places change data across topics.
   crates from others such as `sqlx` and `axum`. A new user changes this file, so a person sees it in the diff.
   It does not count what only tests use.
 - **Clippy** refuses to make a `Caller`, and the network and files where a crate promises to use neither.
-- **One test of ours** (`crates/myctx-types/tests/crates.rs`) has what these tools cannot check: no Cargo features, a guarded
-  network for each connector, nothing that hands out a transaction, a connection or a key, the order of the modules in
-  `myctx-database`, and no exception for Clippy that covers too much. It checks that each crate opens with its question
-  and what it never knows. It checks direct connector dependencies of `myctx-database` and `myctx-connector-host`
-  and looks for socket type names in the database code outside tests.
+- **The crate tests** (`crates/myctx-types/tests/crates.rs`) refuse Cargo features and exceptions for Clippy that cover
+  too much. They check the order of the topics in `myctx-database`, that each connector guards its connections and
+  that no service hands out a transaction, a connection or a key. Each crate must open with its question
+  and what it never knows. The tests check direct dependencies of `myctx-database` and `myctx-connector-host`
+  by name, so the rule covers new connectors too. They also look for socket type names in the database code
+  outside tests. A review must still check for other ways of connecting.
 - **A review looks at the rest:** the layers, the question of a crate, and who changes which tables.
 
 ### 2.7 Settings, errors and tests
@@ -390,7 +394,7 @@ A small public API shows that a border is right. Everything else is private. For
 
 **Each public function of `myctx-database` does one complete thing,** from the check of who asks to the saved result.
 Parts of it that another topic needs too are `pub(crate)`. The few that `myctx-admin` needs for its own transactions are
-public: the names of the locks, how a row is read and how a login is encrypted.
+public. They give the names of the locks, check the maintenance claim, read a row or encrypt a login.
 
 **A surface holds one value for the database and one for each workflow,** and passes it to their functions.
 The connection is a private field of it. Rust lets anybody call the methods of a value
