@@ -18,7 +18,7 @@ use crate::schema::records::read::MAX_GET_TEXT_CHARS;
 use crate::tools::connected_accounts::access::{WRITE, may_use};
 use crate::tools::connected_accounts::errors::service_error;
 use crate::tools::connected_accounts::{mail, paperless};
-use crate::tools::{ToolDeps, json_success, reject_if};
+use crate::tools::{ToolDeps, json_success};
 
 pub(super) fn parse_items(items: Vec<String>) -> Result<Vec<ConnectedAccountItem>, ServiceError> {
     Ok(items
@@ -124,10 +124,6 @@ pub(crate) async fn import_connected_items(
         auth_key_id: auth.caller.credential_id(),
         session_jti: None,
     };
-    reject_if(
-        input.attachment_indices.is_some() && input.save_files == Some(false),
-        "`attachment_indices` does not go with `save_files: false`.",
-    )?;
     let outcome = enabled
         .sync
         .import_item(

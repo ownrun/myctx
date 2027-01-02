@@ -44,7 +44,7 @@ pub struct ImportRequest {
     pub options: ImportOptions,
     /// Whether to save files, instead of what the connected account does.
     pub files: Option<bool>,
-    /// Save only these files, by their place in the preview.
+    /// Save only these files, by their place in the preview. It names none if `files` is false.
     pub only_files: Option<Vec<usize>>,
 }
 
@@ -99,6 +99,16 @@ impl ConnectedAccountSyncEngine {
             None => SpaceName::try_new(auth.db_role.as_str())
                 .map_err(|err| ConnectedAccountError::Internal(err.into()))?,
         };
+        // A person who chose none of the files names none.
+        let names_files = request
+            .only_files
+            .as_ref()
+            .is_some_and(|files| !files.is_empty());
+        if request.files == Some(false) && names_files {
+            return Err(ConnectedAccountError::invalid(
+                "`attachment_indices` does not go with `save_files: false`.",
+            ));
+        }
         let (connected_account_id, asked) = open_request(&request.items)?;
         if matches!(asked, Asked::Conversation(_)) && request.only_files.is_some() {
             return Err(ConnectedAccountError::invalid(
