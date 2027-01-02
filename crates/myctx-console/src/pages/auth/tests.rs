@@ -296,6 +296,11 @@ fn activity_says_what_happened_to_a_record_and_hides_what_is_gone() -> anyhow::R
     [
         (
             "request.ask",
+            serde_json::json!({"do": "delete_connected_file", "account_name": "Receipts"}),
+            "An assistant asked to move files in \"Receipts\" to the trash",
+        ),
+        (
+            "request.ask",
             serde_json::json!({"do": "delete_mail", "account_name": "Family mail"}),
             "An assistant asked to move mails in \"Family mail\" to the trash",
         ),

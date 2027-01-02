@@ -504,10 +504,10 @@ async fn replace_data_key(connectors: &Connectors) -> Result<()> {
         "Encrypted again: {} texts, {} logins, {} uploads and {} moved mails. Upload and download links ended.",
         done.texts, done.logins, done.uploads, done.mail_changes
     );
-    if done.mail_lists > 0 {
+    if done.item_lists > 0 {
         println!(
-            "Mail lists encrypted again: {}. Open requests to move mails to the trash ended.",
-            done.mail_lists
+            "Item lists encrypted again: {}. Open requests to move items to the trash ended.",
+            done.item_lists
         );
     }
     println!("Keep only the new key in server.database_key, prove its copy and make a new backup.");

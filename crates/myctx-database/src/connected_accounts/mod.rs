@@ -8,6 +8,7 @@ pub mod accounts;
 pub mod assistants;
 pub mod audit;
 pub mod drafts;
+pub mod file_changes;
 pub mod import_stats;
 pub mod imports;
 pub mod logins;

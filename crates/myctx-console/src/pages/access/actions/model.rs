@@ -82,6 +82,8 @@ impl Change {
             CallAction::Unlink => "Removed the link from",
             CallAction::ArchiveMail => return self.moved("Archived", "archive"),
             CallAction::UnarchiveMail => return self.moved("Moved back", "move back"),
+            CallAction::SaveConnectedFile => "Tried to upload a file",
+            CallAction::DeleteConnectedFile => "Tried to move files to the trash",
             CallAction::DeleteMail => {
                 return format!("{} to the trash", self.moved("Moved", "move"));
             }
@@ -137,7 +139,9 @@ impl Change {
             CallAction::ArchiveMail
             | CallAction::UnarchiveMail
             | CallAction::DraftMail
-            | CallAction::DeleteMail => to("in"),
+            | CallAction::DeleteMail
+            | CallAction::SaveConnectedFile
+            | CallAction::DeleteConnectedFile => to("in"),
         }
         .unwrap_or_default()
     }

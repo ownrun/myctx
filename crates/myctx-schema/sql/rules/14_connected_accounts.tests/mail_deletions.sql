@@ -16,6 +16,7 @@ DECLARE
   question uuid;
   asking_agent text;
   another uuid;
+  denied_question uuid;
   original uuid;
   archived uuid[] := ARRAY[uuidv7(), uuidv7()];
   with_kept text;
@@ -81,7 +82,7 @@ BEGIN
   PERFORM ingest.release_sync(ticket, 300);
   SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(alice);
-  ASSERT EXISTS (SELECT FROM context.action_requests WHERE id = question AND mail_list = sealed), 'missing console preview';
+  ASSERT EXISTS (SELECT FROM context.action_requests WHERE id = question AND item_list = sealed), 'missing console preview';
   ASSERT context.answer_request(question, true) IS NULL, 'a generic click allowed it';
   PERFORM pg_temp.same('no empty selection', pg_temp.refusal(format(
     'SELECT context.claim_mail_delete(%L, ARRAY[NULL,NULL,NULL]::uuid[], ''{}'', ''{}'', 60)', question)), '22023');
@@ -129,7 +130,7 @@ BEGIN
     WHERE a.agent_id = asking_agent AND a.action = 'delete_mail' AND a.allowed AND a.reason = 'test') = 1, 'who asked and why';
   PERFORM pg_temp.assistant(alice, 'app');
   SELECT * INTO STRICT answer FROM context.mail_delete_answer(question);
-  ASSERT answer.mail_changes IS NOT DISTINCT FROM chosen, 'wrong order or lost kept mail';
+  ASSERT answer.item_changes IS NOT DISTINCT FROM chosen, 'wrong order or lost kept mail';
   PERFORM context.end_mail_changes(ARRAY[first, last_mail], ARRAY['done', 'done'], mails);
   ASSERT NOT EXISTS (SELECT FROM ingest.mail_changes WHERE state = 'done' AND action = 'delete'), 'an assistant could finish the call';
   PERFORM pg_temp.console(alice);
@@ -141,7 +142,7 @@ BEGIN
     'only a successful deletion can retire an archive move';
   PERFORM pg_temp.assistant(alice, 'app');
   SELECT * INTO STRICT answer FROM context.mail_delete_answer(question);
-  ASSERT answer.mail_changes IS NOT DISTINCT FROM chosen, 'repeated poll changed the result';
+  ASSERT answer.item_changes IS NOT DISTINCT FROM chosen, 'repeated poll changed the result';
   ASSERT (SELECT state = 'done' FROM ingest.mail_changes WHERE id = first), 'lost the first result';
   ASSERT (SELECT state = 'failed' FROM ingest.mail_changes WHERE id = last_mail), 'lost the last result';
   PERFORM pg_temp.assistant(alice, 'other');
@@ -152,7 +153,8 @@ BEGIN
   ASSERT context.answer_request(another, false) IS NOT NULL, 'the owner could not say no';
   ASSERT NOT context.claim_mail_delete(another, chosen, mails, '{}', 60), 'a denial still allowed a move';
   PERFORM pg_temp.assistant(alice, 'other');
-  ASSERT (SELECT denied FROM context.mail_delete_answer(another)), 'lost the denial';
+  denied_question := another;
+  ASSERT (SELECT denied FROM context.mail_delete_answer(denied_question)), 'lost the denial';
   EXECUTE ask INTO answer;
   PERFORM pg_temp.same('cannot immediately ask again', answer.status, 'denied');
 
@@ -177,6 +179,9 @@ BEGIN
   ASSERT NOT EXISTS (SELECT FROM context.mail_delete_answer(another)), 'expired question';
   EXECUTE ask INTO answer;
   another := answer.request_id;
+  ASSERT EXISTS (SELECT FROM context.mail_delete_answer(question)), 'lost the answer before the pause';
+  PERFORM pg_temp.assistant(alice, 'other');
+  ASSERT (SELECT denied FROM context.mail_delete_answer(denied_question)), 'lost the denial before the pause';
   RESET ROLE;
   UPDATE ingest.connected_accounts SET enabled = false WHERE id = box;
   SET LOCAL ROLE myctx_request;
@@ -186,6 +191,10 @@ BEGIN
   UPDATE ingest.connected_accounts SET enabled = true WHERE id = box RETURNING updated_at INTO revision;
   SET LOCAL ROLE myctx_request;
   ASSERT NOT context.claim_mail_delete(another, chosen, mails, '{}', 60), 'resuming revived an old request';
+  PERFORM pg_temp.assistant(alice, 'app');
+  ASSERT NOT EXISTS (SELECT FROM context.mail_delete_answer(question)), 'resuming exposed a previous result';
+  PERFORM pg_temp.assistant(alice, 'other');
+  ASSERT NOT EXISTS (SELECT FROM context.mail_delete_answer(denied_question)), 'resuming exposed a previous denial';
   PERFORM pg_temp.assistant(alice, 'app');
   SELECT * INTO STRICT answer FROM context.ask_mail_delete(box, revision, keys, 'test', uuidv7(), sealed, repeat('a', 64));
   another := answer.request_id;

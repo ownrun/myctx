@@ -67,7 +67,7 @@ const MOVED_MAIL: &str = "01a2d000-0000-7000-8000-000000000044";
 const MAIL_LIST: &str = "01a2d000-0000-7000-8000-000000000045";
 /// Every encrypted value. `myctx db key replace-data-key` must know each of these columns, or it loses what is in them.
 const SEALED: [(&str, &str); 9] = [
-    ("context.action_requests", "mail_list"),
+    ("context.action_requests", "item_list"),
     ("context.record_imports", "sealed"),
     ("context.record_texts", "sealed"),
     ("context.record_versions", "sealed"),
@@ -240,7 +240,7 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
             "WITH assistant AS (
                INSERT INTO context.agents (user_id, agent_id, default_name)
                VALUES ($1::uuid, repeat('c', 64), 'Mail reader') RETURNING user_id, agent_id, access_revision)
-             INSERT INTO context.action_requests (id, user_id, agent_id, access_revision, action, records, mail_list, mail_revision)
+             INSERT INTO context.action_requests (id, user_id, agent_id, access_revision, action, records, item_list, account_revision)
              SELECT $2::uuid, user_id, agent_id, access_revision, jsonb_build_object('do', 'delete_mail', 'connected_account_id', $4::uuid),
                     '{}', $3, now() FROM assistant",
         )

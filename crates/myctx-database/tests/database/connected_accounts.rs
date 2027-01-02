@@ -9,6 +9,7 @@ use myctx_database::connected_accounts::imports::{
 use myctx_database::connected_accounts::originals::OriginalError;
 use myctx_database::connected_accounts::prune_expired;
 use myctx_database::connected_accounts::syncs::AccountRevision;
+use myctx_database::db::DbPools;
 use myctx_database::records::imports::ImportedMessage;
 use myctx_database::{AuthUser, Database, ErrorCode, ServiceError};
 use myctx_sealing::Keys;
@@ -397,8 +398,6 @@ async fn new_replies_are_saved_only_if_all_readers_can_read_the_destination() ->
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
 async fn a_mail_question_survives_a_poll_and_only_one_click_can_move_the_selection() -> Result<()> {
-    use jiff::Timestamp;
-    use myctx_database::access::agents::{AgentClientIdentity, observe_agent};
     use myctx_database::access::approvals::approvals;
     use myctx_database::access::assistant_action::AssistantAction;
     use myctx_database::changes::{answer_request, open_request};
@@ -407,10 +406,7 @@ async fn a_mail_question_survives_a_poll_and_only_one_click_can_move_the_selecti
         MailDeleteAnswer, MailToDelete, ask_mail_delete, claim_mail_delete, mail_delete_answer,
         open_mail_delete,
     };
-    use myctx_types::{
-        AuditReason, ConnectedAccountItem, MailChangeState, OidcSubject, Sha256Hex,
-        StoredOidcIssuer,
-    };
+    use myctx_types::{AuditReason, ConnectedAccountItem, MailChangeState, Sha256Hex};
 
     isolated(async |db| {
         let pools = connect(db).await?;
@@ -430,19 +426,7 @@ async fn a_mail_question_survives_a_poll_and_only_one_click_can_move_the_selecti
         };
         let alice = UserId::from_non_nil(alice)?;
         let person = in_console(alice);
-        let scopes = EffectiveScopes::from_external_scope_str("context:read context:write")?;
-        let scopes = observe_agent(
-            &pools,
-            &caller(alice, scopes, "test"),
-            AgentClientIdentity {
-                issuer: StoredOidcIssuer::try_new("https://idp.example.com")?,
-                subject: OidcSubject::try_new("alice")?,
-                client_id: "test".into(),
-            },
-            Timestamp::now(),
-        )
-        .await?;
-        let assistant = caller(alice, scopes, "test");
+        let assistant = account_assistant(&pools, alice).await?;
         let why = AuditReason::try_new("Clean up the trip receipts")?;
         let mails: Vec<_> = ["a", "b", "c"].into_iter().map(|item| {
             anyhow::Ok(MailToDelete {
@@ -504,4 +488,84 @@ async fn a_mail_question_survives_a_poll_and_only_one_click_can_move_the_selecti
         assert_eq!(view.denied_requests[0].account.as_ref().map(|name| name.as_str()), Some("Mail"));
         Ok(())
     }).await
+}
+
+async fn account_assistant(pools: &DbPools, alice: UserId) -> Result<myctx_database::Caller> {
+    use jiff::Timestamp;
+    use myctx_database::access::agents::{AgentClientIdentity, observe_agent};
+    use myctx_types::{OidcSubject, StoredOidcIssuer};
+
+    let scopes = EffectiveScopes::from_external_scope_str("context:read context:write")?;
+    let scopes = observe_agent(
+        pools,
+        &caller(alice, scopes, "test"),
+        AgentClientIdentity {
+            issuer: StoredOidcIssuer::try_new("https://idp.example.com")?,
+            subject: OidcSubject::try_new("alice")?,
+            client_id: "test".into(),
+        },
+        Timestamp::now(),
+    )
+    .await?;
+    Ok(caller(alice, scopes, "test"))
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_file_move_stays_in_progress_until_the_last_answer_or_its_deadline() -> Result<()> {
+    use myctx_database::connected_accounts::file_changes::{
+        FileDeleteAnswer, FileToDelete, ask_file_delete, claim_file_delete, end_file_changes,
+        file_delete_answer, open_file_delete,
+    };
+    use myctx_types::{AuditReason, ConnectedAccountItem, FileChangeState};
+
+    isolated(async |db| {
+        let pools = connect(db).await?;
+        let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
+        let person = in_console(alice);
+        let assistant = account_assistant(&pools, alice).await?;
+        let database = Database::new(pools, Keys::from(myctx_test_database::new_data_key()?.1), 3);
+        let (id, updated): (Uuid, jiff_sqlx::Timestamp) = sqlx::query_as(
+            "INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login, assistant_access)
+             VALUES ($1, 'Files', 'paperless', '{}', decode('02' || repeat('00', 48), 'hex'), 'allow')
+             RETURNING id, updated_at",
+        )
+        .bind(alice.as_uuid())
+        .fetch_one(&db.admin)
+        .await?;
+        let account = AccountRevision {
+            id: ConnectedAccountUuid::from_non_nil(id)?,
+            updated_at: updated.to_jiff(),
+        };
+        let files = [1, 2, 3].into_iter().map(|n| {
+            anyhow::Ok(FileToDelete {
+                item: ConnectedAccountItem::try_new(n.to_string())?,
+                key: ExternalKey::try_new(format!("paperless:{}:{n}", id.simple()))?,
+                snapshot: format!("Receipt {n}"),
+            })
+        }).collect::<Result<Vec<_>>>()?;
+        let why = AuditReason::try_new("Remove old receipts")?;
+        let question = ask_file_delete(&database, &assistant, account, &why, &files)
+            .await?.id.context("a question")?;
+        let list = open_file_delete::<String>(&database, &person, question).await?.context("list")?;
+        let changes = claim_file_delete::<String>(
+            &database, &person, question, list.seen, &[2, 0], Duration::from_secs(300),
+        )
+        .await?.context("the first click")?;
+        let poll = async || { file_delete_answer(&database, &assistant, question).await };
+        assert!(matches!(poll().await?, Some(FileDeleteAnswer::Running)));
+        end_file_changes(&database, &person, &[(changes.selected[0].1, FileChangeState::Done)]).await?;
+        assert!(matches!(poll().await?, Some(FileDeleteAnswer::Running)));
+        db.admin.execute("UPDATE ingest.file_changes SET runs_until = now() - interval '1 minute' WHERE runs_until IS NOT NULL").await?;
+        let Some(FileDeleteAnswer::Done { results, .. }) = poll().await? else {
+            anyhow::bail!("no results after deadline");
+        };
+        assert_eq!(results, [
+            (files[0].item.clone(), Some(FileChangeState::Done)),
+            (files[1].item.clone(), None),
+            (files[2].item.clone(), Some(FileChangeState::Unknown)),
+        ]);
+        Ok(())
+    })
+    .await
 }

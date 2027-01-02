@@ -336,3 +336,9 @@ fn only_moving_mail_to_the_trash_needs_a_click() {
         [MailAction::Delete]
     );
 }
+
+#[test]
+fn only_moving_a_connected_file_to_trash_needs_a_click() {
+    assert!(!ConnectedFileAction::Upload.asks_first());
+    assert!(ConnectedFileAction::Delete.asks_first());
+}

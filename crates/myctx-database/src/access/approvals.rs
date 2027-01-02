@@ -566,7 +566,7 @@ pub async fn approvals(
         "SELECT q.circle, q.action ->> 'do' = 'set_assistant_access' AS about_rights,
                 q.action ->> 'do' = 'show_password' AS about_password, (
            SELECT c.name FROM ingest.connected_accounts c
-           WHERE q.action ->> 'do' IN ('use_account', 'delete_mail') AND c.id::text = q.action ->> 'connected_account_id') AS account,
+           WHERE q.action ->> 'do' IN ('use_account', 'delete_mail', 'delete_connected_file') AND c.id::text = q.action ->> 'connected_account_id') AS account,
            q.answer_until, ARRAY(
            SELECT r.title::text FROM unnest(q.records) WITH ORDINALITY x (id, position)
            JOIN context.records r ON r.id = x.id ORDER BY x.position) AS titles

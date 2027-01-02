@@ -145,8 +145,9 @@ pub async fn open_mail_delete<P: DeserializeOwned>(
 ) -> Result<Option<MailDeletion<P>>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
     let row = sqlx::query(
-        "SELECT q.id, (q.action ->> 'connected_account_id')::uuid AS connected_account_id, q.mail_list::bytea
-         FROM context.action_requests q WHERE q.id = $1 AND q.mail_list IS NOT NULL AND context.request_open(q)",
+        "SELECT q.id, (q.action ->> 'connected_account_id')::uuid AS connected_account_id, q.item_list::bytea
+         FROM context.action_requests q WHERE q.id = $1 AND q.action ->> 'do' = 'delete_mail'
+           AND q.item_list IS NOT NULL AND context.request_open(q)",
     )
     .bind(id.as_uuid())
     .fetch_optional(&mut *tx)
@@ -154,7 +155,7 @@ pub async fn open_mail_delete<P: DeserializeOwned>(
     .map_err(from_sqlx)?;
     tx.commit().await?;
     let Some(row) = row else { return Ok(None) };
-    let list = row.sealed("mail_list")?;
+    let list = row.sealed("item_list")?;
     Ok(Some(MailDeletion {
         connected_account_id: row.entity_uuid("connected_account_id")?,
         seen: Sha256Hex::try_from_bytes(Sha256::digest(list.as_bytes()).into())?,
@@ -295,7 +296,7 @@ pub async fn mail_delete_answer<P: DeserializeOwned>(
     else {
         return Ok(None);
     };
-    let Some(ids) = row.get::<Option<Vec<Option<Uuid>>>, _>("mail_changes") else {
+    let Some(ids) = row.get::<Option<Vec<Option<Uuid>>>, _>("item_changes") else {
         tx.commit().await?;
         let ends = row.timestamp("ends_at");
         return Ok(Some(if row.get("denied") {
@@ -319,7 +320,7 @@ pub async fn mail_delete_answer<P: DeserializeOwned>(
     if changes.iter().any(|row| row.get::<bool, _>("running")) {
         return Ok(Some(MailDeleteAnswer::Running));
     }
-    let mails: Vec<MailToDelete<P>> = open(keys, &row, &row.sealed("mail_list")?)?;
+    let mails: Vec<MailToDelete<P>> = open(keys, &row, &row.sealed("item_list")?)?;
     let by_id: HashMap<Uuid, _> = changes
         .iter()
         .map(|change| (change.get("id"), change))

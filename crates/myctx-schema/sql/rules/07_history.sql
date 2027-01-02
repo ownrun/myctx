@@ -313,6 +313,7 @@ BEGIN
   NEW.call_id := call::uuid;
   NEW.allowed := own IS NULL;
   NEW.call_action := CASE
+    WHEN NEW.table_name = 'ingest.file_changes' THEN NEW.new_data ->> 'action'
     WHEN NEW.table_name = 'ingest.mail_changes' THEN concat(NEW.new_data ->> 'action', '_mail')
     -- This trigger, and at most the one that writes the entry. Anything deeper followed from another change.
     WHEN pg_trigger_depth() > 2 THEN NULL
@@ -415,7 +416,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT coalesce(f.new_data, f.old_data) AS data, CASE f.table_name
       WHEN 'context.records' THEN 'space' WHEN 'context.record_circles' THEN 'access'
       WHEN 'context.record_members' THEN 'role' WHEN 'context.circle_members' THEN 'role'
-      WHEN 'ingest.mail_changes' THEN 'account' END AS field) v
+      WHEN 'ingest.mail_changes' THEN 'account' WHEN 'ingest.file_changes' THEN 'account' END AS field) v
   CROSS JOIN LATERAL (
     SELECT coalesce(jsonb_agg(context._action_record(x.record_id, x.archived, x.version) ORDER BY x.first) FILTER (WHERE x.record_id IS NOT NULL), '[]') AS records,
       count(x.record_id) AS records_count, (

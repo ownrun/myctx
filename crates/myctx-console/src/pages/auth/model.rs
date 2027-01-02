@@ -274,6 +274,7 @@ fn request_verb(details: &serde_json::Value, record: &str) -> String {
         "list_reads" => format!("see who opened {what}"),
         "list_sign_ins" => "see your sign-ins".to_string(),
         "show_password" => format!("see {}", asked_secret(details)),
+        "delete_connected_file" => format!("move files in {} to the trash", account_named(details)),
         "delete_mail" => format!("move mails in {} to the trash", account_named(details)),
         "use_account" => format!("use {}", account_named(details)),
         _ => format!("change who can use {what}"),

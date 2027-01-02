@@ -19,6 +19,8 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   WHERE q.user_id = uid AND q.action ->> 'connected_account_id' = account::text AND q.denied_at IS NULL
     AND CASE q.action ->> 'do'
       WHEN 'use_account' THEN q.done_at IS NULL AND context._account_access(uid, q.agent_id, account) IS DISTINCT FROM 'ask'
+      WHEN 'delete_connected_file' THEN q.done_at IS NULL
+        AND context._account_access(uid, q.agent_id, account) IS DISTINCT FROM 'allow'
       WHEN 'delete_mail' THEN q.done_at IS NULL
         AND context._account_access(uid, q.agent_id, account) IS DISTINCT FROM 'allow'
       WHEN 'show_password' THEN context._account_access(uid, q.agent_id, account) IS DISTINCT FROM 'allow' END
@@ -40,7 +42,7 @@ FOR EACH STATEMENT EXECUTE FUNCTION context.lock_to_delete_account();
 CREATE FUNCTION context.end_requests_of_deleted_account() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  DELETE FROM context.action_requests q WHERE q.mail_list IS NOT NULL
+  DELETE FROM context.action_requests q WHERE q.item_list IS NOT NULL
     AND q.user_id = OLD.owner_user_id AND q.action ->> 'connected_account_id' = OLD.id::text;
   PERFORM context._end_account_requests(OLD.owner_user_id,OLD.id);
   RETURN NULL;
@@ -562,50 +564,66 @@ BEGIN
 END;
 $$;
 
--- A null ID stands for a mail that stays. The sealed rows correspond to the selected mails, in list order.
--- Claim, check and reserve in one transaction. No second click can ever start the same move.
-CREATE FUNCTION context.claim_mail_delete(
-  p_request uuid, p_ids uuid[], p_sealed bytea[], p_saved_keys text[], p_seconds integer, p_undoes uuid[] DEFAULT null
-) RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+-- The person claims one immutable list. A null ID stands for an item that stays.
+CREATE FUNCTION context._claim_items(p_request uuid, p_kind text, p_ids uuid[], p_saved_keys text[])
+RETURNS TABLE (account uuid, ids uuid[], keys text[])
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   action jsonb;
-  account uuid;
-  ids uuid[];
-  keys text[];
   asking_agent text;
 BEGIN
-  action := context._answer_request(p_request, true, true);
-  IF action IS NULL THEN RETURN false; END IF;
+  action := context._answer_request(p_request, true, p_kind);
+  IF action IS NULL THEN RETURN; END IF;
   account := (action ->> 'connected_account_id')::uuid;
   SELECT q.agent_id INTO asking_agent FROM context.action_requests q
   JOIN context.agents a USING (user_id, agent_id)
   JOIN ingest.connected_accounts c ON c.id = account AND c.owner_user_id = q.user_id
-  WHERE q.id = p_request AND c.enabled AND c.kind = 'imap' AND q.mail_revision >= c.requests_since
-    AND c.changes_explained_at IS NOT NULL AND c.account_changes_explained_at IS NOT NULL
+  WHERE q.id = p_request AND c.enabled AND q.account_revision >= c.requests_since
+    AND c.account_changes_explained_at IS NOT NULL
+    AND CASE WHEN p_kind = 'delete_mail' THEN c.kind = 'imap' AND c.changes_explained_at IS NOT NULL
+      ELSE c.kind = 'paperless' END
     AND a.access_revision = q.access_revision
     AND a.level = 'edit' AND NOT a.selected_only AND a.client_id <> 'external-as'
     AND context._account_access(q.user_id, q.agent_id, account) = 'allow'
   FOR NO KEY UPDATE OF c;
-  IF NOT FOUND THEN RAISE EXCEPTION 'mailbox no longer available' USING ERRCODE = 'P0002'; END IF;
+  IF NOT FOUND THEN RAISE EXCEPTION 'connected account no longer available' USING ERRCODE = 'P0002'; END IF;
   IF cardinality(p_ids) IS DISTINCT FROM jsonb_array_length(action -> 'keys')
     OR array_ndims(p_ids) <> 1 OR array_lower(p_ids, 1) <> 1 THEN
-    RAISE EXCEPTION 'invalid selection of mails' USING ERRCODE = '22023';
+    RAISE EXCEPTION 'invalid selection of items' USING ERRCODE = '22023';
   END IF;
   SELECT array_agg(x.id ORDER BY x.n), array_agg(action -> 'keys' ->> (x.n::integer - 1) ORDER BY x.n)
   INTO ids, keys FROM unnest(p_ids) WITH ORDINALITY x (id, n) WHERE x.id IS NOT NULL;
-  IF ids IS NULL OR cardinality(ids) IS DISTINCT FROM cardinality(p_sealed)
-    OR array_position(p_sealed, NULL) IS NOT NULL THEN
-    RAISE EXCEPTION 'choose mails from the list' USING ERRCODE = '22023';
+  IF ids IS NULL OR cardinality(ids) <> (SELECT count(DISTINCT id) FROM unnest(ids) x (id)) THEN
+    RAISE EXCEPTION 'choose items from the list' USING ERRCODE = '22023';
   END IF;
   -- Recheck the copies that the requesting assistant had to be allowed to open before asking.
   IF EXISTS (SELECT FROM context.deleted_imports(keys || p_saved_keys)) OR EXISTS (
-    SELECT FROM context._sensitive_with_keys(keys || p_saved_keys, false) r
+    SELECT FROM context._sensitive_with_keys(keys || p_saved_keys, p_kind = 'delete_connected_file') r
     WHERE (r.purge_at IS NULL OR r.purge_at > clock_timestamp()) AND NOT EXISTS (
       SELECT FROM context.record_grants g WHERE g.record_id = r.id AND g.agent_id = asking_agent
         AND g.user_id = context.acting_user_id() AND g.level IS NOT NULL AND NOT context.grant_ended(g))) THEN
     RAISE EXCEPTION 'the assistant cannot open the original any more'
       USING ERRCODE = '42501', DETAIL = 'original_no_longer_available';
+  END IF;
+  UPDATE context.action_requests SET item_changes = p_ids WHERE id = p_request;
+  RETURN NEXT;
+END;
+$$;
+
+-- The sealed rows correspond to the selected mails in list order.
+CREATE FUNCTION context.claim_mail_delete(
+  p_request uuid, p_ids uuid[], p_sealed bytea[], p_saved_keys text[], p_seconds integer, p_undoes uuid[] DEFAULT null
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  account uuid;
+  ids uuid[];
+  keys text[];
+BEGIN
+  SELECT * INTO account, ids, keys FROM context._claim_items(p_request, 'delete_mail', p_ids, p_saved_keys);
+  IF NOT FOUND THEN RETURN false; END IF;
+  IF cardinality(ids) IS DISTINCT FROM cardinality(p_sealed) OR array_position(p_sealed, NULL) IS NOT NULL THEN
+    RAISE EXCEPTION 'the list of mails has changed' USING ERRCODE = '22023';
   END IF;
   IF p_undoes IS NOT NULL AND (cardinality(p_undoes) <> cardinality(ids) OR EXISTS (
     SELECT FROM unnest(p_undoes, keys) x (id, key) WHERE x.id IS NOT NULL AND NOT EXISTS (
@@ -614,25 +632,35 @@ BEGIN
     RAISE EXCEPTION 'invalid archive reference' USING ERRCODE = '22023';
   END IF;
   PERFORM context._begin_mail_changes(account, 'delete', ids, keys, p_undoes, p_sealed, p_seconds);
-  UPDATE context.action_requests SET mail_changes = p_ids WHERE id = p_request;
   RETURN true;
 END;
 $$;
 
--- Only the assistant that asked, with the same access. Polling cannot start a move.
-CREATE FUNCTION context.mail_delete_answer(p_request uuid) RETURNS TABLE (
-  id uuid, connected_account_id uuid, ends_at timestamptz, denied boolean, mail_list bytea, mail_changes uuid[]
+-- Even a finished result can identify an item. Only the assistant that asked can read an answer, with the
+-- same access and the same connected account settings. A sync alone leaves the answer available.
+CREATE FUNCTION context._item_answer(p_request uuid, p_kind text) RETURNS TABLE (
+  id uuid, connected_account_id uuid, ends_at timestamptz, denied boolean, item_list bytea, item_changes uuid[]
 )
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT q.id, c.id, q.answer_until, q.denied_at IS NOT NULL, q.mail_list::bytea, q.mail_changes
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT q.id, c.id, q.answer_until, q.denied_at IS NOT NULL, q.item_list::bytea, q.item_changes
   FROM context.action_requests q JOIN context.agents a USING (user_id, agent_id)
   JOIN ingest.connected_accounts c ON c.id = (q.action ->> 'connected_account_id')::uuid AND c.owner_user_id = q.user_id
-  WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id() AND q.mail_list IS NOT NULL
+  WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id() AND q.item_list IS NOT NULL
+    AND q.action ->> 'do' = p_kind AND q.account_revision >= c.requests_since
     AND q.agent_id = nullif(current_setting('myctx.agent_id', true), '') AND a.access_revision = q.access_revision
     AND q.answer_until > clock_timestamp()
-    AND (q.mail_changes IS NOT NULL OR q.denied_at IS NOT NULL OR context.request_open(q))
+    AND (q.item_changes IS NOT NULL OR q.denied_at IS NOT NULL OR context.request_open(q))
     AND context.is_assistant() AND context.my_level('document') = 3 AND context.may_use_account(c.id)
-    AND c.enabled AND c.kind = 'imap' AND c.changes_explained_at IS NOT NULL AND c.account_changes_explained_at IS NOT NULL
+    AND c.enabled AND c.account_changes_explained_at IS NOT NULL
+    AND CASE WHEN p_kind = 'delete_mail' THEN c.kind = 'imap' AND c.changes_explained_at IS NOT NULL
+      ELSE c.kind = 'paperless' END
+$$;
+
+CREATE FUNCTION context.mail_delete_answer(p_request uuid) RETURNS TABLE (
+  id uuid, connected_account_id uuid, ends_at timestamptz, denied boolean, item_list bytea, item_changes uuid[]
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT * FROM context._item_answer(p_request, 'delete_mail')
 $$;
 GRANT EXECUTE ON FUNCTION context.ask_mail_delete(uuid, timestamptz, text[], text, uuid, bytea, text),
 context.claim_mail_delete(uuid, uuid[], bytea[], text[], integer, uuid[]),
@@ -653,6 +681,144 @@ context.check_mail_delete(uuid),
 context.check_mail_change(uuid),
 context.begin_mail_changes(uuid, text, uuid[], text[], uuid[], bytea[], integer),
 context.end_mail_changes(uuid[], text[], bytea[]) TO myctx_request;
+
+-- Only the console reads the history. An assistant sees just the answer to its own question.
+GRANT SELECT ON ingest.file_changes TO myctx_request;
+CREATE POLICY own_connected_account ON ingest.file_changes FOR SELECT
+USING (context.is_console() AND EXISTS (
+  SELECT FROM ingest.connected_accounts c
+  WHERE c.id = file_changes.connected_account_id
+));
+
+CREATE FUNCTION context.check_file_change(account uuid) RETURNS void
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT context.is_assistant() OR NOT context.may_use_account(account) OR NOT EXISTS (
+    SELECT FROM ingest.connected_accounts c WHERE c.id = account AND c.kind = 'paperless' AND c.enabled) THEN
+    RAISE EXCEPTION 'connected account not found' USING ERRCODE = 'P0002';
+  ELSIF context.my_level('document') < 3 THEN
+    RAISE EXCEPTION 'permission denied: this assistant cannot change files'
+      USING ERRCODE = '42501', DETAIL = 'assistant_cannot_change_files';
+  ELSIF EXISTS (SELECT FROM ingest.connected_accounts c WHERE c.id = account AND c.account_changes_explained_at IS NULL) THEN
+    RAISE EXCEPTION 'new account changes not explained' USING ERRCODE = '42501', DETAIL = 'account_changes_not_explained';
+  END IF;
+END;
+$$;
+
+-- One entry in the log per call. Only the connected account name appears there.
+CREATE FUNCTION context._log_files(account uuid, p_action text) RETURNS uuid
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+  INSERT INTO context.audit_log (table_name, action, space, changed_by, actor_app, change_reason, new_data)
+  SELECT 'ingest.file_changes', 'INSERT', context.acting_user(), context.acting_person(), context.acting_app(),
+    nullif(btrim(current_setting('myctx.reason', true)), ''), jsonb_build_object('action', p_action, 'account', c.name)
+  FROM ingest.connected_accounts c WHERE c.id = account
+  RETURNING call_id
+$$;
+
+-- The server has read the original. Check again under lock before sending this exact version out.
+CREATE FUNCTION context.begin_file_upload(
+  account uuid, revision timestamptz, p_record uuid, p_version uuid, p_id uuid, p_seconds integer
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  call uuid;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended(context.acting_user_id()::text, 507));
+  PERFORM context.check_file_change(account);
+  PERFORM FROM context.records r WHERE r.id = p_record AND r.deleted_at IS NULL FOR SHARE;
+  IF NOT FOUND OR NOT EXISTS (
+    SELECT FROM context.record_versions v WHERE v.record_id = p_record AND v.id = p_version AND v.replaced_at IS NULL
+      AND (context.may_read(p_record) OR context.my_grant(p_record) IS NOT NULL)) THEN
+    RAISE EXCEPTION 'the assistant cannot open the original any more'
+      USING ERRCODE = '42501', DETAIL = 'upload_original_changed';
+  END IF;
+  PERFORM FROM ingest.connected_accounts c WHERE c.id = account AND c.enabled AND c.kind = 'paperless'
+    AND c.owner_user_id = context.acting_user_id() AND c.account_changes_explained_at IS NOT NULL
+    AND revision BETWEEN c.requests_since AND c.updated_at FOR NO KEY UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'connected account changed' USING ERRCODE = 'P0002'; END IF;
+  IF EXISTS (SELECT FROM ingest.file_changes f WHERE f.connected_account_id = account AND f.version_id = p_version
+    AND f.runs_until > clock_timestamp()) THEN
+    RAISE EXCEPTION 'another call uploads this version now' USING ERRCODE = '55P03';
+  END IF;
+  call := context._log_files(account, 'save_connected_file');
+  INSERT INTO ingest.file_changes (id, connected_account_id, call_id, version_id, agent_id, runs_until)
+  VALUES (p_id, account, call, p_version, current_setting('myctx.agent_id'), clock_timestamp() + make_interval(secs => p_seconds));
+END;
+$$;
+
+CREATE FUNCTION context.ask_file_delete(
+  account uuid, revision timestamptz, p_keys text[], p_why text, p_id uuid, p_list bytea, p_digest text
+) RETURNS TABLE (status text, ends_at timestamptz, request_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF account IS NULL OR p_digest IS NULL OR nullif(btrim(p_why), '') IS NULL
+    OR coalesce(cardinality(p_keys), 0) NOT BETWEEN 1 AND 100
+    OR cardinality(p_keys) <> (SELECT count(DISTINCT k) FROM unnest(p_keys) k)
+    OR EXISTS (SELECT FROM unnest(p_keys) k WHERE context._account_of_key(k) IS DISTINCT FROM account
+      OR k !~ '^paperless:[0-9a-f]{32}:[1-9][0-9]*$') THEN
+    RAISE EXCEPTION 'invalid file request' USING ERRCODE = '42501';
+  END IF;
+  PERFORM context.check_file_change(account);
+  RETURN QUERY SELECT * FROM context._ask_action(
+    jsonb_build_object('do', 'delete_connected_file', 'connected_account_id', account,
+      'keys', p_keys, 'digest', p_digest::context.sha256_hex),
+    '{}', NULL, p_why, true, p_id, p_list, revision);
+END;
+$$;
+
+CREATE FUNCTION context.claim_file_delete(p_request uuid, p_ids uuid[], p_seconds integer) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  account uuid;
+  ids uuid[];
+  keys text[];
+  call uuid;
+BEGIN
+  SELECT * INTO account, ids, keys FROM context._claim_items(p_request, 'delete_connected_file', p_ids, '{}');
+  IF NOT FOUND THEN RETURN false; END IF;
+  IF EXISTS (SELECT FROM ingest.file_changes f WHERE f.connected_account_id = account AND f.external_key = ANY(keys)
+    AND f.runs_until > clock_timestamp()) THEN
+    RAISE EXCEPTION 'another call moves one of these files now' USING ERRCODE = '55P03';
+  END IF;
+  call := context._log_files(account, 'delete_connected_file');
+  INSERT INTO ingest.file_changes (id, connected_account_id, call_id, external_key, runs_until)
+  SELECT f.id, account, call, f.key, clock_timestamp() + make_interval(secs => p_seconds)
+  FROM unnest(ids, keys) f (id, key);
+  RETURN true;
+END;
+$$;
+
+-- The caller that reserved a file can finish once, even when the assistant's permissions changed in the meantime.
+CREATE FUNCTION context.end_file_changes(p_ids uuid[], p_states text[]) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  UPDATE ingest.file_changes f SET state = r.state, version_id = NULL, external_key = NULL, agent_id = NULL, runs_until = NULL
+  FROM unnest(p_ids, p_states) r (id, state), ingest.connected_accounts c
+  WHERE f.id = r.id AND f.runs_until IS NOT NULL AND c.id = f.connected_account_id
+    AND c.owner_user_id = context.acting_user_id()
+    AND CASE WHEN f.agent_id IS NULL THEN context.is_console()
+      ELSE context.is_assistant() AND f.agent_id = current_setting('myctx.agent_id', true) END
+$$;
+
+CREATE FUNCTION context.file_delete_answer(p_request uuid) RETURNS TABLE (
+  id uuid, connected_account_id uuid, ends_at timestamptz, denied boolean, item_list bytea,
+  running boolean, states text[]
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT q.id, q.connected_account_id, q.ends_at, q.denied, q.item_list,
+    EXISTS (SELECT FROM ingest.file_changes f WHERE f.id = ANY(q.item_changes)
+      AND f.connected_account_id = q.connected_account_id AND f.runs_until > clock_timestamp()),
+    CASE WHEN q.item_changes IS NOT NULL THEN ARRAY(
+      SELECT f.state::text FROM unnest(q.item_changes) WITH ORDINALITY x (id, n)
+      LEFT JOIN ingest.file_changes f ON f.id = x.id AND f.connected_account_id = q.connected_account_id ORDER BY x.n)
+    END
+  FROM context._item_answer(p_request, 'delete_connected_file') q
+$$;
+GRANT EXECUTE ON FUNCTION context.check_file_change(uuid),
+context.begin_file_upload(uuid, timestamptz, uuid, uuid, uuid, integer),
+context.ask_file_delete(uuid, timestamptz, text[], text, uuid, bytea, text),
+context.claim_file_delete(uuid, uuid[], integer),
+context.end_file_changes(uuid[], text[]),
+context.file_delete_answer(uuid) TO myctx_request;
 
 -- ingest.email_triage
 GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO myctx_request;

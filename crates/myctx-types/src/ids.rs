@@ -188,6 +188,13 @@ non_nil_uuid_type! {
 }
 
 non_nil_uuid_type! {
+    /// One file uploaded or moved to the trash in a connected account.
+    pub struct FileChangeUuid,
+    error = FileChangeUuidError,
+    field = "file_change_id"
+}
+
+non_nil_uuid_type! {
     /// One mail that myctx moved, or wanted to move (`ingest.mail_changes.id`).
     pub struct MailChangeUuid,
     error = MailChangeUuidError,

@@ -211,7 +211,9 @@ DECLARE
 BEGIN
   -- Not from the trash, but this runs each day. What stays is what was done, when and with which result, and
   -- the entry in context.audit_log.
-  DELETE FROM context.action_requests WHERE mail_list IS NOT NULL AND answer_until <= clock_timestamp();
+  DELETE FROM context.action_requests WHERE item_list IS NOT NULL AND answer_until <= clock_timestamp();
+  UPDATE ingest.file_changes SET version_id = NULL, external_key = NULL, agent_id = NULL, runs_until = NULL
+  WHERE runs_until < clock_timestamp() - interval '1 day';
   UPDATE ingest.mail_changes SET external_key = NULL, sealed = NULL
   WHERE changed_at < clock_timestamp() - interval '90 days' AND (external_key IS NOT NULL OR sealed IS NOT NULL);
 

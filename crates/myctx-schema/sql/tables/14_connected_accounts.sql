@@ -25,7 +25,7 @@ CREATE TABLE ingest.connected_accounts (
   changes_explained_at timestamptz DEFAULT now(),
   -- A request may use any revision since the last change of settings, login, owner or enabled flag.
   requests_since timestamptz DEFAULT '-infinity' NOT NULL,
-  -- When the person saw that assistants may ask to move mails to the trash.
+  -- When the person saw that assistants may upload files and ask to move items to the trash.
   account_changes_explained_at timestamptz DEFAULT now(),
   -- Only a change of login lets the worker try again. A person can still ask for a sync.
   login_refused boolean DEFAULT false NOT NULL
@@ -138,6 +138,25 @@ CREATE INDEX mail_changes_undoes ON ingest.mail_changes (undoes);
 ALTER TABLE ingest.mail_changes ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.mail_changes IS
 'Mails that myctx moved in a mailbox and drafts that it saved there, each saved before the mail server is asked. Row rules limit access to the owner of the connected account.';
+
+CREATE TABLE ingest.file_changes (
+  id uuid PRIMARY KEY,
+  connected_account_id uuid NOT NULL REFERENCES ingest.connected_accounts (id) ON DELETE CASCADE,
+  call_id uuid NOT NULL,
+  state context.file_change_state DEFAULT 'unknown' NOT NULL,
+  runs_until timestamptz,
+  -- A local version for an upload, an import key for a move to the trash. Keep no copy of the file or its title.
+  version_id uuid,
+  agent_id context.agent_id,
+  external_key context.external_key,
+  CHECK ((version_id IS NOT null) = (agent_id IS NOT null)),
+  CHECK (num_nonnulls(version_id, external_key) = (runs_until IS NOT null)::integer)
+);
+CREATE INDEX file_changes_account ON ingest.file_changes (connected_account_id);
+CREATE INDEX file_changes_call ON ingest.file_changes (call_id);
+ALTER TABLE ingest.file_changes ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE ingest.file_changes IS
+'What happened to each file in the connected account. Save the attempt before asking the other server.';
 
 CREATE TABLE ingest.audit_log (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

@@ -20,7 +20,7 @@ pub(super) struct Counts {
     pub logins: usize,
     pub uploads: usize,
     pub mail_changes: usize,
-    pub mail_lists: usize,
+    pub item_lists: usize,
 }
 
 const IN_USE: &str = "another program uses this database. Stop the server, the worker and all other commands first. Nothing was changed";
@@ -67,13 +67,13 @@ pub(super) async fn encrypt_again(
     from: &Keys,
     to: &Keys,
 ) -> Result<Counts> {
-    let (mail_changes, mail_lists) = mail_changes(tx, from, to).await?;
+    let (mail_changes, item_lists) = mail_changes(tx, from, to).await?;
     Ok(Counts {
         texts: texts(tx, from, to).await?,
         logins: logins(tx, connectors, from, to).await?,
         uploads: uploads(tx, from, to).await?,
         mail_changes,
-        mail_lists,
+        item_lists,
     })
 }
 
@@ -212,7 +212,7 @@ async fn mail_changes(tx: &mut PgConnection, from: &Keys, to: &Keys) -> Result<(
     use sqlx::Row as _;
     let rows = sqlx::query(
         "SELECT id, sealed, false AS list FROM ingest.mail_changes WHERE sealed IS NOT NULL
-         UNION ALL SELECT id, mail_list, true FROM context.action_requests WHERE mail_list IS NOT NULL"
+         UNION ALL SELECT id, item_list, true FROM context.action_requests WHERE item_list IS NOT NULL"
     )
         .fetch_all(&mut *tx)
         .await?;
@@ -226,10 +226,10 @@ async fn mail_changes(tx: &mut PgConnection, from: &Keys, to: &Keys) -> Result<(
             .open_mail_change(change, &old)
             .and_then(|mail| to.seal_mail_change(change, &mail))
             .map_err(key_error)
-            .with_context(|| format!("the saved mail data {change} does not open"))?;
+            .with_context(|| format!("the saved account data {change} does not open"))?;
         if new != old {
             let update = if list {
-                "UPDATE context.action_requests SET mail_list = $2 WHERE id = $1"
+                "UPDATE context.action_requests SET item_list = $2 WHERE id = $1"
             } else {
                 "UPDATE ingest.mail_changes SET sealed = $2 WHERE id = $1"
             };
