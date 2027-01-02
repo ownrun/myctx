@@ -350,7 +350,9 @@ pub async fn a_new_version_takes_no_description(env: &TestServer) -> Result<()> 
     let text = [("description", "Signed in May")];
     let first = created(upload_with(&alice, "", &text, "lease.txt", "unsigned").await?).await?;
     let id = json_str(&first, "file_id")?;
-    let place = json!({"replace_file_id": id, "expected_revision": 1, "reason": "test"});
+    // A blank text is none.
+    let place =
+        json!({"replace_file_id": id, "expected_revision": 1, "text": " ", "reason": "test"});
     let link = env.tool_ok(&jwt, "create_upload_link", place).await?;
     const PDF: &[u8] = b"%PDF-1.7 signed";
     let before = count_disk_blobs(&env.blob_dir);
@@ -358,7 +360,6 @@ pub async fn a_new_version_takes_no_description(env: &TestServer) -> Result<()> 
         let (status, said) = (response.status(), response.text().await?);
         assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
         assert!(said.contains("keeps the description of the file"), "{said}");
-        assert_eq!(count_disk_blobs(&env.blob_dir), before);
         anyhow::Ok(())
     };
     // The field comes after the file, so the contents are stored already.
@@ -390,11 +391,16 @@ pub async fn a_new_version_takes_no_description(env: &TestServer) -> Result<()> 
     let page = json_str(&link, "upload_url")?;
     refused(send(console(), "Another").await?).await?;
     refused(send(env.http.post(page), "Another").await?).await?;
+    // This store names the contents by their hash, so only the clean-up knows that nobody else has them.
+    remove_unused_contents(env).await?;
+    assert_eq!(count_disk_blobs(&env.blob_dir), before);
+    // A raw upload is refused before its first byte.
     let raw = env.http.put(json_str(&link, "raw_upload_url")?);
     let raw = raw
         .header("x-filename", "signed.pdf")
         .header("x-description", "Another");
     refused(raw.body(PDF).send().await?).await?;
+    assert_eq!(count_disk_blobs(&env.blob_dir), before);
 
     // The link still works. The page sends an empty description.
     let saved = send(env.http.post(page), " ").await?;
