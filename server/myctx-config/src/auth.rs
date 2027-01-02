@@ -3,16 +3,19 @@ use std::collections::HashSet;
 use anyhow::{Context, Result};
 use myctx_secret::SecretText;
 pub use myctx_types::ProviderRegistrationMode;
-use myctx_types::{AuthScope, EffectiveScopes, OidcIssuer, OidcProviderId, is_loopback_url};
+use myctx_types::{AuthScope, EffectiveScopes, OidcIssuer, OidcProviderId};
+use nutype::nutype;
+use serde::Deserialize;
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Deserializer};
 use url::Url;
 
 use crate::defaults::{
-    default_external_as_required_scopes, default_external_as_scopes_supported,
-    default_oidc_display_name, default_oidc_groups_claim, default_oidc_scopes,
     default_session_absolute_ttl, default_session_eligibility_recheck_ttl,
     default_session_fresh_auth_ttl, default_session_idle_ttl,
+};
+use crate::entered::{
+    AddressRefused, Words, https_or_this_machine, no_login, no_path, no_query_or_fragment,
+    none_if_empty, url, web_address, without_repeats,
 };
 use crate::limits::{
     EligibilityRecheckTtl, FreshAuthTtl, SessionAbsoluteTtl, SessionIdleTtl, readable,
@@ -35,36 +38,189 @@ pub enum ClientAuthMethod {
     ClientSecretPost,
 }
 
+// The texts of these errors end with a full stop, because `nutype` puts another sentence after them.
+
+/// The name of the provider on the button for the sign-in.
+#[nutype(
+    sanitize(trim, with = sso_without_a_name),
+    validate(with = a_name::<64>, error = NameRefused),
+    derive(Debug, Clone, AsRef, Deserialize, Default),
+    default = ""
+)]
+pub struct ProviderLabel(String);
+
+#[nutype(
+    sanitize(trim),
+    validate(with = a_name::<128>, error = NameRefused),
+    derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, Deserialize)
+)]
+pub struct GroupName(String);
+
+#[derive(Debug, thiserror::Error)]
+#[error("must have 1 to {max} characters, and no control characters.")]
+pub struct NameRefused {
+    max: usize,
+}
+
+fn a_name<const MAX: usize>(name: &str) -> Result<(), NameRefused> {
+    if name.is_empty() || name.chars().count() > MAX || name.chars().any(char::is_control) {
+        return Err(NameRefused { max: MAX });
+    }
+    Ok(())
+}
+
+fn sso_without_a_name(name: String) -> String {
+    if name.is_empty() {
+        "SSO".to_owned()
+    } else {
+        name
+    }
+}
+
+#[nutype(
+    sanitize(trim),
+    validate(not_empty),
+    derive(Debug, Clone, PartialEq, Eq, AsRef, Deserialize)
+)]
+pub struct ClientId(String);
+
+/// A scope that the sign-in asks for.
+#[nutype(
+    sanitize(trim),
+    validate(with = a_scope, error = ScopeRefused),
+    derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, TryFrom, Deserialize)
+)]
+pub struct SignInScope(String);
+
+/// A scope that an app can show or that it needs: one of ours, or one of the protocol for the sign-in.
+#[nutype(
+    sanitize(trim),
+    validate(with = an_external_scope, error = ScopeRefused),
+    derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, TryFrom, Deserialize)
+)]
+pub struct ExternalScope(String);
+
+/// A scope that gives a right, or the old name of one.
+#[nutype(
+    sanitize(trim),
+    validate(with = a_right, error = ScopeRefused),
+    derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, TryFrom, Deserialize)
+)]
+struct RightScope(String);
+
+#[derive(Debug, thiserror::Error)]
+pub enum ScopeRefused {
+    #[error("must be one scope of at most 64 characters, without spaces, quotes and backslashes.")]
+    NoScope,
+    #[error(
+        "must be one of context:read, context:write, sharing:write, vault:read, vault:write, or openid, profile, email, groups, offline_access."
+    )]
+    NotExternal,
+    #[error("must be one of context:read, context:write, sharing:write, vault:read, vault:write.")]
+    NoRight,
+}
+
+fn a_scope(scope: &str) -> Result<(), ScopeRefused> {
+    let fits = (1..=64).contains(&scope.len())
+        && scope
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\');
+    fits.then_some(()).ok_or(ScopeRefused::NoScope)
+}
+
+fn an_external_scope(scope: &str) -> Result<(), ScopeRefused> {
+    (a_right(scope).is_ok() || AuthScope::is_oidc_protocol_scope(scope))
+        .then_some(())
+        .ok_or(ScopeRefused::NotExternal)
+}
+
+fn a_right(scope: &str) -> Result<(), ScopeRefused> {
+    (AuthScope::parse_external(scope).is_some() || AuthScope::is_old_connected_account_scope(scope))
+        .then_some(())
+        .ok_or(ScopeRefused::NoRight)
+}
+
+/// The claim of a token that lists the groups of a person. Dots lead into a claim, as in `realm_access.roles`.
+#[nutype(
+    sanitize(trim),
+    validate(with = a_claim, error = ClaimRefused),
+    derive(Debug, Clone, AsRef, Deserialize, Default),
+    default = "groups"
+)]
+pub struct GroupsClaim(String);
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "must be the name of a claim such as groups, or a path such as realm_access.roles, with at most 128 characters."
+)]
+pub struct ClaimRefused;
+
+fn a_claim(claim: &str) -> Result<(), ClaimRefused> {
+    let fits = claim.len() <= 128
+        && !claim.contains(|c: char| c.is_control() || c.is_whitespace())
+        && claim.split('.').all(|part| !part.is_empty());
+    fits.then_some(()).ok_or(ClaimRefused)
+}
+
+/// Where the server itself reaches the provider.
+#[nutype(
+    validate(with = only_a_host, error = AddressRefused),
+    derive(Debug, Clone, AsRef, Deserialize)
+)]
+pub struct InternalUrl(#[serde(deserialize_with = "url")] Url);
+
+fn only_a_host(url: &Url) -> Result<(), AddressRefused> {
+    web_address(url)?;
+    no_login(url)?;
+    no_path(url)?;
+    no_query_or_fragment(url)
+}
+
+#[nutype(
+    validate(with = encrypted_or_local, error = AddressRefused),
+    derive(Debug, Clone, PartialEq, Eq, AsRef, Deserialize)
+)]
+pub struct IntrospectionUrl(#[serde(deserialize_with = "url")] Url);
+
+fn encrypted_or_local(url: &Url) -> Result<(), AddressRefused> {
+    web_address(url)?;
+    no_login(url)?;
+    if url.fragment().is_some() {
+        return Err(AddressRefused::Has("a fragment"));
+    }
+    https_or_this_machine(url)
+}
+
 /// OIDC identity provider configuration (from `[auth.provider]` or `[[auth.providers]]`).
 #[derive(Debug, Clone)]
 pub struct OidcProviderConfig {
     /// Stable provider identifier (`^[a-z0-9][a-z0-9_-]{0,31}$`).
     pub id: OidcProviderId,
     /// Human-readable IdP label shown on sign-in & invite buttons (e.g. `"Rauthy"`, `"Keycloak"`).
-    pub display_name: String,
+    pub display_name: ProviderLabel,
     /// Canonical public OIDC issuer URL (without trailing slash).
     pub issuer: OidcIssuer,
     /// OIDC client ID registered with the upstream identity provider for Web Console RP flows.
-    pub client_id: String,
+    pub client_id: ClientId,
     /// OIDC token-endpoint client authentication method (`none`, `client_secret_basic`, `client_secret_post`).
     pub client_auth: ClientAuthMethod,
     /// Set exactly if `client_auth` is not `None`.
     pub client_secret: Option<SecretText>,
     /// OIDC scopes requested during browser authorization (must include `openid`).
-    pub scopes: Vec<String>,
+    pub scopes: Vec<SignInScope>,
     /// Explicit provider-level registration policy (`invite_only` | `group` | `anyone`).
     pub registration: ProviderRegistrationMode,
     /// JWT claim name or dot-separated path (e.g. `"groups"` or `"realm_access.roles"`)
     /// checked when `registration = "group"`. Defaults to `"groups"`.
-    pub groups_claim: String,
+    pub groups_claim: GroupsClaim,
     /// Allowed group names required when `registration = "group"`.
-    pub allowed_groups: Vec<String>,
+    pub allowed_groups: Vec<GroupName>,
     /// Mount `POST /oauth/backchannel-logout/{provider_id}` for OIDC Back-Channel Logout 1.0.
     pub backchannel_logout: bool,
     /// Include `logout_url` (from discovered `end_session_endpoint`) on Console `POST /api/auth/logout`.
     pub rp_initiated_logout: bool,
     /// Optional private/loopback URL origin for server-to-IdP calls (discovery, JWKS, token exchange).
-    pub internal_url: Option<Url>,
+    pub internal_url: Option<InternalUrl>,
     /// Forward `Host`, `X-Forwarded-Proto`, and `X-Forwarded-For` from `issuer` onto `internal_url`.
     pub forward_public_host: bool,
 }
@@ -84,7 +240,7 @@ impl OidcProviderConfig {
     pub fn internal_url_trimmed(&self) -> Option<&str> {
         self.internal_url
             .as_ref()
-            .map(|url| url.as_str().trim_end_matches('/'))
+            .map(|url| url.as_ref().as_str().trim_end_matches('/'))
     }
 }
 
@@ -92,33 +248,29 @@ impl OidcProviderConfig {
 #[serde(deny_unknown_fields)]
 struct RawOidcProviderConfig {
     #[serde(default)]
-    id: Option<String>,
-    #[serde(default = "default_oidc_display_name")]
-    display_name: String,
-    issuer: String,
-    client_id: String,
+    id: Option<OidcProviderId>,
+    #[serde(default)]
+    display_name: ProviderLabel,
+    issuer: OidcIssuer,
+    client_id: ClientId,
     #[serde(default)]
     client_auth: ClientAuthMethod,
     client_secret: Option<SecretSetting>,
     /// Only to say what replaced it.
     client_secret_env: Option<IgnoredAny>,
-    #[serde(
-        default = "default_oidc_scopes",
-        deserialize_with = "deserialize_scopes"
-    )]
-    scopes: Vec<String>,
+    scopes: Option<Words<SignInScope>>,
     #[serde(default)]
     registration: ProviderRegistrationMode,
     #[serde(default)]
-    groups_claim: Option<String>,
+    groups_claim: GroupsClaim,
     #[serde(default)]
-    allowed_groups: Vec<String>,
+    allowed_groups: Vec<GroupName>,
     #[serde(default)]
     backchannel_logout: bool,
     #[serde(default)]
     rp_initiated_logout: bool,
-    #[serde(default)]
-    internal_url: Option<String>,
+    #[serde(default, deserialize_with = "none_if_empty")]
+    internal_url: Option<InternalUrl>,
     #[serde(default)]
     forward_public_host: bool,
 }
@@ -131,9 +283,9 @@ pub struct ExternalAsConfig {
     /// Canonical external AS issuer URL without trailing slash (resolved from `provider_id`).
     pub issuer: OidcIssuer,
     /// Scopes advertised in RFC 9728 `scopes_supported`.
-    pub scopes_supported: Vec<String>,
+    pub scopes_supported: Vec<ExternalScope>,
     /// Initial scopes advertised in `401 WWW-Authenticate` challenges and required on every `/mcp` token.
-    pub required_scopes: Vec<String>,
+    pub required_scopes: Vec<ExternalScope>,
     /// Optional fallback canonical capability scopes granted to valid external-AS `/mcp` tokens
     /// that carry no explicit canonical `myctx` scopes (for stock OIDC IdPs without custom scopes).
     /// Never escalates tokens that already carry explicit canonical scopes.
@@ -141,9 +293,9 @@ pub struct ExternalAsConfig {
     /// Optional RFC 7662 token introspection toggle for real-time revocation checks.
     pub introspect: bool,
     /// Optional explicit RFC 7662 introspection URL (otherwise discovered from AS metadata).
-    pub introspection_url: Option<Url>,
+    pub introspection_url: Option<IntrospectionUrl>,
     /// Client ID used for RFC 7662 introspection (required when `introspect = true`).
-    pub introspection_client_id: Option<String>,
+    pub introspection_client_id: Option<ClientId>,
     /// Set exactly if `introspect` is on.
     pub introspection_client_secret: Option<SecretText>,
 }
@@ -151,52 +303,27 @@ pub struct ExternalAsConfig {
 impl ExternalAsConfig {
     /// Space-delimited advertised scopes for RFC 9728 metadata.
     pub fn scopes_supported_param(&self) -> String {
-        self.scopes_supported.join(" ")
+        with_spaces(&self.scopes_supported)
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawExternalAsConfig {
     #[serde(default)]
-    provider: Option<String>,
-    #[serde(
-        default = "default_external_as_scopes_supported",
-        deserialize_with = "deserialize_scopes"
-    )]
-    scopes_supported: Vec<String>,
-    #[serde(
-        default = "default_external_as_required_scopes",
-        deserialize_with = "deserialize_scopes"
-    )]
-    required_scopes: Vec<String>,
-    #[serde(default, deserialize_with = "deserialize_scopes")]
-    default_scopes: Vec<String>,
+    provider: Option<OidcProviderId>,
+    scopes_supported: Option<Words<ExternalScope>>,
+    required_scopes: Option<Words<ExternalScope>>,
+    default_scopes: Option<Words<RightScope>>,
     #[serde(default)]
     introspect: bool,
-    #[serde(default)]
-    introspection_url: Option<String>,
-    #[serde(default)]
-    introspection_client_id: Option<String>,
+    #[serde(default, deserialize_with = "none_if_empty")]
+    introspection_url: Option<IntrospectionUrl>,
+    #[serde(default, deserialize_with = "none_if_empty")]
+    introspection_client_id: Option<ClientId>,
     introspection_client_secret: Option<SecretSetting>,
     /// Only to say what replaced it.
     introspection_client_secret_env: Option<IgnoredAny>,
-}
-
-impl Default for RawExternalAsConfig {
-    fn default() -> Self {
-        Self {
-            provider: None,
-            scopes_supported: default_external_as_scopes_supported(),
-            required_scopes: default_external_as_required_scopes(),
-            default_scopes: Vec::new(),
-            introspect: false,
-            introspection_url: None,
-            introspection_client_id: None,
-            introspection_client_secret: None,
-            introspection_client_secret_env: None,
-        }
-    }
 }
 
 /// Sliding durable Web Console session lifetime & freshness policy (`[auth.sessions]`).
@@ -297,49 +424,13 @@ fn validate_and_build_oidc_provider(
     label: &str,
     require_explicit_id: bool,
 ) -> Result<OidcProviderConfig> {
-    let raw_id = match raw.id {
+    let id = match raw.id {
         Some(id) => id,
         None if require_explicit_id => {
             anyhow::bail!("{label}.id is required when configuring multiple OIDC providers");
         }
-        None => DEFAULT_OIDC_PROVIDER_ID.to_string(),
+        None => OidcProviderId::try_new(DEFAULT_OIDC_PROVIDER_ID)?,
     };
-    let id = OidcProviderId::try_new(&raw_id).with_context(|| format!("invalid {label}.id"))?;
-
-    let issuer =
-        OidcIssuer::try_new(&raw.issuer).with_context(|| format!("invalid {label}.issuer"))?;
-
-    let internal_url = match raw.internal_url {
-        Some(raw_internal) => {
-            let trimmed = raw_internal.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                let parsed =
-                    Url::parse(trimmed).with_context(|| format!("invalid {label}.internal_url"))?;
-                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-                    anyhow::bail!("{label}.internal_url must be http(s) with a host");
-                }
-                if !parsed.username().is_empty()
-                    || parsed.password().is_some()
-                    || parsed.query().is_some()
-                    || parsed.fragment().is_some()
-                    || (parsed.path() != "/" && !parsed.path().is_empty())
-                {
-                    anyhow::bail!(
-                        "{label}.internal_url must be an origin (scheme + host[:port]) without path, userinfo, query, or fragment"
-                    );
-                }
-                Some(parsed)
-            }
-        }
-        None => None,
-    };
-
-    let client_id = raw.client_id.trim().to_string();
-    if client_id.is_empty() {
-        anyhow::bail!("{label}.client_id must not be empty");
-    }
 
     let client_secret = client_secret(
         raw.client_secret,
@@ -360,71 +451,14 @@ fn validate_and_build_oidc_provider(
         }
     }
 
-    let mut normalized_scopes = Vec::with_capacity(raw.scopes.len());
-    let mut seen_scopes = HashSet::new();
-    raw.scopes.iter().zip(1..).try_for_each(|(scope, entry)| {
-        let trimmed = scope.trim();
-        if trimmed.is_empty()
-            || trimmed.len() > 64
-            || !trimmed
-                .bytes()
-                .all(|b| (0x21..=0x7E).contains(&b) && b != b'"' && b != b'\\')
-        {
-            anyhow::bail!("invalid {label}.scopes, entry {entry}");
-        }
-        if seen_scopes.insert(trimmed.to_string()) {
-            normalized_scopes.push(trimmed.to_string());
-        }
-        anyhow::Ok(())
-    })?;
-    if !normalized_scopes.iter().any(|s| s == "openid") {
+    let scopes = Words::or(raw.scopes, &["openid", "profile", "email"])?;
+    if !scopes
+        .iter()
+        .any(|scope: &SignInScope| scope.as_ref() == "openid")
+    {
         anyhow::bail!("{label}.scopes must include \"openid\"");
     }
-
-    let trimmed_display = raw.display_name.trim().to_string();
-    if trimmed_display.chars().count() > 64 || trimmed_display.chars().any(char::is_control) {
-        anyhow::bail!(
-            "{label}.display_name must have at most 64 characters, and no control characters"
-        );
-    }
-    let display_name = if trimmed_display.is_empty() {
-        default_oidc_display_name()
-    } else {
-        trimmed_display
-    };
-
-    let groups_claim = match raw.groups_claim {
-        Some(raw_claim) => {
-            let trimmed = raw_claim.trim();
-            if trimmed.is_empty()
-                || trimmed.len() > 128
-                || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
-                || trimmed.starts_with('.')
-                || trimmed.ends_with('.')
-                || trimmed.contains("..")
-            {
-                anyhow::bail!("invalid {label}.groups_claim");
-            }
-            trimmed.to_string()
-        }
-        None => default_oidc_groups_claim(),
-    };
-
-    let mut allowed_groups = Vec::with_capacity(raw.allowed_groups.len());
-    let mut seen_groups = HashSet::new();
-    raw.allowed_groups
-        .iter()
-        .zip(1..)
-        .try_for_each(|(raw_group, entry)| {
-            let trimmed = raw_group.trim();
-            if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
-                anyhow::bail!("invalid {label}.allowed_groups, entry {entry}");
-            }
-            if seen_groups.insert(trimmed.to_string()) {
-                allowed_groups.push(trimmed.to_string());
-            }
-            anyhow::Ok(())
-        })?;
+    let allowed_groups = without_repeats(raw.allowed_groups);
 
     match raw.registration {
         ProviderRegistrationMode::Group => {
@@ -440,7 +474,7 @@ fn validate_and_build_oidc_provider(
                     "{label} has allowed_groups, but registration = \"anyone\" lets everybody in. Write registration = \"group\" to let in only these groups, or remove allowed_groups"
                 );
             }
-            if is_public_consumer_issuer(issuer.as_str()) {
+            if is_public_consumer_issuer(raw.issuer.as_str()) {
                 anyhow::bail!(
                     "{label}: registration = \"anyone\" is forbidden for an issuer where everybody can get an account; use registration = \"invite_only\" or \"group\""
                 );
@@ -457,18 +491,18 @@ fn validate_and_build_oidc_provider(
 
     Ok(OidcProviderConfig {
         id,
-        display_name,
-        issuer,
-        client_id,
+        display_name: raw.display_name,
+        issuer: raw.issuer,
+        client_id: raw.client_id,
         client_auth: raw.client_auth,
         client_secret,
-        scopes: normalized_scopes,
+        scopes,
         registration: raw.registration,
-        groups_claim,
+        groups_claim: raw.groups_claim,
         allowed_groups,
         backchannel_logout: raw.backchannel_logout,
         rp_initiated_logout: raw.rp_initiated_logout,
-        internal_url,
+        internal_url: raw.internal_url,
         forward_public_host: raw.forward_public_host,
     })
 }
@@ -501,61 +535,37 @@ fn is_public_consumer_issuer(canonical_issuer: &str) -> bool {
     false
 }
 
-fn validate_external_as_scope_list(raw_scopes: &[String], label: &str) -> Result<Vec<String>> {
-    let mut normalized = Vec::with_capacity(raw_scopes.len());
-    let mut seen = HashSet::new();
-    raw_scopes.iter().zip(1..).try_for_each(|(scope, entry)| {
-        let trimmed = scope.trim();
-        if trimmed == AuthScope::ConsoleFull.as_str() {
-            anyhow::bail!("{label} must never include internal-only scope \"console:full\"");
-        }
-        if AuthScope::parse_external(trimmed).is_none()
-            && !AuthScope::is_oidc_protocol_scope(trimmed)
-            && !AuthScope::is_old_connected_account_scope(trimmed)
-        {
-            anyhow::bail!(
-                "invalid {label}, entry {entry}: must be a canonical external scope (context:read, context:write, sharing:write, vault:read, vault:write) or OIDC protocol scope (openid, profile, email, groups, offline_access)"
-            );
-        }
-        if seen.insert(trimmed.to_string()) {
-            normalized.push(trimmed.to_string());
-        }
-        anyhow::Ok(())
-    })?;
-    if normalized.is_empty() {
-        anyhow::bail!("{label} must contain at least one scope");
-    }
-    Ok(normalized)
+fn external_scopes(
+    entered: Option<Words<ExternalScope>>,
+    usual: &[&str],
+    label: &str,
+) -> Result<Vec<ExternalScope>> {
+    let scopes = Words::or(entered, usual)?;
+    anyhow::ensure!(
+        !scopes.is_empty(),
+        "{label} must contain at least one scope"
+    );
+    Ok(scopes)
 }
 
-fn validate_external_as_default_scopes(raw_scopes: &[String]) -> Result<EffectiveScopes> {
-    if raw_scopes.is_empty() {
-        return Ok(EffectiveScopes::default());
-    }
-    let (old, scopes): (Vec<_>, Vec<_>) = raw_scopes
+fn with_spaces(scopes: &[ExternalScope]) -> String {
+    let scopes: Vec<_> = scopes.iter().map(|scope| scope.as_ref()).collect();
+    scopes.join(" ")
+}
+
+fn validate_external_as_default_scopes(scopes: &[RightScope]) -> Result<EffectiveScopes> {
+    if scopes
         .iter()
-        .zip(1..)
-        .partition(|(scope, _)| AuthScope::is_old_connected_account_scope(scope));
-    if !old.is_empty() {
+        .any(|scope| AuthScope::is_old_connected_account_scope(scope.as_ref()))
+    {
         tracing::warn!(
             "auth.external_as.default_scopes: sources:read and sources:write are ignored. A person decides on the page of a connected account what assistants may do with it"
         );
     }
-    let parsed = scopes.into_iter().map(|(scope, entry)| {
-        let trimmed = scope.trim();
-        if trimmed == AuthScope::ConsoleFull.as_str() {
-            anyhow::bail!(
-                "auth.external_as.default_scopes must never include internal-only scope \"console:full\""
-            );
-        }
-        let Some(canonical) = AuthScope::parse_external(trimmed) else {
-            anyhow::bail!(
-                "invalid auth.external_as.default_scopes, entry {entry}: must be a canonical external capability scope (context:read, context:write, sharing:write, vault:read, vault:write)"
-            );
-        };
-        Ok(canonical)
-    }).collect::<Result<Vec<_>>>()?;
-    EffectiveScopes::from_scopes(parsed)
+    let rights = scopes
+        .iter()
+        .filter_map(|scope| AuthScope::parse_external(scope.as_ref()));
+    EffectiveScopes::from_scopes(rights)
         .context("invalid auth.external_as.default_scopes combination")
 }
 
@@ -564,18 +574,9 @@ fn validate_and_build_external_as(
     providers: &[OidcProviderConfig],
 ) -> Result<ExternalAsConfig> {
     let provider = match raw.provider {
-        Some(raw_id) => {
-            let parsed_id =
-                OidcProviderId::try_new(&raw_id).context("invalid auth.external_as.provider")?;
-            providers
-                .iter()
-                .find(|p| p.id == parsed_id)
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "auth.external_as.provider does not match the id of any configured OIDC provider"
-                    )
-                })?
-        }
+        Some(id) => providers.iter().find(|p| p.id == id).context(
+            "auth.external_as.provider does not match the id of any configured OIDC provider",
+        )?,
         None => {
             if providers.len() == 1 {
                 &providers[0]
@@ -587,59 +588,32 @@ fn validate_and_build_external_as(
         }
     };
 
-    let scopes_supported = validate_external_as_scope_list(
-        &raw.scopes_supported,
+    let scopes_supported = external_scopes(
+        raw.scopes_supported,
+        &["context:read", "context:write"],
         "auth.external_as.scopes_supported",
     )?;
-    let required_scopes =
-        validate_external_as_scope_list(&raw.required_scopes, "auth.external_as.required_scopes")?;
+    let required_scopes = external_scopes(
+        raw.required_scopes,
+        &["context:read"],
+        "auth.external_as.required_scopes",
+    )?;
 
     required_scopes.iter().try_for_each(|req| {
-        if !scopes_supported.iter().any(|s| s == req) {
+        if !scopes_supported.contains(req) {
             anyhow::bail!(
-                "auth.external_as.required_scopes entry {req:?} must also be listed in auth.external_as.scopes_supported"
+                "auth.external_as.required_scopes entry {:?} must also be listed in auth.external_as.scopes_supported",
+                req.as_ref()
             );
         }
         anyhow::Ok(())
     })?;
 
     // Ensure canonical scopes in required_scopes satisfy the write-requires-read lattice.
-    let required_joined = required_scopes.join(" ");
-    let _ = EffectiveScopes::from_external_scope_str(&required_joined)
+    let _ = EffectiveScopes::from_external_scope_str(&with_spaces(&required_scopes))
         .context("invalid auth.external_as.required_scopes combination")?;
 
-    let default_scopes = validate_external_as_default_scopes(&raw.default_scopes)?;
-
-    let introspection_url = match raw.introspection_url {
-        Some(raw_url) if !raw_url.trim().is_empty() => {
-            let trimmed = raw_url.trim();
-            let parsed =
-                Url::parse(trimmed).context("invalid auth.external_as.introspection_url")?;
-            if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
-                anyhow::bail!("auth.external_as.introspection_url must be http(s) with a host");
-            }
-            if parsed.scheme() == "http" && !is_loopback_url(&parsed) {
-                anyhow::bail!(
-                    "auth.external_as.introspection_url must use https:// for non-loopback hosts"
-                );
-            }
-            if !parsed.username().is_empty()
-                || parsed.password().is_some()
-                || parsed.fragment().is_some()
-            {
-                anyhow::bail!(
-                    "auth.external_as.introspection_url must not contain userinfo or fragment"
-                );
-            }
-            Some(parsed)
-        }
-        _ => None,
-    };
-
-    let introspection_client_id = raw
-        .introspection_client_id
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let default_scopes = validate_external_as_default_scopes(&Words::or(raw.default_scopes, &[])?)?;
 
     let introspection_client_secret = client_secret(
         raw.introspection_client_secret,
@@ -648,7 +622,7 @@ fn validate_and_build_external_as(
     )?;
 
     if raw.introspect {
-        if introspection_client_id.is_none() {
+        if raw.introspection_client_id.is_none() {
             anyhow::bail!(
                 "auth.external_as.introspection_client_id is required when introspect = true"
             );
@@ -658,8 +632,8 @@ fn validate_and_build_external_as(
                 "auth.external_as.introspection_client_secret is required when introspect = true"
             );
         }
-    } else if introspection_url.is_some()
-        || introspection_client_id.is_some()
+    } else if raw.introspection_url.is_some()
+        || raw.introspection_client_id.is_some()
         || introspection_client_secret.is_some()
     {
         anyhow::bail!(
@@ -674,8 +648,8 @@ fn validate_and_build_external_as(
         required_scopes,
         default_scopes,
         introspect: raw.introspect,
-        introspection_url,
-        introspection_client_id,
+        introspection_url: raw.introspection_url,
+        introspection_client_id: raw.introspection_client_id,
         introspection_client_secret,
     })
 }
@@ -761,21 +735,4 @@ pub fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
         external_as,
         sessions,
     })
-}
-
-fn deserialize_scopes<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum ScopesInput {
-        SpaceSeparated(String),
-        List(Vec<String>),
-    }
-
-    match ScopesInput::deserialize(deserializer)? {
-        ScopesInput::SpaceSeparated(s) => Ok(s.split_whitespace().map(str::to_string).collect()),
-        ScopesInput::List(list) => Ok(list),
-    }
 }

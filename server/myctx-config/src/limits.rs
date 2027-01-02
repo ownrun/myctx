@@ -103,7 +103,7 @@ pub struct ChunksPerPart(u32);
 #[nutype(
     const_fn,
     validate(with = u64_within::<MIN_PROVIDER_MAX_PART_BYTES, NO_MAX>, error = NumberOutsideLimit),
-    derive(Debug, Clone, Copy, PartialEq, Eq)
+    derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)
 )]
 pub struct ProviderPartBytes(u64);
 
@@ -184,16 +184,16 @@ pub struct MultipartSessionTtl(#[serde(deserialize_with = "deserialize_duration"
 #[nutype(
     const_fn,
     validate(with = more_than_zero, error = TimeOutsideLimit),
-    derive(Debug, Clone, Copy, PartialEq, Eq)
+    derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)
 )]
-pub struct S3RequestTimeout(Duration);
+pub struct S3RequestTimeout(#[serde(deserialize_with = "deserialize_duration")] Duration);
 
 #[nutype(
     const_fn,
     validate(with = more_than_zero, error = TimeOutsideLimit),
-    derive(Debug, Clone, Copy, PartialEq, Eq)
+    derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)
 )]
-pub struct S3ConnectTimeout(Duration);
+pub struct S3ConnectTimeout(#[serde(deserialize_with = "deserialize_duration")] Duration);
 
 /// PostgreSQL counts in milliseconds, and 0 lets a statement run without a limit. So a shorter
 /// time must not become 0. PostgreSQL also refuses more than 24 days, but only when a request starts.

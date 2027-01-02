@@ -8,8 +8,7 @@ use myctx_config::{Config, LocalPlaintextConfig, ProviderRegistrationMode, Store
 use myctx_oidc::probe;
 use myctx_types::StoreName;
 
-use crate::options::oauth_options;
-use crate::options::pool_options;
+use crate::options::{oauth_options, pool_options, texts};
 use crate::run::connect_database;
 
 /// Outcome of one diagnostic check in `myctx doctor`.
@@ -354,7 +353,7 @@ fn check_external_as_sanity(config: &Config) -> DoctorCheck {
             "provider={}, issuer={}, registration={reg_str}, required_scopes=[{}]{default_scopes_note}, introspect={}, public_tool_list={}, host={host} ({https_note}), origins={}",
             ext.provider_id,
             ext.issuer,
-            ext.required_scopes.join(", "),
+            texts(&ext.required_scopes).join(", "),
             ext.introspect,
             config.server.public_tool_list,
             rmcp_origins.len(),
@@ -604,7 +603,7 @@ blob_dir = "{}"
         };
         let report = config_not_loaded(err).format_report();
         assert!(
-            report.contains("line 17, column 25: a host must be a name or an IP address"),
+            report.contains("line 17, column 25: connectors.allowed_private_hosts, entry 1: a host must be a name"),
             "{report}"
         );
         Ok(())

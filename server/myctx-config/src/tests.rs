@@ -85,17 +85,20 @@ allowed_groups = ["myctx"]
         cfg.auth.providers[0].registration,
         ProviderRegistrationMode::Group
     );
-    assert_eq!(cfg.auth.providers[0].groups_claim, "groups");
+    assert_eq!(cfg.auth.providers[0].groups_claim.as_ref(), "groups");
     assert_eq!(cfg.auth.external_as.provider_id.as_str(), "rauthy");
     assert_eq!(
         cfg.auth.external_as.issuer.as_str(),
         "https://auth.example.com/auth/v1"
     );
     assert_eq!(
-        cfg.auth.external_as.scopes_supported,
-        vec!["context:read", "context:write"]
+        texts(&cfg.auth.external_as.scopes_supported),
+        ["context:read", "context:write"]
     );
-    assert_eq!(cfg.auth.external_as.required_scopes, vec!["context:read"]);
+    assert_eq!(
+        texts(&cfg.auth.external_as.required_scopes),
+        ["context:read"]
+    );
     assert_eq!(
         cfg.auth.sessions.idle_ttl.into_inner(),
         Duration::from_secs(604_800)
@@ -123,7 +126,7 @@ public_base_url = "http://localhost:8090"
 
 [server.origins]
 base = "none"
-additional = ["https://app.example.com/", "https://app.example.com:443"]
+additional = ["https://app.example.com/", "https://app.example.com:443", "https://demo@App.example.com"]
 
 [auth.provider]
 issuer = "http://localhost:8085/auth/v1"
@@ -237,6 +240,10 @@ client_id = "lc"
     });
 }
 
+fn texts<T: AsRef<str>>(list: &[T]) -> Vec<&str> {
+    list.iter().map(AsRef::as_ref).collect()
+}
+
 /// `client` goes into `[auth.provider]` and `external` into `[auth.external_as]`.
 fn toml_with(client: &str, external: &str) -> String {
     base_toml(external).replace(
@@ -326,22 +333,18 @@ fn refused_without_the_secret<T>(loaded: Result<T>, reason: &str) -> Result<()> 
 
 /// Somebody can put a secret into the wrong line, and logs are often open to more people than the config.
 #[rstest]
-#[case("", "id = 'DEMO!'", "invalid auth.provider.id")]
-#[case(
-    "",
-    "scopes = ['openid', 'DEMO key']",
-    "invalid auth.provider.scopes, entry 2"
-)]
-#[case("", "groups_claim = 'DEMO key'", "invalid auth.provider.groups_claim")]
+#[case("", "id = 'DEMO!'", "auth.provider.id")]
+#[case("", "scopes = ['openid', 'DEMO key']", "auth.provider.scopes, entry 2")]
+#[case("", "groups_claim = 'DEMO key'", "auth.provider.groups_claim")]
 #[case(
     "",
     "allowed_groups = ['family', \"DEMO\\u0007\"]",
-    "invalid auth.provider.allowed_groups, entry 2"
+    "auth.provider.allowed_groups, entry 2"
 )]
 #[case(
     "",
     "[auth.external_as]\nprovider = 'DEMO!'",
-    "invalid auth.external_as.provider"
+    "auth.external_as.provider"
 )]
 #[case(
     "",
@@ -351,19 +354,19 @@ fn refused_without_the_secret<T>(loaded: Result<T>, reason: &str) -> Result<()> 
 #[case(
     "",
     "[auth.external_as]\nscopes_supported = ['openid', 'DEMO']",
-    "invalid auth.external_as.scopes_supported, entry 2"
+    "auth.external_as.scopes_supported, entry 2"
 )]
 #[case(
     "",
     "[auth.external_as]\nrequired_scopes = ['DEMO']",
-    "invalid auth.external_as.required_scopes, entry 1"
+    "auth.external_as.required_scopes, entry 1"
 )]
 #[case(
     "",
     "[auth.external_as]\ndefault_scopes = ['sources:read', 'DEMO']",
-    "invalid auth.external_as.default_scopes, entry 2"
+    "auth.external_as.default_scopes, entry 2"
 )]
-#[case("", "[files]\ndefault_store = 'DEMO!'", "invalid files.default_store")]
+#[case("", "[files]\ndefault_store = 'DEMO!'", "files.default_store")]
 #[case(
     "",
     "[files]\ndefault_store = 'demo7341'",
@@ -394,12 +397,12 @@ client_id = "myctx"
 }
 
 #[rstest]
-#[case("\"us-west-004\"", "invalid files.stores.myb2.region")]
-#[case("\"bkt\"", "invalid files.stores.myb2.bucket")]
-#[case("\"prod\"", "invalid files.stores.myb2.prefix")]
+#[case("\"us-west-004\"", "files.stores.myb2.region: ")]
+#[case("\"bkt\"", "files.stores.myb2.bucket: ")]
+#[case("\"prod\"", "files.stores.myb2.prefix: ")]
 #[case(
     "\"https://s3.example.com\"",
-    "files.stores.myb2.endpoint must use https://"
+    "files.stores.myb2.endpoint: must be an address"
 )]
 fn a_secret_in_the_wrong_setting_of_a_store_is_not_shown(
     #[case] from: &str,
@@ -412,7 +415,10 @@ fn a_secret_in_the_wrong_setting_of_a_store_is_not_shown(
 fn a_name_has_characters_and_not_bytes() -> Result<()> {
     let load = |length| auth_with(&format!("display_name = '{}'", "é".repeat(length)), "");
     load(64)?;
-    refused_without_the_secret(load(65), "must have at most 64 characters")
+    refused_without_the_secret(
+        load(65),
+        "auth.provider.display_name: must have 1 to 64 characters",
+    )
 }
 
 #[test]
@@ -707,16 +713,16 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
     assert!(main_cfg.server.db_url.is_some());
     assert_eq!(main_cfg.auth.external_as.provider_id.as_str(), "rauthy");
     assert_eq!(
-        main_cfg.auth.external_as.required_scopes,
-        vec!["context:read".to_string()]
+        texts(&main_cfg.auth.external_as.required_scopes),
+        ["context:read"]
     );
     assert_eq!(
         main_cfg.auth.external_as_provider().registration,
         ProviderRegistrationMode::Group
     );
     assert_eq!(
-        main_cfg.auth.external_as_provider().allowed_groups,
-        vec!["myctx".to_string()]
+        texts(&main_cfg.auth.external_as_provider().allowed_groups),
+        ["myctx"]
     );
 
     // 2. Rauthy external-AS integration config + bootstrap JSON files must parse and cross-check.
@@ -736,13 +742,13 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
     let rauthy_cfg = Config::from_toml_and_secrets(&rauthy_toml, RuntimeSecrets::default())?;
     assert!(rauthy_cfg.server.db_url.is_some());
     assert_eq!(
-        rauthy_cfg.auth.external_as.required_scopes.join(" "),
-        "context:read context:write"
+        texts(&rauthy_cfg.auth.external_as.required_scopes),
+        ["context:read", "context:write"]
     );
     let provider = rauthy_cfg.auth.external_as_provider();
     assert_eq!(provider.id_str(), "rauthy");
     assert_eq!(provider.registration, ProviderRegistrationMode::Group);
-    assert_eq!(provider.allowed_groups, vec!["myctx".to_string()]);
+    assert_eq!(texts(&provider.allowed_groups), ["myctx"]);
     assert!(provider.backchannel_logout);
     assert!(provider.rp_initiated_logout);
 
@@ -768,9 +774,9 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
         .scopes_supported
         .iter()
         .for_each(|supported| {
-            if AuthScope::parse_external(supported).is_some() {
+            if AuthScope::parse_external(supported.as_ref()).is_some() {
                 assert!(
-                    scope_names.contains(&supported.as_str()),
+                    scope_names.contains(&supported.as_ref()),
                     "scope {supported:?} of the demo is missing from bootstrap/scopes.json"
                 );
             }
@@ -784,7 +790,7 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
         .as_array()
         .context("clients.json must be an array")?
         .iter()
-        .find(|c| c["id"].as_str() == Some(provider.client_id.as_str()))
+        .find(|c| c["id"].as_str() == Some(provider.client_id.as_ref()))
         .context("clients.json missing myctx-console client")?;
     let expected_cb = format!(
         "{}/oauth/callback",
@@ -817,7 +823,7 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
         .collect();
     provider.allowed_groups.iter().for_each(|required_group| {
         assert!(
-            group_names.contains(&required_group.as_str()),
+            group_names.contains(&required_group.as_ref()),
             "bootstrap/groups.json missing allowed group {required_group:?}"
         );
     });
@@ -2223,12 +2229,12 @@ default_scopes = [
 "#;
     let cfg = Config::from_toml_and_secrets(valid_toml, RuntimeSecrets::default())?;
     assert_eq!(
-        cfg.auth.external_as.scopes_supported,
-        vec!["openid", "email", "groups", "sources:read", "sources:write"]
+        texts(&cfg.auth.external_as.scopes_supported),
+        ["openid", "email", "groups", "sources:read", "sources:write"]
     );
     assert_eq!(
-        cfg.auth.external_as.required_scopes,
-        vec!["openid", "email", "groups", "sources:read"]
+        texts(&cfg.auth.external_as.required_scopes),
+        ["openid", "email", "groups", "sources:read"]
     );
     assert!(
         cfg.auth
@@ -2435,22 +2441,154 @@ poll_interval = "5s"
 
 /// Everything after the address would land behind it, as in `https://ctx.example.com/?a/mcp`.
 #[rstest]
-#[case("https://ctx.example.com/?a=DEMO")]
-#[case("https://ctx.example.com/?")]
-#[case("https://ctx.example.com/#DEMO")]
-#[case("https://DEMO@ctx.example.com")]
-#[case("https://:DEMO@ctx.example.com")]
-fn the_public_address_is_only_an_address(#[case] address: &str) -> Result<()> {
+#[case(
+    "https://ctx.example.com/?a=DEMO",
+    "must not have a query or a fragment."
+)]
+#[case("https://ctx.example.com/?", "must not have a query or a fragment.")]
+#[case(
+    "https://ctx.example.com/#DEMO",
+    "must not have a query or a fragment."
+)]
+#[case("https://DEMO@ctx.example.com", "must not have a login.")]
+#[case("https://:DEMO@ctx.example.com", "must not have a login.")]
+#[case(
+    "https://ctx.example.com/DEMO",
+    "must not have a path, because myctx needs a host name of its own."
+)]
+#[case("http://demo.example.com", "must start with https://")]
+#[case("DEMO", "must be an address that starts with https://")]
+fn the_public_address_is_only_an_address(
+    #[case] address: &str,
+    #[case] reason: &str,
+) -> Result<()> {
     let toml = format!(
         "[server]\npublic_base_url = \"{address}\"\n[auth.provider]\nissuer = \"https://id.example.com\"\nclient_id = \"myctx\"\n"
     );
-    let refused = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default()).err();
-    let error = format!("{:#}", refused.context("accepted")?);
-    assert_eq!(
-        error,
-        "server.public_base_url must not have a login, a query or a fragment"
-    );
-    Ok(())
+    let loaded = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default());
+    let reason = format!("line 2, column 19: server.public_base_url: {reason}");
+    refused_without_the_secret(loaded, &reason)
+}
+
+/// The same word in every kind of setting, and where it goes in the file.
+#[rstest]
+#[case::number(
+    "[server]\ntrash_days = 'DEMO'",
+    "server.trash_days: has a value of the wrong kind"
+)]
+#[case::large_number(
+    "[server]\ntrash_days = 7341000",
+    "server.trash_days: has a value that does not fit"
+)]
+#[case::larger_than_any(
+    "[server]\ntrash_days = 73410000000000000000000",
+    "server.trash_days: has a value that does not fit"
+)]
+#[case::yes_or_no(
+    "[server]\npublic_tool_list = 'DEMO'",
+    "server.public_tool_list: has a value of the wrong kind"
+)]
+#[case::text(
+    "[server]\npublic_base_url = 7341",
+    "server.public_base_url: has a value of the wrong kind"
+)]
+#[case::address("[server]\nbind_addr = 'DEMO'", "server.bind_addr: ")]
+#[case::table("server = 'DEMO'", "server: has a value of the wrong kind")]
+#[case::list(
+    "[server.origins]\nadditional = 'DEMO'",
+    "server.origins.additional: has a value of the wrong kind"
+)]
+#[case::origin(
+    "[server.origins]\nadditional = ['https://a.example', 'https://a.example/DEMO']",
+    "server.origins.additional, entry 2: must not have a path."
+)]
+#[case::choice(
+    "[auth.provider]\nclient_auth = 'DEMO'",
+    "auth.provider.client_auth: must be one of: none, client_secret_basic, client_secret_post"
+)]
+#[case::registration(
+    "[auth.provider]\nregistration = 'DEMO'",
+    "auth.provider.registration: must be one of: "
+)]
+#[case::in_a_list(
+    "[[auth.providers]]\nissuer = 'https://a.example'\nclient_id = 'a'\n[[auth.providers]]\nissuer = 'DEMO'",
+    "auth.providers[1].issuer: "
+)]
+#[case::internal_url(
+    "[auth.provider]\ninternal_url = 'http://a.example/DEMO'",
+    "auth.provider.internal_url: must not have a path."
+)]
+#[case::client_id("[auth.provider]\nclient_id = ' '", "auth.provider.client_id: ")]
+#[case::introspection_url(
+    "[auth.external_as]\nintrospection_url = 'http://a.example/DEMO'",
+    "auth.external_as.introspection_url: must start with https://"
+)]
+#[case::scopes_as_a_text(
+    "[auth.external_as]\nscopes_supported = 'openid DEMO'",
+    "auth.external_as.scopes_supported: must be one of "
+)]
+#[case::console_scope(
+    "[auth.external_as]\ndefault_scopes = ['console:full']",
+    "auth.external_as.default_scopes, entry 1: must be one of "
+)]
+#[case::folder(
+    "[files]\nblob_dir = ''",
+    "files.blob_dir: must be the path of a folder."
+)]
+#[case::kind_of_store(
+    "[files.stores.one]\ntype = 'DEMO'",
+    "files.stores.one.type: must be one of: local, s3"
+)]
+#[case::folder_of_a_store(
+    "[files.stores.one]\ntype = 'local'\nblob_dir = ''",
+    "files.stores.one.blob_dir: must be the path of a folder."
+)]
+#[case::encryption(
+    "[files.stores.one.encryption]\nmode = 'DEMO'",
+    "files.stores.one.encryption.mode: must be one of: encrypted"
+)]
+#[case::generation(
+    "[[files.stores.one.encryption.generations]]\nid = 0",
+    "files.stores.one.encryption.generations[0].id: has a value that does not fit"
+)]
+#[case::name_of_a_store(
+    "[files.stores.'DEMO 7341']\ntype = 'local'",
+    "files.stores: the name of a store: "
+)]
+#[case::same_name(
+    "[files.stores.one]\ntype = 'local'\n[files.stores.ONE]\ntype = 'local'",
+    "files.stores: two stores have the same name"
+)]
+#[case::quotas("[quotas]\nperiod = 'DEMO'", "quotas.period: must be one of: ")]
+fn no_kind_of_setting_shows_what_was_entered(
+    #[case] toml: &str,
+    #[case] reason: &str,
+) -> Result<()> {
+    let loaded = Config::from_toml_and_secrets(toml, RuntimeSecrets::default());
+    let shown = loaded.as_ref().err().map(|error| format!("{error:#}"));
+    assert!(shown.is_some_and(|shown| shown.contains("line ")));
+    refused_without_the_secret(loaded, reason)
+}
+
+#[rstest]
+#[case::bucket_of_a_folder(
+    "local",
+    "bucket = 'demo'",
+    "files.stores.one.bucket is only for a store with type = \"s3\""
+)]
+#[case::folder_of_s3(
+    "s3",
+    "blob_dir = '/demo'",
+    "files.stores.one.blob_dir is only for a store with type = \"local\""
+)]
+#[case::no_endpoint("s3", "", "files.stores.one.endpoint is missing")]
+fn a_store_has_the_settings_of_its_kind(
+    #[case] kind: &str,
+    #[case] setting: &str,
+    #[case] reason: &str,
+) -> Result<()> {
+    let store = format!("[files.stores.one]\ntype = '{kind}'\n{setting}");
+    refused_without_the_secret(test_config("", &store, RuntimeSecrets::default()), reason)
 }
 
 #[test]
@@ -2490,7 +2628,7 @@ required_scopes = ["openid"]
             .external_as
             .introspection_url
             .as_ref()
-            .map(url::Url::as_str),
+            .map(|url| url.as_ref().as_str()),
         Some("http://127.0.0.1:8080/oauth/introspect")
     );
     Ok(())
@@ -2551,7 +2689,7 @@ fn an_error_of_toml_says_where_it_is() {
         .map(|err| format!("{err:#}"))
         .unwrap_or_default();
     assert!(
-        error.contains("line 3, column 3: unknown field `wrong`"),
+        error.contains("line 3, column 3: server: unknown field `wrong`"),
         "{error}"
     );
 }
@@ -2580,7 +2718,7 @@ fn an_allowed_private_host_that_is_none_is_refused_without_showing_it() -> anyho
             .map(|err| format!("{err:#}"))
             .unwrap_or_default();
         assert!(
-            error.contains("line 7, column 25: a host must be a name or an IP address"),
+            error.contains("line 7, column 25: connectors.allowed_private_hosts, entry 2: a host must be a name"),
             "{error}"
         );
         assert!(!error.contains("made-up-secret"), "{error}");
@@ -2642,10 +2780,7 @@ fn the_id_and_the_folder_of_an_encrypted_store_are_not_shown() -> Result<()> {
     };
     let id = StoreId::now_v7().to_string();
     let wrong_id = load("/tmp/demo", "DEMO");
-    refused_without_the_secret(
-        wrong_id,
-        "invalid files.stores.local_enc.encryption.store_id",
-    )?;
+    refused_without_the_secret(wrong_id, "files.stores.local_enc.encryption.store_id: ")?;
     let folder = "files.stores.local_enc.blob_dir must be an absolute path";
     refused_without_the_secret(load("DEMO", &id), folder)
 }
@@ -2812,7 +2947,7 @@ fn a_setting_of_a_store_has_a_limit(
         let refused = s3_store_with(&format!("{setting} = {value}")).err();
         let error = format!("{:?}", refused.context("accepted")?);
         assert!(
-            error.contains(&format!("invalid files.stores.myb2.{setting}")),
+            error.contains(&format!("files.stores.myb2.{setting}: ")),
             "{error}"
         );
         assert!(error.contains(text), "{error}");
@@ -2822,18 +2957,14 @@ fn a_setting_of_a_store_has_a_limit(
 
 #[rstest]
 #[case("active_gen = 1", "active_gen = 0", "active_gen")]
-#[case("id = 1", "id = 0", "generations[].id")]
+#[case("id = 1", "id = 0", "generations[0].id")]
 fn a_generation_is_not_0(
     #[case] from: &str,
     #[case] to: &str,
     #[case] setting: &str,
 ) -> Result<()> {
-    let error = s3_store_changed(from, to).err().context("accepted")?;
-    assert_eq!(
-        format!("{error:#}"),
-        format!("files.stores.myb2.encryption.{setting} must be at least 1, not 0")
-    );
-    Ok(())
+    let reason = format!("files.stores.myb2.encryption.{setting}: has a value that does not fit");
+    refused_without_the_secret(s3_store_changed(from, to), &reason)
 }
 
 #[test]
@@ -2846,7 +2977,7 @@ fn the_smallest_part_has_room_for_five_chunks() -> Result<()> {
     assert!(error.contains("provider ceiling (5)"), "{error}");
     let error = load(5_243_239).err().context("accepted")?;
     assert!(
-        error.contains("invalid files.stores.myb2.provider_max_part_bytes")
+        error.contains("files.stores.myb2.provider_max_part_bytes: ")
             && error.contains("must be at least 5243240, not 5243239."),
         "{error}"
     );

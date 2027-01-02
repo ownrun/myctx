@@ -1,0 +1,269 @@
+//! Reads `config.toml` into the types of this crate.
+//!
+//! The error of the TOML library repeats a value that does not fit, and that can be a secret in the wrong line. So the
+//! library only reads the text, and `serde` fills the types with an error of our own, which never gets the value.
+
+use std::fmt;
+use std::ops::Range;
+
+use serde::de::{
+    DeserializeOwned, DeserializeSeed, Expected, IntoDeserializer, Unexpected, Visitor,
+};
+use serde::{Deserializer, de, forward_to_deserialize_any};
+use toml::Spanned;
+use toml::de::{DeArray, DeInteger, DeString, DeTable, DeValue};
+
+/// The error says where it is, and never what was entered.
+pub(crate) fn parse_toml<T: DeserializeOwned>(text: &str) -> anyhow::Result<T> {
+    let place = |span: Option<Range<usize>>| {
+        let before = text.get(..span?.start)?;
+        let line = before.split('\n').count();
+        let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+        Some(format!("line {line}, column {column}"))
+    };
+    let (place, err) = match DeTable::parse(text) {
+        Ok(table) => {
+            let span = table.span();
+            let table = Entered(Spanned::new(span, DeValue::Table(table.into_inner())));
+            match T::deserialize(table) {
+                Ok(read) => return Ok(read),
+                Err(refused) => (place(refused.span.clone()), anyhow::Error::new(refused)),
+            }
+        }
+        Err(mut no_toml) => {
+            no_toml.set_input(None);
+            (place(no_toml.span()), anyhow::Error::new(no_toml))
+        }
+    };
+    Err(match place {
+        Some(place) => err.context(place),
+        None => err,
+    })
+}
+
+/// Why a setting is refused, and where it stands.
+#[derive(Debug)]
+struct Refused {
+    reason: String,
+    /// From the inside to the outside.
+    path: Vec<Step>,
+    span: Option<Range<usize>>,
+}
+
+#[derive(Debug)]
+enum Step {
+    Setting(String),
+    Entry(usize),
+}
+
+impl Refused {
+    /// The innermost place counts, because it is the first.
+    fn at(mut self, span: Range<usize>) -> Self {
+        self.span.get_or_insert(span);
+        self
+    }
+
+    fn inside(mut self, step: Step) -> Self {
+        self.path.push(step);
+        self
+    }
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.path
+            .iter()
+            .enumerate()
+            .rev()
+            .try_for_each(|(steps_left, step)| match step {
+                Step::Setting(name) if steps_left + 1 == self.path.len() => f.write_str(name),
+                Step::Setting(name) => write!(f, ".{name}"),
+                Step::Entry(index) if steps_left == 0 => write!(f, ", entry {}", index + 1),
+                Step::Entry(index) => write!(f, "[{index}]"),
+            })?;
+        if !self.path.is_empty() {
+            f.write_str(": ")?;
+        }
+        f.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl de::Error for Refused {
+    fn custom<T: fmt::Display>(reason: T) -> Self {
+        Self {
+            reason: reason.to_string(),
+            path: Vec::new(),
+            span: None,
+        }
+    }
+
+    fn invalid_type(_entered: Unexpected<'_>, expected: &dyn Expected) -> Self {
+        Self::custom(format_args!(
+            "has a value of the wrong kind, expected {expected}"
+        ))
+    }
+
+    fn invalid_value(_entered: Unexpected<'_>, expected: &dyn Expected) -> Self {
+        Self::custom(format_args!(
+            "has a value that does not fit, expected {expected}"
+        ))
+    }
+
+    fn unknown_variant(_entered: &str, expected: &'static [&'static str]) -> Self {
+        Self::custom(format_args!("must be one of: {}", expected.join(", ")))
+    }
+}
+
+/// A value of the file, with its place.
+struct Entered<'i>(Spanned<DeValue<'i>>);
+
+impl<'de> IntoDeserializer<'de, Refused> for Entered<'de> {
+    type Deserializer = Self;
+
+    fn into_deserializer(self) -> Self {
+        self
+    }
+}
+
+impl<'de> Deserializer<'de> for Entered<'de> {
+    type Error = Refused;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Refused> {
+        let span = self.0.span();
+        match self.0.into_inner() {
+            DeValue::String(text) => visitor.visit_string(text.into_owned()),
+            DeValue::Integer(number) => visit_integer(&number, visitor),
+            DeValue::Float(number) => match number.as_str().parse() {
+                Ok(number) => visitor.visit_f64(number),
+                Err(_) => Err(de::Error::invalid_value(
+                    Unexpected::Other("number"),
+                    &visitor,
+                )),
+            },
+            DeValue::Boolean(yes) => visitor.visit_bool(yes),
+            DeValue::Datetime(_) => {
+                Err(de::Error::invalid_type(Unexpected::Other("date"), &visitor))
+            }
+            DeValue::Array(list) => visitor.visit_seq(Entries {
+                left: list.into_iter(),
+                next: 0,
+            }),
+            DeValue::Table(table) => visitor.visit_map(SettingsOf {
+                left: table.into_iter(),
+                value: None,
+            }),
+        }
+        .map_err(|refused: Refused| refused.at(span))
+    }
+
+    /// TOML has no value for "nothing", so a setting that is there has one.
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Refused> {
+        visitor.visit_some(self)
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Refused> {
+        let span = self.0.span();
+        visitor
+            .visit_newtype_struct(self)
+            .map_err(|refused| refused.at(span))
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Refused> {
+        let span = self.0.span();
+        match self.0.into_inner() {
+            DeValue::String(word) => {
+                let word: de::value::CowStrDeserializer<'_, Refused> = word.into_deserializer();
+                word.deserialize_enum(name, variants, visitor)
+            }
+            _ => Err(de::Error::unknown_variant("", variants)),
+        }
+        .map_err(|refused: Refused| refused.at(span))
+    }
+
+    forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf unit unit_struct seq tuple
+        tuple_struct map struct identifier ignored_any
+    }
+}
+
+struct Entries<'i> {
+    left: <DeArray<'i> as IntoIterator>::IntoIter,
+    next: usize,
+}
+
+impl<'de> de::SeqAccess<'de> for Entries<'de> {
+    type Error = Refused;
+
+    fn next_element_seed<S: DeserializeSeed<'de>>(
+        &mut self,
+        seed: S,
+    ) -> Result<Option<S::Value>, Refused> {
+        let Some(entry) = self.left.next() else {
+            return Ok(None);
+        };
+        let index = self.next;
+        self.next += 1;
+        seed.deserialize(Entered(entry))
+            .map(Some)
+            .map_err(|refused| refused.inside(Step::Entry(index)))
+    }
+}
+
+struct SettingsOf<'i> {
+    left: toml::map::IntoIter<Spanned<DeString<'i>>, Spanned<DeValue<'i>>>,
+    /// Of the setting whose name was read last.
+    value: Option<(String, Spanned<DeValue<'i>>)>,
+}
+
+impl<'de> de::MapAccess<'de> for SettingsOf<'de> {
+    type Error = Refused;
+
+    fn next_key_seed<S: DeserializeSeed<'de>>(
+        &mut self,
+        seed: S,
+    ) -> Result<Option<S::Value>, Refused> {
+        let Some((name, value)) = self.left.next() else {
+            return Ok(None);
+        };
+        self.value = Some((name.get_ref().to_string(), value));
+        let name = Spanned::new(name.span(), DeValue::String(name.into_inner()));
+        seed.deserialize(Entered(name)).map(Some)
+    }
+
+    fn next_value_seed<S: DeserializeSeed<'de>>(&mut self, seed: S) -> Result<S::Value, Refused> {
+        let (name, value) = self
+            .value
+            .take()
+            .ok_or_else(|| <Refused as de::Error>::custom("a value was read before its name"))?;
+        seed.deserialize(Entered(value))
+            .map_err(|refused| refused.inside(Step::Setting(name)))
+    }
+}
+
+/// A number that is too large for `serde` is as wrong as one that is too large for its setting.
+fn visit_integer<'de, V: Visitor<'de>>(
+    number: &DeInteger<'_>,
+    visitor: V,
+) -> Result<V::Value, Refused> {
+    if let Ok(number) = i64::from_str_radix(number.as_str(), number.radix()) {
+        return visitor.visit_i64(number);
+    }
+    match u64::from_str_radix(number.as_str(), number.radix()) {
+        Ok(number) => visitor.visit_u64(number),
+        Err(_) => Err(de::Error::invalid_value(
+            Unexpected::Other("number"),
+            &visitor,
+        )),
+    }
+}

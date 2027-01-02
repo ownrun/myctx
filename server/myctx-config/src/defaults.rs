@@ -4,9 +4,7 @@ use std::time::Duration;
 
 use crate::files::{
     DEFAULT_MAX_OPEN_UPLOADS_PER_USER, DEFAULT_MAX_PROXIED_CHUNKS_PER_PART,
-    DEFAULT_MULTIPART_CHUNKS_PER_PART, DEFAULT_MULTIPART_SESSION_TTL,
-    DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES, DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-    DEFAULT_UPLOAD_CUTOFF_BYTES,
+    DEFAULT_MULTIPART_CHUNKS_PER_PART, DEFAULT_MULTIPART_SESSION_TTL, DEFAULT_UPLOAD_CUTOFF_BYTES,
 };
 use crate::limits::{
     BlobBytes, ChunksPerPart, ConcurrentRequests, ConcurrentTransfers, ConnectedAccountsPerUser,
@@ -15,10 +13,6 @@ use crate::limits::{
     RequestTimeout, SessionAbsoluteTtl, SessionIdleTtl, StatementTimeout, UploadCutoff, UploadTtl,
     WorkerPollInterval, unwrap_in_const,
 };
-
-pub fn default_true() -> bool {
-    true
-}
 
 pub fn default_bind_addr() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 8090))
@@ -49,25 +43,6 @@ pub fn default_file_request_timeout() -> RequestTimeout {
 }
 pub fn default_trash_days() -> u16 {
     30
-}
-pub fn default_oidc_display_name() -> String {
-    "SSO".to_string()
-}
-pub fn default_oidc_scopes() -> Vec<String> {
-    vec![
-        "openid".to_string(),
-        "profile".to_string(),
-        "email".to_string(),
-    ]
-}
-pub fn default_oidc_groups_claim() -> String {
-    "groups".to_string()
-}
-pub fn default_external_as_scopes_supported() -> Vec<String> {
-    vec!["context:read".to_string(), "context:write".to_string()]
-}
-pub fn default_external_as_required_scopes() -> Vec<String> {
-    vec!["context:read".to_string()]
 }
 pub fn default_session_idle_ttl() -> SessionIdleTtl {
     const { unwrap_in_const(&SessionIdleTtl::try_new(Duration::from_secs(604_800))) }
@@ -139,10 +114,4 @@ pub fn default_multipart_session_ttl() -> MultipartSessionTtl {
 }
 pub fn default_max_open_uploads_per_user() -> OpenUploads {
     DEFAULT_MAX_OPEN_UPLOADS_PER_USER
-}
-pub fn default_s3_provider_max_part_bytes() -> u64 {
-    DEFAULT_S3_PROVIDER_MAX_PART_BYTES.into_inner()
-}
-pub fn default_s3_provider_max_object_bytes() -> u64 {
-    DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES
 }

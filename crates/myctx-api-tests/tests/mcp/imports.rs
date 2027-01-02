@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
 use myctx_admin::database::{RevertArgs, cmd_migrate, cmd_revert, connect};
-use myctx_config::RequestTimeout;
+use myctx_config::{ExternalScope, RequestTimeout};
 use myctx_database::connected_accounts::logins::LoginBinding;
 use myctx_database::records::texts::RowSealed as _;
 use myctx_test_server::fixtures::{
@@ -1000,7 +1000,7 @@ pub async fn a_search_in_many_accounts(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let mut config = (*env.config).clone();
     config.server.mcp_request_timeout = RequestTimeout::try_new(Duration::from_secs(3))?;
-    config.auth.external_as.required_scopes = vec!["vault:read".into()];
+    config.auth.external_as.required_scopes = vec![ExternalScope::try_new("vault:read")?];
     let config = Arc::new(config);
     let search = async |jwt: &str, inputs: Value| {
         env.tool_with_accounts(config.clone(), jwt, "search", inputs)
