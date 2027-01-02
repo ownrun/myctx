@@ -323,7 +323,7 @@ fn read_list(text: &str) -> Result<BTreeMap<String, SecretText>> {
 }
 
 tokio::task_local! {
-    static COMMAND: RawConfig;
+    static COMMAND: (RawConfig, PathBuf);
 }
 
 /// Management commands can need different parts of one config. A pipe such as
@@ -331,11 +331,18 @@ tokio::task_local! {
 /// this command, including when its future moves between threads.
 pub async fn with_key_file<T>(path: &Path, command: impl Future<Output = Result<T>>) -> Result<T> {
     let opened = StartupSettings::read()?.open_file(path)?;
-    COMMAND.scope(opened, command).await
+    COMMAND.scope((opened, path.to_owned()), command).await
 }
 
 pub(super) fn command_settings<T>(read: impl FnOnce(&RawConfig) -> T) -> Option<T> {
-    COMMAND.try_with(read).ok()
+    COMMAND.try_with(|(raw, _)| read(raw)).ok()
+}
+
+impl Config {
+    /// Backup pairing checks the main key path as well as the paths in the file.
+    pub fn command_key_file() -> Option<PathBuf> {
+        COMMAND.try_with(|(_, path)| path.clone()).ok()
+    }
 }
 
 #[cfg(test)]
@@ -420,7 +427,11 @@ mod tests {
         let opened = settings.open_file(Path::new(&file))?;
         assert!(settings.start(Some(Path::new(&file))).is_err());
         COMMAND
-            .scope(opened, async {
+            .scope((opened, PathBuf::from(&file)), async {
+                assert_eq!(
+                    Config::command_key_file().as_deref(),
+                    Some(Path::new(&file))
+                );
                 tokio::task::yield_now().await;
                 let first = Config::read_raw()?;
                 let next = Config::read_raw()?;
@@ -445,20 +456,42 @@ mod tests {
     }
 
     #[test]
-    fn names_follow_the_provider_id_and_profile_name() -> Result<()> {
-        let mut raw: RawConfig = parse_toml(&base_toml(
+    fn encrypted_names_follow_the_provider_id_profile_and_store() -> Result<()> {
+        // Before service validation, so both spellings of the provider table can be checked together.
+        let mut raw: RawConfig = parse_toml(
             r#"
+[server]
+db_url={encrypted=true}
+[auth.external_as]
+introspection_client_secret={encrypted=true}
+[auth.provider]
+issuer='https://id.example.com'
+client_id='client'
+client_secret={encrypted=true}
+[[auth.providers]]
+issuer='https://default.example.com'
+client_id='default'
+client_secret={encrypted=true}
 [[auth.providers]]
 id='login'
 issuer='https://id.example.com'
 client_id='client'
 client_secret={encrypted=true}
+[files.stores.remote]
+type='s3'
+access_key_id={encrypted=true}
+secret_access_key={encrypted=true}
+session_token={encrypted=true}
+[embeddings.profiles.shared]
+provider='cloudflare'
+account_id={encrypted=true}
+token={encrypted=true}
 [embeddings.profiles.personal]
 provider='bge-m3'
 host='novita'
 token='DEMO-token'
 "#,
-        ))?;
+        )?;
         assert_eq!(raw.plain_names(), ["embeddings.profiles.personal.token"]);
         let mut names = Vec::new();
         raw.visit_secrets(|name, setting| {
@@ -466,7 +499,22 @@ token='DEMO-token'
                 names.push(name);
             }
         });
-        assert_eq!(names, ["auth.providers.login.client_secret"]);
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "auth.external_as.introspection_client_secret",
+                "auth.provider.client_secret",
+                "auth.providers.default.client_secret",
+                "auth.providers.login.client_secret",
+                "embeddings.profiles.shared.account_id",
+                "embeddings.profiles.shared.token",
+                "files.stores.remote.access_key_id",
+                "files.stores.remote.secret_access_key",
+                "files.stores.remote.session_token",
+                "server.db_url",
+            ]
+        );
         Ok(())
     }
 }

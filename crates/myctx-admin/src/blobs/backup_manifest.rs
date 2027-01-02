@@ -260,7 +260,7 @@ fn resolve_physical_path(norm: &Path) -> Result<PathBuf> {
 /// - Emits restic glob-escaped (`\`, `*`, `?`, `[`, `]`) literal exclude patterns for `.tmp`,
 ///   `.maintenance.lock` (left by older versions), and all validated identity paths (both link and physical target).
 pub fn build_backup_manifest(config_path: &Path) -> Result<BackupManifest> {
-    manifest_with_key(config_path, None)
+    manifest_with_key(config_path, Config::command_key_file().as_deref())
 }
 
 fn manifest_with_key(config_path: &Path, key_file: Option<&Path>) -> Result<BackupManifest> {

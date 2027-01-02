@@ -216,7 +216,7 @@ async fn main() -> Result<()> {
         if let Some(path) = cli.key_file.as_deref()
             && !matches!(cli.command, Command::BackupManifest(_))
         {
-            return myctx_admin::with_key_file(path, run(cli.command, None)).await;
+            return myctx_admin::with_key_file(path, Box::pin(run(cli.command, None))).await;
         }
     }
     run(cli.command, cli.key_file.as_deref()).await
