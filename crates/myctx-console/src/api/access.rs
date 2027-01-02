@@ -2,7 +2,7 @@ use myctx_console_api::access::{
     AccessChangedResponse, ActionsQuery, ActionsResponse, AgentApprovalsQuery,
     AgentApprovalsResponse, AgentLimitsRequest, AgentNameRequest, AgentRecordsQuery,
     AgentRecordsView, AgentView, AnswerQuestionRequest, AnswerQuestionResponse,
-    ApproveMailDeleteRequest, ChangeAccessRequest, CircleEnvelope, CirclesListQuery,
+    ApproveTrashRequest, ChangeAccessRequest, CircleEnvelope, CirclesListQuery,
     CirclesListResponse, ConfirmCircleRequest, CreateCircleRequest, EndedApprovalsResponse,
     InactiveAgentView, InviteCircleMemberRequest, LeaveRecordsRequest, MoveRecordsRequest,
     MovedBackResponse, NewAgentDefaults, OpenQuestionView, OptionalReasonRequest, QuestionView,
@@ -72,10 +72,20 @@ impl ConsoleApi {
     pub(crate) fn approve_mail_delete(
         &self,
         id: QuestionUuid,
-        req: &ApproveMailDeleteRequest,
+        req: &ApproveTrashRequest,
     ) -> ApiCall<EmptyJson> {
         self.call(
             ApiRequest::send(endpoints::APPROVE_MAIL_DELETE, id, req).route_group(RouteGroup::Slow),
+        )
+    }
+
+    pub(crate) fn approve_file_delete(
+        &self,
+        id: QuestionUuid,
+        req: &ApproveTrashRequest,
+    ) -> ApiCall<EmptyJson> {
+        self.call(
+            ApiRequest::send(endpoints::APPROVE_FILE_DELETE, id, req).route_group(RouteGroup::Slow),
         )
     }
 

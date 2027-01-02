@@ -349,7 +349,7 @@ says what assistants may do with connected accounts.
 | --- | --- | --- |
 | Settings, login, test of the connection, words for errors. Also the username, if the login has one | The trait `Connector` | Every system |
 | List, preview and import items | The trait `Items` | Mailboxes and Paperless |
-| Upload a file | The trait `FileChanges` | Connected file accounts |
+| Upload a file or move it to the trash | The trait `FileChanges` | Connected file accounts |
 | Ask on the phone, list and show passwords | The trait `Passwords` | Password managers |
 | Read a thread, archive and move back, move mail to the trash, save a draft, find new mail | A direct call to `myctx-connector-imap` | Mailboxes |
 

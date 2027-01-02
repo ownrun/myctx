@@ -368,6 +368,22 @@ pub(crate) struct SaveConnectedFileInput {
     pub reason: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub(crate) enum ConnectedFileOperation {
+    Delete,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ManageConnectedFileInput {
+    pub action: Option<ConnectedFileOperation>,
+    pub items: Option<Vec<String>>,
+    pub reason: Option<String>,
+    pub request_id: Option<String>,
+}
+
 /// It has the token of a draft.
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
 pub(crate) struct SetupUrl(SecretText);

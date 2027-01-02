@@ -4,6 +4,7 @@ mod dismiss;
 mod feed;
 mod feed_request;
 mod feed_types;
+mod file_deletions;
 mod file_uploads;
 mod import;
 mod import_status;
@@ -28,6 +29,7 @@ pub use feed_types::{
     EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit, EmailFeedOutcome,
     EmailFeedRequest, EmailThreadMember,
 };
+pub use file_deletions::{AskedFile, AskedFileDelete, FileDelete};
 pub use import::{
     ImportOptions, ImportOutcome, ImportRequest, Original, query_connected_account_import_stats,
 };

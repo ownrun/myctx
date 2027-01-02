@@ -24,7 +24,7 @@ pub use connection::{Connection, Limits};
 pub use connector::{Connector, Tested, Wording};
 pub use draft::{Content, Draft, DraftFile, DraftMessage};
 pub use error::{ConnectorError, Failure, Reason};
-pub use files::{FileChanges, Upload};
+pub use files::{FileChanges, FileSnapshot, TrashCheck, Upload};
 pub use items::{
     Asked, Conversation, DocumentDetails, FileInfo, ItemRef, Items, ListedItem, Member, Page,
     Preview, Query, Wish,

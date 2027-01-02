@@ -1,6 +1,6 @@
-mod mail;
 mod model;
 mod password;
+mod trash;
 
 use std::sync::atomic::Ordering;
 
@@ -14,11 +14,11 @@ use myctx_types::{QuestionUuid, RecordLevel, RecordUuid, Username};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{Loaded, PageFrame, RouteLink};
 use crate::pages::access::change_details::change_details;
-use crate::pages::access::question::mail::MailDeleteForm;
 use crate::pages::access::question::model::{
     TIMES, allow_label, count_of_records, describe_record, level_choices,
 };
 use crate::pages::access::question::password::{AskPhone, AskedPassword};
+use crate::pages::access::question::trash::{ToTrash, TrashForm};
 use crate::routes::{ConsoleRoute, SettingsRoute};
 use crate::ui::{
     AliveGuard, EmptyState, FlashError, RadioLine, format_day_time, format_day_time_ts, try_focus,
@@ -45,9 +45,9 @@ pub fn QuestionView(
                 load=move || load_api.question(id)
                 missing=CLOSED
                 on_auth_err=on_auth_err
-                show=move |mut question| match (question.mail_delete.take(), question.change.take()) {
-                    (Some(mail), _) => view! {
-                        <MailDeleteForm api=api.clone() question mail on_navigate on_pending_count on_auth_err />
+                show=move |mut question| match (ToTrash::take(&mut question), question.change.take()) {
+                    (Some(items), _) => view! {
+                        <TrashForm api=api.clone() question items on_navigate on_pending_count on_auth_err />
                     }.into_any(),
                     (None, Some(change)) => view! {
                         <ChangeForm api=api.clone() question change on_navigate on_pending_count on_auth_err />

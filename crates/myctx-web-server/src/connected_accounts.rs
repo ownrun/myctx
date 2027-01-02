@@ -20,7 +20,7 @@ use myctx_connector_host::sync::{
 };
 use myctx_connector_host::{ConnectedAccountError, Settings};
 use myctx_console_api::DeletedResponse;
-use myctx_console_api::access::{ApproveMailDeleteRequest, MovedBackResponse};
+use myctx_console_api::access::{ApproveTrashRequest, MovedBackResponse};
 use myctx_console_api::connected_accounts::{
     AccountAccessRequest, AccountAssistantView, AssistantAccountRequest, ConnectedAccountDraftView,
     ConnectedAccountEnvelope, ConnectedAccountToggleResponse, ConnectedAccountsListEnvelope,
@@ -64,8 +64,8 @@ use crate::http::{ApiErr, ApiResult, api_error, api_json, no_cache_json, parse_j
 use crate::session::Session;
 use crate::session::web_session_auth_user;
 
-/// Less than the limit of the route, so that the person gets an answer for each mail.
-const MOVE_MAIL_TIME: Duration = Duration::from_secs(90);
+/// Leave time for the route to return after the connected account answers.
+const MOVE_TIME: Duration = Duration::from_secs(90);
 
 pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
     use axum::middleware;
@@ -107,6 +107,7 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
             post_api_undismiss_items,
         )
         .on(endpoints::APPROVE_MAIL_DELETE, post_api_approve_mail_delete)
+        .on(endpoints::APPROVE_FILE_DELETE, post_api_approve_file_delete)
         .on(endpoints::MOVE_MAILS_BACK, post_api_move_back);
     let management = ConsoleRouter::new()
         .on(endpoints::TAKE_CONNECTED_ACCOUNT_DRAFT, get_api_draft)
@@ -432,20 +433,42 @@ async fn post_api_explain_account(
     saved_account(&state, &session, id).await
 }
 
+fn selected_items(
+    payload: Result<Json<ApproveTrashRequest>, JsonRejection>,
+) -> Result<ApproveTrashRequest, ApiErr> {
+    let request = parse_json(payload)?;
+    if request.selected.is_empty() {
+        return Err(ServiceError::Invalid("Choose at least one item to move.".into()).into());
+    }
+    Ok(request)
+}
+
 async fn post_api_approve_mail_delete(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<ApproveMailDeleteRequest>, JsonRejection>,
+    payload: Result<Json<ApproveTrashRequest>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
     let id = parse_uuid(&raw_id, "request")?;
-    let ApproveMailDeleteRequest { seen, selected } = parse_json(payload)?;
-    if selected.is_empty() {
-        return Err(ServiceError::Invalid("Choose at least one mail to move.".into()).into());
-    }
+    let ApproveTrashRequest { seen, selected } = selected_items(payload)?;
     let auth = web_session_auth_user(&session);
-    sync.approve_mail_delete(&auth, id, seen, &selected, MOVE_MAIL_TIME)
+    sync.approve_mail_delete(&auth, id, seen, &selected, MOVE_TIME)
+        .await?;
+    Ok(no_cache_json(&EmptyJson {}))
+}
+
+async fn post_api_approve_file_delete(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+    payload: Result<Json<ApproveTrashRequest>, JsonRejection>,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let id = parse_uuid(&raw_id, "request")?;
+    let ApproveTrashRequest { seen, selected } = selected_items(payload)?;
+    let auth = web_session_auth_user(&session);
+    sync.approve_file_delete(&auth, id, seen, &selected, MOVE_TIME)
         .await?;
     Ok(no_cache_json(&EmptyJson {}))
 }
@@ -458,7 +481,7 @@ async fn post_api_move_back(
     let sync = require_sync(&state)?;
     let call = parse_uuid(&raw_id, "action")?;
     let auth = web_session_auth_user(&session);
-    let results = sync.move_back(&auth, call, MOVE_MAIL_TIME).await?;
+    let results = sync.move_back(&auth, call, MOVE_TIME).await?;
     let done = |one: &&ChangedMail| one.state == MailChangeState::Done;
     let moved = results.iter().filter(done).count();
     let errors: BTreeSet<_> = results
