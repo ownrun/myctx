@@ -1,4 +1,5 @@
 use anyhow::Context as _;
+use rstest::rstest;
 
 use super::*;
 
@@ -10,6 +11,18 @@ fn read(raw: &str) -> anyhow::Result<Email<'_>> {
 fn text_has_no_nul_bytes() -> anyhow::Result<()> {
     let raw = "Content-Type: text/plain; charset=utf-8\r\n\r\nHello\0World\r\n";
     assert_eq!(read(raw)?.text(), "HelloWorld");
+    Ok(())
+}
+
+#[rstest]
+#[case("plain")]
+#[case("html")]
+fn text_stops_before_a_split_character(#[case] kind: &str) -> anyhow::Result<()> {
+    let prefix = "a".repeat(MAX_PARSE_PART_BYTES - 2);
+    let raw = format!("Content-Type: text/{kind}; charset=utf-8\r\n\r\n{prefix}b\u{e9}z");
+    let text = read(&raw)?.text();
+    assert_eq!(text.len(), MAX_PARSE_PART_BYTES - 1);
+    assert!(text.ends_with('b'));
     Ok(())
 }
 
