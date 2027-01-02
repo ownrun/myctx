@@ -22,9 +22,9 @@ impl TextReplacement {
     /// From the `old_text` and `new_text` of each edit in a call. This refuses what is wrong in any text, before
     /// somebody has to allow the change.
     pub fn from_edits(edits: Vec<(String, String)>) -> Result<Vec<Self>, ServiceError> {
-        if edits.len() > MAX_TEXT_REPLACEMENTS {
+        if !(1..=MAX_TEXT_REPLACEMENTS).contains(&edits.len()) {
             return Err(refused(format!(
-                "Send at most {MAX_TEXT_REPLACEMENTS} `edits`, not {}.",
+                "Send 1 to {MAX_TEXT_REPLACEMENTS} `edits`, not {}.",
                 edits.len()
             )));
         }
@@ -153,6 +153,7 @@ struct Edit<'a> {
 
 /// The errors say which edit it is.
 fn find_once<'a>(
+    original: &str,
     readable: &Readable,
     TextReplacement { old, new }: &'a TextReplacement,
     number: usize,
@@ -185,9 +186,14 @@ fn find_once<'a>(
     }
     let (differs, new) = without_common_ends(old, new);
     let found_at = |at: usize| start + Readable::new(&old[..at]).text.len();
-    let place = readable
+    let mut place = readable
         .original(found_at(differs.start)..found_at(differs.end))
         .ok_or_else(missing)?;
+    // What the assistant did not send after its last letter stays there, such as the end of a Thai word.
+    if differs.end > 0 && !old[..differs.end].ends_with(is_left_out) {
+        place.end = original[..place.end].trim_end_matches(is_left_out).len();
+        place.start = place.start.min(place.end);
+    }
     Ok(Edit {
         number,
         found,
@@ -197,8 +203,7 @@ fn find_once<'a>(
 }
 
 /// What differs between `old` and `new`, as one piece of each. The letters that they have in common at the start and at
-/// the end are not replaced, because the assistant could not copy all of them, and does not know that. A soft hyphen or
-/// a zero-width space right after a letter is a part of it, so one right after the piece belongs to the piece.
+/// the end are not replaced, because the assistant could not copy all of them, and does not know that.
 fn without_common_ends<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
     let before: usize = letters(old)
         .zip(letters(new))
@@ -267,7 +272,7 @@ fn replaced(text: &str, replacements: &[TextReplacement]) -> Result<String, Serv
     let mut edits = replacements
         .iter()
         .zip(1..)
-        .map(|(piece, number)| find_once(&readable, piece, number))
+        .map(|(piece, number)| find_once(text, &readable, piece, number))
         .collect::<Result<Vec<_>, _>>()?;
     edits.sort_unstable_by_key(|edit| edit.found.start);
     if let Some([one, other]) = edits
@@ -418,7 +423,25 @@ mod tests {
         "Sonnentag 2",
         "Son\u{ad}nen\u{200b}tag 2"
     )]
-    #[case::left_out_around_it("a\u{ad}bc\u{ad}d", "bc", "x", "a\u{ad}xd")]
+    #[case::left_out_around_it("a\u{ad}bc\u{ad}d", "bc", "x", "a\u{ad}x\u{ad}d")]
+    #[case::the_end_of_a_thai_word(
+        "\u{e01}\u{200b}\u{e02}",
+        "\u{e01}",
+        "\u{e04}",
+        "\u{e04}\u{200b}\u{e02}"
+    )]
+    #[case::a_longer_thai_word(
+        "\u{e01}\u{200b}\u{e02}",
+        "\u{e01}",
+        "\u{e01}\u{e04}",
+        "\u{e01}\u{e04}\u{200b}\u{e02}"
+    )]
+    #[case::before_a_thai_word(
+        "\u{e01}\u{200b}\u{e02}",
+        "\u{e02}",
+        "\u{e04}\u{e02}",
+        "\u{e01}\u{200b}\u{e04}\u{e02}"
+    )]
     #[case::deleted("a\nb\u{a0}c\u{ad}d\ne", "b cd\n", "", "a\ne")]
     #[case::the_space_itself("a\u{a0}b", "a\u{a0}b", "a b", "a b")]
     #[case::the_same("a\u{a0}b", "a b", "a b", "a\u{a0}b")]
@@ -490,7 +513,7 @@ mod tests {
             format!("{}<60>", "-".repeat(50))
         );
         let refused = pieces(&edits).map_err(|err| err.public_message().into_owned());
-        assert!(refused.is_err_and(|message| message.contains("at most 50 `edits`, not 51.")));
+        assert!(refused.is_err_and(|message| message.contains("1 to 50 `edits`, not 51.")));
         Ok(())
     }
 
@@ -536,7 +559,7 @@ mod tests {
     #[test]
     fn edits_next_to_each_other_stay_apart() -> anyhow::Result<()> {
         let edits = [("a b", "a b!"), ("c", "C")];
-        assert_eq!(replace("a\u{a0}b\u{ad}c", &edits)?, "a\u{a0}b\u{ad}!C");
+        assert_eq!(replace("a\u{a0}b\u{ad}c", &edits)?, "a\u{a0}b!\u{ad}C");
         Ok(())
     }
 

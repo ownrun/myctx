@@ -204,11 +204,12 @@ A credit card has several secrets, and each needs this. If the password manager 
 | `title` | - | text | Title or file name. Needed without `id`. |
 
 To change parts of a text, read it with `get_record` first. For a file, read `text_of: "description"`. The file itself stays as it is.
-Send up to 50 edits. For example, `"edits": [{"old_text": "Tea 2", "new_text": "Tea 4"}, {"old_text": "Milk 3", "new_text": ""}]` changes the price of tea and removes the milk entry.
+Send 1 to 50 edits. For example, `"edits": [{"old_text": "Tea 2", "new_text": "Tea 4"}, {"old_text": "Milk 3", "new_text": ""}]` changes the price of tea and removes the milk entry.
 
 All pieces refer to the text before the save. They cannot overlap. Copy the spaces, case, punctuation and line breaks.
 The server also recognizes special spaces as spaces, separate accents as part of a letter, and pieces copied without soft hyphens or zero-width spaces.
 A missing or ambiguous piece gives `INVALID_INPUT`. Send a longer piece if it occurs twice. On `VERSION_CONFLICT`, read the record again.
+As in every save, invisible characters without a use are taken out of the whole text.
 A change makes one version. A refusal saves none of the changes, including other fields. An approved read [still counts](permissions.md#audit-logs).
 
 **Rights:** `context:write`. For a file, `vault:write` is enough.

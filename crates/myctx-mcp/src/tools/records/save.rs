@@ -141,17 +141,22 @@ async fn update_existing_document(
         ));
     }
 
-    let edits = input.edits.unwrap_or_default();
-    if !edits.is_empty() && fields.body.is_some() {
+    if input.edits.is_some() && fields.body.is_some() {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "Send `edits` or `text`, not both.",
         ));
     }
-    let edits = edits
-        .into_iter()
-        .map(|TextEdit { old_text, new_text }| (old_text, new_text));
-    let replacements = TextReplacement::from_edits(edits.collect())?;
+    let replacements = input
+        .edits
+        .map(|edits| {
+            let pairs = edits
+                .into_iter()
+                .map(|TextEdit { old_text, new_text }| (old_text, new_text));
+            TextReplacement::from_edits(pairs.collect())
+        })
+        .transpose()?
+        .unwrap_or_default();
 
     let has_mutation = title.is_some()
         || !replacements.is_empty()
@@ -214,7 +219,7 @@ async fn create_or_upsert_document(
             "`expected_revision` is only valid when updating an existing `id`.",
         ));
     }
-    if input.edits.as_ref().is_some_and(|v| !v.is_empty()) {
+    if input.edits.is_some() {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "`edits` is only valid when updating an existing `id`.",

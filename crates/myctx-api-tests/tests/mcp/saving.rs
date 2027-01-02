@@ -227,8 +227,6 @@ pub async fn a_part_of_a_long_text(env: &TestServer) -> Result<()> {
         "edits",
         json!(vec![json!({ "old_text": last, "new_text": "new" }); 51]),
     );
-    let mut empty = replace(id, 1, last, "new");
-    empty["edits"] = json!([]);
     let mut by_key = with("external_key", json!("prices"));
     by_key["id"].take();
     by_key["expected_revision"].take();
@@ -245,8 +243,8 @@ pub async fn a_part_of_a_long_text(env: &TestServer) -> Result<()> {
             edit(last, "a\u{202e}b"),
             "`new_text` of edit 2 has the character U+202E",
         ),
-        (many, "at most 50"),
-        (empty, "at least one field"),
+        (many, "1 to 50 `edits`, not 51"),
+        (with("edits", json!([])), "1 to 50 `edits`, not 0"),
         (with("text", json!("All")), "not both"),
         (by_key, "existing `id`"),
         (
