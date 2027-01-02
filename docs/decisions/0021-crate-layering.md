@@ -337,7 +337,7 @@ says what assistants may do with connected accounts.
 | Settings, login, test of the connection, words for errors. Also the username, if the login has one | The trait `Connector` | Every system |
 | List, preview and import items | The trait `Items` | Mailboxes and Paperless |
 | Ask on the phone, list and show passwords | The trait `Passwords` | Password managers |
-| Read a thread, archive and move back, save a draft, find new mail | A direct call to `myctx-connector-imap` | Mailboxes |
+| Read a thread, archive and move back, move mail to the trash, save a draft, find new mail | A direct call to `myctx-connector-imap` | Mailboxes |
 
 - **Why:** a trait helps if several systems are behind it, or if a test has to replace one. On the server, only the mailbox
   had `Threads`, `Moves`, `SavesDrafts` and `FindsNew`, and the tests of mail replace the connection to the mail server, not the connector.
