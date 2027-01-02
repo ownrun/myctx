@@ -5,10 +5,10 @@
 //! Only this crate answers over HTTP: handlers, browser pages, headers and status codes. It turns the rows of the services
 //! into the types of `myctx-console-api`, which the console reads.
 //!
-//! It logs each request, and who downloads or uploads which file, because nobody else sees both the person and the
-//! transfer. It logs the cause of an internal error and of a failed connected account, because the browser or app hears only
-//! that something failed. It also logs a file that broke off or stood still while it was sent, because then no error can
-//! be sent any more.
+//! It logs requests to the running application and who downloads or uploads which file, because nobody else sees both
+//! the person and the transfer. It logs the cause of an internal error and of a failed connected account, because the
+//! browser or app hears only that something failed. It also logs a file that broke off or stood still while it was sent,
+//! because then no error can be sent any more. Only fixed reasons for refused keys go to the log.
 
 mod access;
 mod app;
@@ -31,6 +31,7 @@ mod session;
 #[cfg(test)]
 mod test_support;
 mod transfers;
+pub mod unlock;
 
 use std::sync::Arc;
 
@@ -41,7 +42,7 @@ use myctx_search::Search;
 use myctx_transfers::FileTransfers;
 
 pub use self::app::router;
-pub use self::health::{Readiness, ReadyCheck};
+pub use self::health::{Readiness, ReadyCheck, startup_probes};
 use crate::options::HttpOptions;
 
 /// What the web server needs. [`router`] turns it into all addresses.

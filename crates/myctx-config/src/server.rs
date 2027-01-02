@@ -90,9 +90,9 @@ pub(crate) struct RawServerConfig {
     #[serde(default)]
     origins: ServerOriginsConfig,
     #[serde(default = "default_db_max_connections")]
-    db_max_connections: PoolConnections,
+    pub(crate) db_max_connections: PoolConnections,
     #[serde(default = "default_db_file_pool_connections")]
-    db_file_pool_connections: PoolConnections,
+    pub(crate) db_file_pool_connections: PoolConnections,
     #[serde(default = "default_db_statement_timeout")]
     db_statement_timeout: StatementTimeout,
     #[serde(default = "default_db_file_statement_timeout")]
@@ -100,7 +100,7 @@ pub(crate) struct RawServerConfig {
     #[serde(default = "default_mcp_max_concurrent")]
     mcp_max_concurrent: ConcurrentRequests,
     #[serde(default = "default_mcp_max_request_body_bytes")]
-    mcp_max_request_body_bytes: usize,
+    pub(crate) mcp_max_request_body_bytes: usize,
     #[serde(default = "default_mcp_request_timeout")]
     mcp_request_timeout: RequestTimeout,
     #[serde(default = "default_file_request_timeout")]

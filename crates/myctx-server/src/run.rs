@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,14 +27,15 @@ use crate::doctor::format_zero_users_hint;
 use crate::options::pool_options;
 use crate::options::{file_options, oauth_options, sync_options};
 use crate::self_check::boot_self_check;
+use crate::unlock::{self, ListenerGuard};
 
-// Only repeat read-only initialization. Never replay a migration or serve
-// requests until the normal runtime privilege checks have succeeded.
-async fn wait_for_database<T, F>(limit: Duration, mut check: impl FnMut() -> F) -> Result<T>
+// An explicit time limit bounds normal startup. After a remote unlock, keep the
+// opened settings while PostgreSQL is unreachable. Any other failure stops startup.
+async fn wait_for_database<T, F>(limit: Option<Duration>, mut check: impl FnMut() -> F) -> Result<T>
 where
     F: Future<Output = Result<T>>,
 {
-    if limit.is_zero() {
+    if limit == Some(Duration::ZERO) {
         return check().await;
     }
     let mut last_error: Option<anyhow::Error> = None;
@@ -41,7 +43,14 @@ where
         loop {
             match check().await {
                 Ok(value) => return Ok(value),
-                Err(error) if error.is::<DestinationMismatch>() => return Err(error),
+                Err(error)
+                    if error.is::<DestinationMismatch>()
+                        || (limit.is_none()
+                            && !error.is::<myctx_database::db::DatabaseUnreachable>()
+                            && !error.is::<myctx_schema::DatabaseUnreachable>()) =>
+                {
+                    return Err(error);
+                }
                 Err(error) => {
                     let text = format!("{error:#}");
                     if last_error
@@ -55,6 +64,9 @@ where
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
+    };
+    let Some(limit) = limit else {
+        return attempt.await;
     };
     tokio::time::timeout(limit, attempt)
         .await
@@ -72,7 +84,7 @@ pub(crate) struct ConnectedDatabase {
 pub(crate) async fn connect_database(
     mut options: PoolOptions,
     main_key: Option<&AgeIdentities>,
-    wait: Duration,
+    wait: impl Into<Option<Duration>>,
 ) -> Result<ConnectedDatabase> {
     // Read the override once. A retry must never switch to a different address.
     let address = myctx_config::database_url_override(DatabaseUrl::try_new)?;
@@ -82,7 +94,7 @@ pub(crate) async fn connect_database(
         "server.db_url"
     };
     let configured = address.map(|url| std::mem::replace(&mut options.url, url));
-    wait_for_database(wait, || async {
+    wait_for_database(wait.into(), || async {
         if let Some(original) = &configured {
             options
                 .url
@@ -136,7 +148,7 @@ fn repeated_deletion(last: &mut Option<UnresolvedDeletion>, error: &anyhow::Erro
 }
 
 impl Runtime {
-    async fn start(wait_for_db: Duration, mut config: Config) -> Result<Self> {
+    async fn start(wait_for_db: Option<Duration>, mut config: Config) -> Result<Self> {
         crate::options::check_runtime_settings(&config)?;
         // Before the wait, because a wrong setting does not become right.
         let options = pool_options(&config)?;
@@ -294,17 +306,51 @@ async fn finish_jobs(mut jobs: JoinSet<()>) {
     tracing::info!("background jobs stopped");
 }
 
+async fn start_service(
+    wait: Duration,
+    key_file: Option<&Path>,
+    serve: bool,
+    worker_address: Option<SocketAddr>,
+) -> Result<(Runtime, Option<ListenerGuard>)> {
+    let mut settings = StartupSettings::read_for_service()?;
+    let address = if serve {
+        settings.unlock_listen()
+    } else {
+        anyhow::ensure!(
+            worker_address.is_some() || settings.unlock_listen().is_none(),
+            "the server uses secrets.unlock_listen. Give the separate worker its own --unlock-listen"
+        );
+        worker_address
+    };
+    let (config, guard) = if let Some(address) = address {
+        anyhow::ensure!(
+            key_file.is_none(),
+            "choose one of --key-file and the unlock address"
+        );
+        settings.check_before_wait()?;
+        let (config, guard) = unlock::wait(settings, address, serve).await?;
+        (config, Some(guard))
+    } else {
+        (settings.start(key_file)?, None)
+    };
+    Ok((
+        Runtime::start(guard.is_none().then_some(wait), config).await?,
+        guard,
+    ))
+}
+
 /// Run the background jobs until `stop`. While the database is not ready, try again for `wait_for_db`.
 pub async fn worker(
     wait_for_db: Duration,
     key_file: Option<&Path>,
+    unlock_listen: Option<SocketAddr>,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    let runtime = Runtime::start(
-        wait_for_db,
-        StartupSettings::read_for_service()?.start(key_file)?,
-    )
-    .await?;
+    tokio::pin!(stop);
+    let (runtime, _guard) = tokio::select! {
+        () = &mut stop => return Ok(()),
+        started = start_service(wait_for_db, key_file, false, unlock_listen) => started?,
+    };
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut jobs = runtime.spawn_jobs(&shutdown_rx);
     tracing::info!(jobs = jobs.len(), "myctx worker started");
@@ -326,15 +372,16 @@ pub async fn serve(
     key_file: Option<&Path>,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    let runtime = Runtime::start(
-        wait_for_db,
-        StartupSettings::read_for_service()?.start(key_file)?,
-    )
-    .await?;
-    runtime
-        .oauth
-        .discover_all_oidc_providers()
-        .await
+    tokio::pin!(stop);
+    let (runtime, mut guard) = tokio::select! {
+        () = &mut stop => return Ok(()),
+        started = start_service(wait_for_db, key_file, true, None) => started?,
+    };
+    let providers = tokio::select! {
+        () = &mut stop => return Ok(()),
+        found = runtime.oauth.discover_all_oidc_providers() => found,
+    };
+    providers
         .into_iter()
         .for_each(|(provider_id, issuer, res)| {
             if let Err(err) = res {
@@ -359,9 +406,12 @@ pub async fn serve(
             .map(|sync| ConnectedAccountsHandle { sync }),
     })?;
     let bind_addr = runtime.config.server.bind_addr;
-    let listener = tokio::net::TcpListener::bind(bind_addr)
-        .await
-        .with_context(|| format!("failed to bind TCP listener on {bind_addr}"))?;
+    let listener = match &mut guard {
+        Some(guard) => guard.take_public().await?,
+        None => tokio::net::TcpListener::bind(bind_addr)
+            .await
+            .with_context(|| format!("failed to bind TCP listener on {bind_addr}"))?,
+    };
     let bind_addr = listener.local_addr()?;
 
     // After everything that can fail. A sync that is cut off keeps its claim for minutes.
@@ -493,6 +543,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn after_unlock_only_an_unavailable_database_is_retried() -> Result<()> {
+        let mut first = true;
+        let opened = wait_for_database(None, || {
+            std::future::ready(if std::mem::take(&mut first) {
+                Err(anyhow::Error::new(myctx_schema::DatabaseUnreachable).context("test"))
+            } else {
+                anyhow::Ok(())
+            })
+        });
+        tokio::time::timeout(Duration::from_secs(10), opened).await??;
+        let invalid = wait_for_database(None, || async { anyhow::bail!("wrong settings") });
+        let result: Result<()> = tokio::time::timeout(Duration::from_secs(1), invalid).await?;
+        assert!(result.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn database_wait_is_explicit_and_bounded() -> Result<()> {
         use std::cell::Cell;
 
@@ -506,12 +573,16 @@ mod tests {
                 Ok(())
             })
         };
-        assert!(wait_for_database(Duration::ZERO, connect).await.is_err());
+        assert!(
+            wait_for_database(Some(Duration::ZERO), connect)
+                .await
+                .is_err()
+        );
         assert_eq!(attempts.get(), 1);
         attempts.set(0);
-        wait_for_database(Duration::from_secs(30), connect).await?;
+        wait_for_database(Some(Duration::from_secs(30)), connect).await?;
         assert_eq!(attempts.get(), 2);
-        let refused = wait_for_database(Duration::from_secs(3), || async {
+        let refused = wait_for_database(Some(Duration::from_secs(3)), || async {
             Err::<(), _>(anyhow::Error::new(DestinationMismatch::Database))
         })
         .await;

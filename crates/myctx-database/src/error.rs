@@ -2,6 +2,13 @@ use sqlx::postgres::PgDatabaseError;
 
 use crate::{BrokenRule, ErrorCode, ServiceError};
 
+pub(crate) fn unavailable(state: &str) -> bool {
+    matches!(
+        state,
+        "57P01" | "57P02" | "57P03" | "53300" | "08006" | "08001"
+    )
+}
+
 /// The rule behind a constraint or unique index that several SQL functions can break. If only one insert can break it,
 /// the answer is there.
 fn rule_of(constraint: &str) -> Option<BrokenRule> {
@@ -53,7 +60,7 @@ pub(crate) fn from_sqlx(err: sqlx::Error) -> ServiceError {
                 return rule.answer();
             }
             match code.as_ref() {
-                "57P01" | "57P02" | "57P03" | "53300" | "08006" | "08001" => {
+                state if unavailable(state) => {
                     tracing::error!(sqlstate = %code, "database unavailable");
                     ServiceError::Unavailable("Database unavailable. Please retry.".into())
                 }

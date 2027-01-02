@@ -53,8 +53,10 @@ enum Command {
     Serve(ServeArgs),
     /// Run the background jobs: index files and embeddings, sync connected accounts and clean up expired data
     ///
-    /// Uses the configuration and environment of the server. Opens no port.
-    Worker(StartupArgs),
+    /// Uses the settings of the server. Only the optional private unlock address opens a port.
+    Worker(WorkerArgs),
+    /// Print the public recipient of this installation after its first start with unlock_listen
+    TransportKey,
     /// Initialize PostgreSQL, manage migrations and check the database
     #[command(subcommand)]
     Db(DbCommand),
@@ -227,9 +229,19 @@ async fn run(command: Command, key_file: Option<&Path>) -> Result<()> {
             let wait_for_db = args.startup.wait_for_db();
             myctx_server::serve(wait_for_db, args.with_worker, key_file, shutdown_signal()).await
         }
-        Command::Worker(startup) => {
+        Command::Worker(args) => {
             init_tracing();
-            myctx_server::worker(startup.wait_for_db(), key_file, shutdown_signal()).await
+            myctx_server::worker(
+                args.startup.wait_for_db(),
+                key_file,
+                args.unlock_listen,
+                shutdown_signal(),
+            )
+            .await
+        }
+        Command::TransportKey => {
+            println!("{}", myctx_server::transport_key()?);
+            Ok(())
         }
         Command::Db(command) | Command::LegacyDb(command) => {
             command.run(&myctx_server::connectors()).await
@@ -311,6 +323,15 @@ struct ServeArgs {
     /// Also run the background jobs of `myctx worker` in this process
     #[arg(long)]
     with_worker: bool,
+}
+
+#[derive(Args)]
+struct WorkerArgs {
+    #[command(flatten)]
+    startup: StartupArgs,
+    /// Private address for this worker to wait for the main key, separate from the server
+    #[arg(long, conflicts_with = "key_file")]
+    unlock_listen: Option<SocketAddr>,
 }
 
 #[derive(Args)]

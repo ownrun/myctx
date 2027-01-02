@@ -364,7 +364,7 @@ pub(crate) struct RawFilesConfig {
     /// No longer used. Accepted so that an existing file still loads.
     inline_threshold_bytes: u64,
     max_blob_bytes: BlobBytes,
-    max_direct_upload_bytes: DirectUploadBytes,
+    pub(crate) max_direct_upload_bytes: DirectUploadBytes,
     download_ttl: DownloadTtl,
     upload_ttl: UploadTtl,
     max_inline_image_bytes: usize,
