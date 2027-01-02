@@ -264,6 +264,7 @@ fn forbidden_connection(package: &str, dependency: &Dependency) -> bool {
     }
 }
 
+// Like the other source checks, this looks for names. A string or a block comment can match too.
 fn names_socket(source: &str) -> bool {
     const SOCKETS: [&str; 8] = [
         "TcpStream",
@@ -277,7 +278,8 @@ fn names_socket(source: &str) -> bool {
     ];
     without_tests(source)
         .lines()
-        .filter_map(|line| line.split("//").next())
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .filter_map(|line| line.split(" //").next())
         .flat_map(|line| line.split(|c: char| !c.is_alphanumeric() && c != '_'))
         .any(|name| SOCKETS.contains(&name))
 }
@@ -285,7 +287,10 @@ fn names_socket(source: &str) -> bool {
 fn has_introduction(source: &str) -> bool {
     let mut lines = source.lines().take_while(|line| line.starts_with("//!"));
     lines.next().is_some_and(|line| line.contains('?'))
-        && lines.any(|line| line.starts_with("//! Never knows: "))
+        && lines.any(|line| {
+            line.strip_prefix("//! Never knows: ")
+                .is_some_and(|limit| !limit.trim().is_empty())
+        })
 }
 
 #[derive(Deserialize)]
@@ -320,16 +325,15 @@ fn found_crates(metadata: Metadata) -> Result<Vec<FoundCrate>> {
             let folder = root.src_path.parent().context("a crate has a folder")?;
             let files: Vec<_> = files_in(folder)?
                 .into_iter()
-                .map(|path| {
-                    let source = fs::read_to_string(&path)?;
-                    anyhow::ensure!(
-                        path != root.src_path || has_introduction(&source),
-                        "Start {} with the crate's question and what it never knows.",
-                        path.display()
-                    );
-                    Ok((source, path))
-                })
+                .map(|path| Ok((fs::read_to_string(&path)?, path)))
                 .collect::<Result<_>>()?;
+            anyhow::ensure!(
+                files
+                    .iter()
+                    .any(|(code, path)| path == &root.src_path && has_introduction(code)),
+                "Start {} with the crate's question and what it never knows.",
+                root.src_path.display()
+            );
             Ok(FoundCrate {
                 gives_database: files
                     .iter()
@@ -539,6 +543,7 @@ fn database_files_keep_to_the_topic_order_and_leave_connections_to_sqlx() -> Res
 #[case("//! What is shared?\n//!\n//! Never knows: The server.", true)]
 #[case("//! What is shared?\nmod other;\n//! Never knows: The server.", false)]
 #[case("//! Shared values\n//! Never knows: The server.", false)]
+#[case("//! What is shared?\n//! Never knows:   ", false)]
 fn a_crate_starts_with_its_question_and_limit(#[case] code: &str, #[case] expected: bool) {
     assert_eq!(has_introduction(code), expected);
 }
@@ -568,6 +573,10 @@ fn direct_connections_are_checked(
 #[case("use tokio::net::{TcpListener, TcpStream};", true)]
 #[case("std::net::UdpSocket::bind(address)", true)]
 #[case("use std::net::IpAddr; // TcpStream", false)]
+#[case(
+    "let pair = (\"https://example.com\", TcpStream::connect(address));",
+    true
+)]
 #[case("#[cfg(test)]\nuse tokio::net::TcpStream;", false)]
 fn socket_types_are_found_outside_tests(#[case] code: &str, #[case] found: bool) {
     assert_eq!(names_socket(code), found);

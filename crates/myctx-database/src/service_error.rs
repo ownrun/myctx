@@ -52,7 +52,7 @@ pub enum ErrorCode {
     ApprovalRequired,
     /// The person must allow it, and then the server does it. An assistant gets the link with this error.
     PersonRequired,
-    /// Only an assistant with Ask for this connected account can request access. Deny rules that out.
+    /// The connected account is set to Ask or Deny for this assistant. With Ask it can request access.
     AccountNotAllowed,
     /// The person said no, so the assistant cannot ask about the same for a day.
     RequestDenied,
