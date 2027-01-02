@@ -269,6 +269,8 @@
 ### Upgrade from v0.2.0
 
 1. Plan the upgrade together for all databases that use the same roles. Read the steps below for your setup, quotas and archived files before stopping v0.2.0. Save the old settings and service units. On Railway save the service variables separately and pin `myctx`, `bootstrap` and `gc` to `v0.2.0` before any redeploy.
+
+   **The Railway steps below cover only databases without a sealed key.** If v0.2.0 used `MYCTX_SERVER_KEY` or you are unsure, keep the old image, variables and keys. Do not rename the roles or start the upgrade until you have a verified way to move that key.
 2. Stop the server, workers and scheduled jobs. Wait for backups and deletions to finish. Stop all other clients and leave PostgreSQL running. With the old Compose file run `docker compose rm -sf gc`. On Railway stop `myctx` and `gc`, then remove `gc`. Keep both volumes. On a host disable and stop `myctx-gc.timer` and remove it and `myctx-gc.service`.
 3. **On Railway**, use the [Backups tab](https://docs.railway.com/volumes/backups) of both `postgres` and `myctx` to back up their volumes. Check the backups in isolation. If you restore into new services, the copies inherit the original variables. Before starting a copy, check that it cannot reach the original database or other live services.
 
