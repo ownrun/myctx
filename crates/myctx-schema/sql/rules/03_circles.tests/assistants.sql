@@ -19,7 +19,7 @@ DECLARE
   allowed text;
   expected text;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   INSERT INTO context.circles (name) VALUES ('ca_home');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('ca_home', dad, 'read'), ('ca_home', harvey, 'read');

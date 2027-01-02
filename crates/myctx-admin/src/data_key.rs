@@ -15,9 +15,7 @@ use myctx_secret::SecretText;
 use sqlx::{Executor as _, PgExecutor, PgPool};
 use tempfile::NamedTempFile;
 
-use crate::database::{
-    DatabaseUrlArg, connect_same_version, owner_pool_options, resolve_owner_database_url,
-};
+use crate::database::{connect_same_version, owner_pool_options, resolve_owner_database_url};
 use crate::key_file::read_identities;
 use crate::owner::{OwnerTx, assert_owner, begin_owner_tx};
 
@@ -62,11 +60,9 @@ enum KeyAction {
     /// Print a new private key with its public part. Make one as the main key and one as the restore key
     New,
     /// Show which keys open the data key. Needs the main key
-    Show(DatabaseUrlArg),
+    Show,
     /// Check that a restore key opens the data key. Do this once a year
     Test {
-        #[command(flatten)]
-        database: DatabaseUrlArg,
         /// File with the private restore key that only you can read
         #[arg(long)]
         restore_key_file: PathBuf,
@@ -77,8 +73,6 @@ enum KeyAction {
     /// data key with a stolen key: they can open every copy of the database, also later ones. `replace-data-key` does.
     Reseal {
         #[command(flatten)]
-        database: DatabaseUrlArg,
-        #[command(flatten)]
         restore: RestoreRecipientArg,
         #[command(flatten)]
         old: OldKeyArg,
@@ -88,8 +82,6 @@ enum KeyAction {
     /// Stop the server and the worker first, and make a new main key. If the restore key leaked, make a new one too. If
     /// this stops before the end, nothing has changed. Copies and backups from before still open with the old keys.
     ReplaceDataKey {
-        #[command(flatten)]
-        database: DatabaseUrlArg,
         #[command(flatten)]
         restore: RestoreRecipientArg,
         #[command(flatten)]
@@ -340,8 +332,8 @@ fn open_with_restore_key(sealed: &SealedKey, restore: &AgeIdentities) -> Result<
         })
 }
 
-async fn open(database: &DatabaseUrlArg) -> Result<(PgPool, SealedKey)> {
-    let url = resolve_owner_database_url(database.database_url.as_ref())?;
+async fn open() -> Result<(PgPool, SealedKey)> {
+    let url = resolve_owner_database_url()?;
     let pool = connect_same_version(&url).await?;
     let sealed = sealed_key(&pool).await?.context(NO_KEY)?;
     Ok((pool, sealed))
@@ -353,33 +345,26 @@ pub async fn cmd_key(args: KeyArgs, connectors: &Connectors) -> Result<()> {
         KeyAction::New => {
             print!("{}", new_key_file()?.expose());
         }
-        KeyAction::Show(database) => {
+        KeyAction::Show => {
             let main = main_identities()?;
-            let (_pool, sealed) = open(&database).await?;
+            let (_pool, sealed) = open().await?;
             describe(&sealed.open(&main)?);
         }
-        KeyAction::Test {
-            database,
-            restore_key_file,
-        } => {
+        KeyAction::Test { restore_key_file } => {
             let restore = read_identities(
                 "--restore-key-file",
                 &restore_key_file,
                 ClassicalKeys::Refused,
             )?;
-            let (_pool, sealed) = open(&database).await?;
+            let (_pool, sealed) = open().await?;
             let opened = open_with_restore_key(&sealed, &restore)?;
             println!("This restore key works.");
             describe(&opened);
         }
-        KeyAction::Reseal {
-            database,
-            restore,
-            old,
-        } => {
+        KeyAction::Reseal { restore, old } => {
             let main = main_identities()?;
             let restore = restore.parse()?;
-            let (pool, sealed) = open(&database).await?;
+            let (pool, sealed) = open().await?;
             let opened = old.open(&sealed, &main)?;
             require_restore_key(restore.as_ref(), &opened)?;
             // Otherwise somebody could put back the row for the old restore key, and the server would accept it.
@@ -393,30 +378,31 @@ pub async fn cmd_key(args: KeyArgs, connectors: &Connectors) -> Result<()> {
             replace_sealed_key(&pool, &sealed, &resealed).await?;
             describe(&opened);
         }
-        KeyAction::ReplaceDataKey {
-            database,
-            restore,
-            old,
-        } => replace_data_key(&database, restore.parse()?.as_ref(), &old, connectors).await?,
+        KeyAction::ReplaceDataKey { restore, old } => {
+            replace_data_key(restore.parse()?.as_ref(), &old, connectors).await?
+        }
     }
     Ok(())
 }
 
 /// All of it is one transaction, so after an interruption the old keys still open everything.
 async fn replace_data_key(
-    database: &DatabaseUrlArg,
     restore: Option<&AgeRecipient>,
     old: &OldKeyArg,
     connectors: &Connectors,
 ) -> Result<()> {
     let main = main_identities()?;
-    let url = resolve_owner_database_url(database.database_url.as_ref())?;
+    let url = resolve_owner_database_url()?;
     // A single connection, because any other one of the owner stops this.
     let pool = owner_pool_options()
         .max_connections(1)
         .connect(url.as_ref().expose())
         .await
-        .context("failed to connect to PostgreSQL")?;
+        .map_err(|_secret| {
+            anyhow::anyhow!(
+                "cannot connect as myctx_owner using MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE"
+            )
+        })?;
     assert_owner(&pool).await?;
     check_version(&pool).await?;
     let mut tx = begin_owner_tx(&pool, "new data key").await?;

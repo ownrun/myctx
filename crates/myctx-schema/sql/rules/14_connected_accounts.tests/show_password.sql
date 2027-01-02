@@ -62,14 +62,14 @@ BEGIN
     RETURNING id INTO other;
 
   -- Only for an account that it may use, and at any level.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   FOREACH app IN ARRAY ARRAY['home', 'work'] LOOP
     PERFORM pg_temp.assistant(mom, app, 'context:read');
     PERFORM pg_temp.same('without Allow', pg_temp.refusal(format('SELECT pg_temp.want(%L, ''1'')', vault)), '42501');
     RESET ROLE;
     UPDATE context.agents SET level = 'read' WHERE user_id = mom;
     INSERT INTO context.agent_accounts SELECT mom, current_setting('myctx.agent_id'), c, 'allow' FROM unnest(ARRAY[vault, other]) c;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
   END LOOP;
   PERFORM pg_temp.assistant(mom, 'home', 'vault:read');
   PERFORM pg_temp.same('a sign-in for files', pg_temp.refusal(format('SELECT pg_temp.want(%L, ''1'')', vault)), '42501');
@@ -123,7 +123,7 @@ BEGIN
   PERFORM pg_temp.same('the request for the list stays', (SELECT count(*)::text FROM ingest.password_sign_ins), '1');
 
   -- A no on the phone counts like one in the console, for this item only.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   asked := pg_temp.allowed(mom, vault, '2');
   PERFORM pg_temp.ask_phone(vault, asked, sealed);
   PERFORM pg_temp.assistant(mom, 'home', 'context:read');
@@ -154,7 +154,7 @@ BEGIN
   PERFORM pg_temp.ask_phone(vault, asked, sealed);
   RESET ROLE;
   UPDATE ingest.password_sign_ins SET ends_at = clock_timestamp() WHERE request_id = asked;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.assistant(mom, 'home', 'context:read');
   PERFORM pg_temp.same('too late', context.end_password_sign_in(asked, sealed, 'approved')::text, 'false');
   PERFORM pg_temp.same('after too late', pg_temp.poll(asked), 'ask');
@@ -164,7 +164,7 @@ BEGIN
   PERFORM pg_temp.ask_phone(vault, asked, sealed);
   RESET ROLE;
   UPDATE context.agents SET access_revision = access_revision + 1 WHERE user_id = mom;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.assistant(mom, 'home', 'context:read');
   PERFORM pg_temp.same('after a change', pg_temp.poll(asked), 'over');
   PERFORM pg_temp.same('the answer after a change', context.end_password_sign_in(asked, sealed, 'approved')::text, 'false');
@@ -183,7 +183,7 @@ BEGIN
   PERFORM pg_temp.same('the phone after a pause', pg_temp.ask_phone(vault, asked, sealed), 'allowed');
   RESET ROLE;
   UPDATE context.action_requests SET answer_until = now() WHERE id = asked;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.assistant(mom, 'home', 'context:read');
   PERFORM pg_temp.same('a day later', pg_temp.poll(asked), 'over');
   -- The next question removes it, and what waits for the phone goes with it.
@@ -192,7 +192,7 @@ BEGIN
   PERFORM pg_temp.same('nothing is left', (SELECT count(*)::text FROM ingest.password_sign_ins WHERE request_id = asked), '0');
 
   -- Without the connected account there is nothing to allow any more.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   asked := pg_temp.allowed(mom, vault, '9');
   DELETE FROM ingest.connected_accounts WHERE id = vault;
   PERFORM pg_temp.assistant(mom, 'home', 'context:read');

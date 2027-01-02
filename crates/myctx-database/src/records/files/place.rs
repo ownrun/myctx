@@ -562,7 +562,7 @@ mod tests {
     async fn the_place_on_a_document_needs_two_queries() -> anyhow::Result<()> {
         isolated(async |db| {
             let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
-            let mut tx = begin_role_tx(&db.admin, "myctx_user", alice).await?;
+            let mut tx = begin_role_tx(&db.admin, "myctx_request", alice).await?;
             let document: uuid::Uuid =
                 sqlx::query_scalar("SELECT context.add_record('document', 'alice', 'Trip')")
                     .fetch_one(&mut *tx)

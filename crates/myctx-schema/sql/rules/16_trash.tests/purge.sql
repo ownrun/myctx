@@ -40,7 +40,7 @@ DECLARE
 BEGIN
   INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (mom, aid, 'Helper');
   PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles (name) VALUES ('p_home');
   -- These stay: a document, a file that is attached to the deleted document, and a record that is not due yet.
   stays := context.add_record('document', 'p_mom', 'zqstays', 'zqfirst');
@@ -49,7 +49,7 @@ BEGIN
   waiting := context.add_record('document', 'p_mom', 'zqwaiting');
   RESET ROLE;
   SELECT jsonb_object_agg(resource, used) INTO before FROM context.quota_usage WHERE user_id = mom;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
 
   PERFORM set_config('myctx.reason', pg_temp.w('zqreason', 'reason of a save'), true);
   doc := context.add_record('document', 'p_home', pg_temp.w('zqoldtitle', 'earlier title'), pg_temp.w('zqoldbody', 'earlier text'),
@@ -93,7 +93,7 @@ BEGIN
     IF pg_temp.places(item.word) = '{}' THEN problems := problems || format(E'\n%s (%s) was nowhere before', item.word, item.place); END IF;
   END LOOP;
 
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM context.move_to_trash(waiting, 1, 30);
   PERFORM context.move_to_trash(stays, 2, 0, first);
   PERFORM context.move_to_trash(id, revision, 0) FROM context.records WHERE id IN (doc, file);
@@ -103,13 +103,13 @@ BEGIN
     VALUES (sha256('x'), mom, 'download', version, to_jsonb(pg_temp.w('zqlink', 'link')), now(), now() + interval '1 hour');
 
   -- Only the owner of the database.
-  FOREACH got IN ARRAY ARRAY['myctx_user', 'myctx_mcp'] LOOP
+  FOREACH got IN ARRAY ARRAY['myctx_request', 'myctx_runtime'] LOOP
     ASSERT NOT has_function_privilege(got, 'context.purge_trash(integer)', 'EXECUTE')
       AND NOT has_function_privilege(got, 'context.rebuild_vocabulary()', 'EXECUTE')
       AND NOT has_table_privilege(got, 'context.records', 'DELETE') AND NOT has_table_privilege(got, 'context.record_versions', 'DELETE'), got;
   END LOOP;
   PERFORM set_config('myctx.user_id', '', true), set_config('myctx.scopes', '', true);
-  SET LOCAL ROLE context;
+  SET LOCAL ROLE myctx_owner;
   -- No more than asked for.
   SELECT string_agg(p::text, ' ' ORDER BY n) INTO got FROM generate_series(1, 4) n, LATERAL (SELECT * FROM context.purge_trash(1 + n * 0)) p;
   ASSERT got = '(0,1) (1,0) (1,0) (0,0)', 'each run removed ' || got;
@@ -145,7 +145,7 @@ BEGIN
 
   -- The log tells the last owners what is gone, and nobody else.
   PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   ASSERT (SELECT array_agg((old_data ->> 'title', action, context.person_name(changed_by), changed_at < clock_timestamp())::text ORDER BY old_data ->> 'title') FROM context.audit_log WHERE record_id IN (doc, file))
     = '{"(zqname.pdf,DELETE,p_mom,t)","(zqtitle,DELETE,p_mom,t)"}', 'what the owner sees';
   PERFORM set_config('myctx.agent_id', aid, true);
@@ -167,7 +167,7 @@ DECLARE
   used bigint[];
 BEGIN
   PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   file := context.add_record('file', 'p_mom', 'scan.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('one'));
   first := pg_temp.current_version(file);
   PERFORM pg_temp.page(file, 1, 'read from one');
@@ -179,7 +179,7 @@ BEGIN
   PERFORM context.purge_trash();
   ASSERT (SELECT array_agg((version_id = first, body)::text) FROM context.record_pages) = '{"(t,\"read from one\")"}', 'the text moved back';
   used := ARRAY(SELECT q.used FROM context.quota_usage q WHERE user_id = mom AND resource = 'file_bytes');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM context.move_to_trash(file, r.revision, 0, first) FROM context.records r WHERE r.id = file;
   RESET ROLE;
   PERFORM context.purge_trash();

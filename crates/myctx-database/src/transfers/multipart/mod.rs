@@ -378,13 +378,15 @@ async fn load_parts<'e>(
 
 /// Note that the store has cancelled an upload. `false` if its status is not `abort_requested` any more.
 pub async fn note_session_aborted(pools: &DbPools, id: UploadUuid) -> Result<bool, ServiceError> {
+    let mut tx = pools.begin_system_tx().await?;
     let aborted = sqlx::query(
         "UPDATE mcp.blob_uploads SET status='aborted',encrypted_dek=NULL,updated_at=now()
          WHERE id=$1 AND status='abort_requested'",
     )
     .bind(id.as_uuid())
-    .execute(pools.system())
+    .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(aborted.rows_affected() > 0)
 }

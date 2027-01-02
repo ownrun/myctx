@@ -79,6 +79,22 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
     pool: &PgPool,
     opts: RotateGenReencryptOptions,
 ) -> Result<RotateGenReencryptReport> {
+    if opts.dry_run {
+        return claimed(store, pool, opts).await;
+    }
+    assert_owner(pool).await?;
+    myctx_database::maintenance::Maintenance::new(pool.clone())
+        .run(myctx_database::maintenance::Operation::Rotate, async {
+            claimed(store, pool, opts).await
+        })
+        .await
+}
+
+async fn claimed(
+    store: &EncryptedStore,
+    pool: &PgPool,
+    opts: RotateGenReencryptOptions,
+) -> Result<RotateGenReencryptReport> {
     if opts.from_gen == opts.to_gen {
         anyhow::bail!(
             "--from ({}) and --to ({}) must specify distinct generation IDs",
@@ -135,7 +151,7 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
 
     assert_owner(pool)
         .await
-        .context("keys rotate-gen MUST connect as PostgreSQL owner role `context`")?;
+        .context("keys rotate-gen MUST connect as PostgreSQL owner role `myctx_owner`")?;
 
     let store_name = store.store_name().as_str();
     let store_id = store.store_id();
@@ -314,6 +330,7 @@ async fn encrypt_again(
     old: OldFile,
     to_gen: GenerationId,
 ) -> Result<RotateGenRowOutcome> {
+    myctx_database::maintenance::check().await?;
     let put = copy_file(
         store,
         &old.blob_ref,
@@ -329,10 +346,13 @@ async fn encrypt_again(
         )
     })?;
 
+    myctx_blobs::read_back(store, &put).await?;
     let new_uri = put.blob_ref.to_uri();
     let new_size_i64 = i64::try_from(put.size_bytes)
         .context("re-encrypted blob plaintext size exceeds PostgreSQL BIGINT max")?;
 
+    let mut tx = crate::owner::OwnerTx::begin(pool).await?;
+    myctx_database::maintenance::lock(&mut tx).await?;
     let res = sqlx::query(
         "UPDATE context.blobs SET uri = $1, size_bytes = $2 WHERE sha256 = $3 AND uri = $4",
     )
@@ -340,10 +360,11 @@ async fn encrypt_again(
     .bind(new_size_i64)
     .bind(&cand.sha256)
     .bind(&cand.uri)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .context("failed updating context.blobs during rotate-gen")?;
 
+    tx.commit().await?;
     if res.rows_affected() == 0 {
         Ok(RotateGenRowOutcome::SkippedConcurrentChange)
     } else {

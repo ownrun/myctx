@@ -24,7 +24,7 @@ DECLARE
   queries text[] := ARRAY['bank codes','bank','"bank codes"','bank -missing','bank OR garden','codes garden','family money',
     'zebra','bank zebra','bank -zebra','"bank zebra"','zebra OR garden','bank codes zebra garden','zebrra','bnk'];
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   safe := context.add_record('document','list_owner','Bank codes',p_tags=>ARRAY['money'],p_sensitive=>true,p_sealed=>pg_temp.seal('plain words'),p_prefix=>'family');
@@ -62,7 +62,7 @@ BEGIN
   RESET ROLE;
   UPDATE context.record_pages SET body='zebra bank garden' WHERE record_id=scan;
   UPDATE context.records SET updated_at=now() WHERE space='list_owner';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   -- PostgreSQL cannot read the text of the sensitive one.
   IF ARRAY(SELECT id FROM pg_temp.hits('zebra') WHERE id IN (safe,scan) AND can_read) IS DISTINCT FROM ARRAY[scan]
      OR NOT EXISTS (SELECT FROM pg_temp.hits('zebra garden') WHERE id=scan AND page=1) THEN
@@ -85,7 +85,7 @@ DO $$
 DECLARE
   doc uuid;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',context.resolve_user_id('list_owner')::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   doc := context.add_record('document','list_owner','Shed','The rhododendron needs water');
@@ -94,11 +94,11 @@ BEGIN
   PERFORM pg_temp.sensitive(doc);
   RESET ROLE;
   IF EXISTS (SELECT FROM context.search_vocab WHERE word LIKE 'rhodod%') THEN RAISE EXCEPTION 'words of a sensitive record are left'; END IF;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.save(doc,p_body=>'The rhododendron needs much water');
   RESET ROLE;
   IF EXISTS (SELECT FROM context.search_vocab WHERE word LIKE 'rhodod%') THEN RAISE EXCEPTION 'a sensitive text added words'; END IF;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.sensitive(doc,false);
   IF NOT EXISTS (SELECT FROM pg_temp.hits('rhododendrom') WHERE id=doc) OR NOT EXISTS (SELECT FROM pg_temp.hits('wheelbarow')) THEN
     RAISE EXCEPTION 'an ordinary record is not found with a typing error again';

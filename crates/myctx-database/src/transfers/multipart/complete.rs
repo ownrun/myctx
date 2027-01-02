@@ -112,6 +112,7 @@ pub async fn note_joined_parts(
         JoinedParts::Lost => (MultipartUploadStatus::AbortRequested, None),
         JoinedParts::Damaged => (MultipartUploadStatus::Aborted, None),
     };
+    let mut tx = pools.begin_system_tx().await?;
     let noted = sqlx::query(
         "UPDATE mcp.blob_uploads
          SET status = $2,
@@ -123,9 +124,10 @@ pub async fn note_joined_parts(
     .bind(upload_id.as_uuid())
     .bind(status.as_str())
     .bind(etag)
-    .execute(pools.system())
+    .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(noted.rows_affected() > 0)
 }
 
@@ -136,6 +138,7 @@ pub async fn reopen_session(pools: &DbPools, claimed: &UploadSession) -> Result<
     if claimed.status != MultipartUploadStatus::Open {
         return Ok(());
     }
+    let mut tx = pools.begin_system_tx().await?;
     sqlx::query(
         "UPDATE mcp.blob_uploads
          SET status = 'open',
@@ -144,9 +147,10 @@ pub async fn reopen_session(pools: &DbPools, claimed: &UploadSession) -> Result<
     )
     .bind(claimed.id.as_uuid())
     .bind(claimed.updated_at.to_sqlx())
-    .execute(pools.system())
+    .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(())
 }
 

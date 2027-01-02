@@ -201,7 +201,7 @@ fn transfers_to(
     // Fail quickly when the test tries to publish without a database.
     let pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(200))
-        .connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:1/context")?;
+        .connect_lazy("postgres://myctx_runtime:pw@127.0.0.1:1/context")?;
     let pools = DbPools::from_pools(
         pool.clone(),
         pool,

@@ -144,22 +144,22 @@ recipients = ["{recipient}"]
     Ok(())
 }
 
-/// Somebody may take `DATABASE_URL_FILE` for the address itself.
+/// Somebody may take `MYCTX_DATABASE_URL_FILE` for the address itself.
 #[test]
 fn an_address_in_place_of_its_file_is_not_shown() -> Result<()> {
     let dir = TestTempDir::new("cli-database-url-file")?;
     let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
         .env_clear()
         .env(
-            "DATABASE_URL_FILE",
-            "postgresql://context:DEMO-password@db.example.com/context",
+            "MYCTX_DATABASE_URL_FILE",
+            "postgresql://myctx_owner:DEMO-password@db.example.com/context",
         )
         .current_dir(dir.path())
         .args(["db", "status"])
         .output()?;
     let shown = format!("{output:?}");
     assert!(!output.status.success(), "{shown}");
-    assert!(shown.contains("DATABASE_URL_FILE"), "{shown}");
+    assert!(shown.contains("MYCTX_DATABASE_URL_FILE"), "{shown}");
     assert!(!shown.contains("DEMO-password"), "{shown}");
     Ok(())
 }
@@ -362,7 +362,7 @@ fn turned_off_connected_accounts_do_not_sync() -> Result<()> {
     // Nothing listens on port 1.
     let config = r#"
 [server]
-db_url = "postgres://myctx_mcp:pw@127.0.0.1:1/context"
+db_url = "postgres://myctx_runtime:pw@127.0.0.1:1/context"
 public_base_url = "https://ctx.example.com"
 [auth.provider]
 id = "rauthy"
@@ -390,5 +390,57 @@ enabled = false
         stderr.contains("connected accounts are turned off"),
         "{stderr}"
     );
+    Ok(())
+}
+
+#[test]
+fn database_override_errors_name_the_setting_and_hide_the_value() -> Result<()> {
+    let dir = TestTempDir::new("cli-override")?;
+    let direct = "MYCTX_DATABASE_URL";
+    let file = "MYCTX_DATABASE_URL_FILE";
+    let secret = "DEMO-secret";
+    fs::write(dir.join("empty"), "\r\n")?;
+    fs::write(dir.join("invalid"), secret)?;
+    let run = |settings: &[(&str, &str)], args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_myctx"))
+            .env_clear()
+            .current_dir(dir.path())
+            .envs(settings.iter().copied())
+            .args(args)
+            .output()
+    };
+    [
+        (
+            &[("DATABASE_URL", secret), ("DATABASE_URL_FILE", secret)][..],
+            "set MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE",
+        ),
+        (&[(direct, ""), (file, secret)], "set only one"),
+        (&[(direct, " ")], "MYCTX_DATABASE_URL is empty"),
+        (&[(direct, secret)], "invalid MYCTX_DATABASE_URL"),
+        (&[(file, "empty")], "MYCTX_DATABASE_URL_FILE is empty"),
+        (&[(file, "invalid")], "invalid MYCTX_DATABASE_URL_FILE"),
+        (&[(file, secret)], "cannot read MYCTX_DATABASE_URL_FILE"),
+    ]
+    .into_iter()
+    .try_for_each(|(settings, message)| -> Result<()> {
+        let result = run(settings, &["db", "status"])?;
+        let shown = format!("{result:?}");
+        assert!(
+            !result.status.success() && shown.contains(message) && !shown.contains(secret),
+            "{shown}"
+        );
+        Ok(())
+    })?;
+    let removed = run(&[], &["db", "check", "--database-url=DEMO-secret"])?;
+    let shown = format!("{removed:?}");
+    assert!(
+        !removed.status.success()
+            && shown.contains(direct)
+            && shown.contains(file)
+            && !shown.contains(secret),
+        "{shown}"
+    );
+    let offline = run(&[(direct, secret), (file, secret)], &["db", "setup-sql"])?;
+    assert!(offline.status.success(), "{offline:?}");
     Ok(())
 }

@@ -10,6 +10,42 @@ use zeroize::Zeroizing;
 
 use crate::secret_file::read_secret_file;
 
+/// Read only for commands that connect to the application database. A file name can
+/// itself be a misplaced password, so neither form may appear in a diagnostic.
+pub fn database_url_override<T, E>(
+    parse: impl FnOnce(SecretText) -> Result<T, E>,
+) -> Result<Option<T>> {
+    let direct = std::env::var_os("MYCTX_DATABASE_URL");
+    let file = std::env::var_os("MYCTX_DATABASE_URL_FILE");
+    let (name, value) = match (direct, file) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => {
+            anyhow::bail!("set only one of MYCTX_DATABASE_URL and MYCTX_DATABASE_URL_FILE")
+        }
+        (Some(raw), None) => (
+            "MYCTX_DATABASE_URL",
+            raw.into_string()
+                .map_err(|_secret| anyhow::anyhow!("invalid MYCTX_DATABASE_URL"))?,
+        ),
+        (None, Some(path)) => (
+            "MYCTX_DATABASE_URL_FILE",
+            std::fs::read_to_string(path)
+                .map_err(|_secret| anyhow::anyhow!("cannot read MYCTX_DATABASE_URL_FILE"))?,
+        ),
+    };
+    let value = Zeroizing::new(value);
+    let raw = if name == "MYCTX_DATABASE_URL_FILE" {
+        value.trim_end_matches(['\r', '\n'])
+    } else {
+        &value
+    };
+    anyhow::ensure!(!raw.trim().is_empty(), "{name} is empty");
+    anyhow::ensure!(raw == raw.trim(), "invalid {name}");
+    parse(raw.into())
+        .map(Some)
+        .map_err(|_secret| anyhow::anyhow!("invalid {name}"))
+}
+
 /// A secret in config.toml. One such as `7341` without quotes is a number. This takes any value and refuses it later.
 #[derive(Debug, Clone)]
 pub(crate) enum SecretSetting {

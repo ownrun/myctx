@@ -44,7 +44,7 @@ DECLARE
   one text;
   doc uuid;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   doc := context.add_record('document', 'names_mom', 'Passport', p_sensitive => true, p_sealed => pg_temp.seal(''));
   PERFORM pg_temp.same('direct access to reported names',
@@ -81,7 +81,7 @@ BEGIN
   PERFORM context.end_denials(one);
   RESET ROLE;
   UPDATE context.agent_scopes SET expires_at = now() - interval '1 second';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.same('forgotten', context.forget_agent(one)::text, 'true');
   RESET ROLE;
   PERFORM pg_temp.same('reported names that are left', (SELECT count(*)::text FROM context.agent_hints WHERE agent_id = one), '0');

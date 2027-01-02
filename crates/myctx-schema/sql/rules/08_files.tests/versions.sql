@@ -21,7 +21,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.user_id', context.resolve_user_id('v_owner')::text, true),
     set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   doc := context.add_record('document', 'v_owner', 'Trip');
 
   -- The size comes from the contents. More than 4 GiB, and nothing at all.
@@ -141,7 +141,7 @@ DECLARE
   earlier uuid := (SELECT id FROM context.record_versions WHERE record_id = file AND version = 1);
   attempt record;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   FOR attempt IN SELECT * FROM (VALUES
     ('sensitive', owner, true, NULL, '42501'), ('sensitive, only to read', owner, true, 'read', '42501'),
     ('sensitive, to edit', owner, true, 'edit', 'allowed'),
@@ -155,7 +155,7 @@ BEGIN
     INSERT INTO context.record_grants (user_id, record_id, agent_id, asked, level, granted_at)
       SELECT attempt.person, file, current_setting('myctx.agent_id'), attempt.approved, attempt.approved, now()
       WHERE attempt.approved IS NOT NULL;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     PERFORM pg_temp.same('go back, ' || attempt.name, pg_temp.refusal(format(
       'SELECT context.restore_version(%L, (SELECT revision FROM context.records WHERE id = %1$L), %L)', file, earlier)), attempt.expected);
   END LOOP;

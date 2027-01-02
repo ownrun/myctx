@@ -12,7 +12,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
       AND published_version_id IS NULL
   );
 $$;
-GRANT EXECUTE ON FUNCTION context.assert_upload_publishable(uuid, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.assert_upload_publishable(uuid, text) TO myctx_request;
 
 -- Only the upload session that reserved this ID can publish a version under it. If the file had the same contents
 -- before, there is no new version, and the session names the one that it found.
@@ -21,7 +21,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
   SELECT EXISTS (SELECT FROM context.record_versions WHERE id = p_file_id) OR EXISTS (
     SELECT FROM mcp.blob_uploads WHERE file_id = p_file_id AND published_version_id IS NOT NULL);
 $$;
-GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid) TO myctx_runtime;
 
 -- Whether these contents were attached to a document before. An import must also see files that are sensitive,
 -- archived, replaced, detached or in the trash. Otherwise each new message of a thread would bring them back as they
@@ -37,7 +37,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         OR EXISTS (SELECT FROM context.records d WHERE d.id = p_document AND d.created_at < now()))
   );
 $$;
-GRANT EXECUTE ON FUNCTION context.has_contents(uuid, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.has_contents(uuid, text) TO myctx_request;
 
 -- The file with this ID, or with this ID of a version, its current version, and whether that still has the contents of
 -- the version p_id. An assistant that may only find it cannot read the versions, but must still name the one that it
@@ -57,7 +57,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     AND r.kind = 'file' AND v.replaced_at IS NULL
     AND context.has_scope('vault:write') AND context.my_record_access(r.id) >= 1
 $$;
-GRANT EXECUTE ON FUNCTION context.file_to_replace(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.file_to_replace(uuid) TO myctx_request;
 
 -- An earlier version that the caller may go back to, for restore_version. An assistant with only an approval to edit
 -- cannot read the table of versions.
@@ -67,7 +67,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WHERE v.record_id = p_id AND v.version = p_version AND v.purge_at IS NULL
     AND v.replaced_at > context.my_record_added_at(p_id) AND context.may_edit(p_id)
 $$;
-GRANT EXECUTE ON FUNCTION context.earlier_version(uuid, integer) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.earlier_version(uuid, integer) TO myctx_request;
 
 -- Who can open what an upload link adds, for its page: a new file in p_space, or a new version of the file that
 -- has p_version. It only counts the people whom the caller cannot see, such as those of a circle that the
@@ -103,7 +103,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     (SELECT count(*) FROM people p WHERE NOT p.named)
   FROM target t
 $$;
-GRANT EXECUTE ON FUNCTION context.upload_readers(text, uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.upload_readers(text, uuid) TO myctx_request;
 
 -- The text that was read from the contents of a file belongs to the newest version that has these contents. Move it
 -- there after a new version was added, or before the versions p_gone are deleted.
@@ -179,13 +179,13 @@ BEGIN
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.replace_file(uuid, integer, text, text, text, text, uuid),
-context.restore_version(uuid, integer, uuid) TO myctx_user;
+context.restore_version(uuid, integer, uuid) TO myctx_request;
 
 -- context.record_versions
 -- People see what was current when they got access, and everything after that. Strictly after: if a save
 -- and a share happen at the same moment, the text before the save stays hidden.
 -- An earlier version in the trash is for owners in the console.
-GRANT SELECT ON context.record_versions TO myctx_user;
+GRANT SELECT ON context.record_versions TO myctx_request;
 CREATE POLICY read ON context.record_versions FOR SELECT
 USING (
   CASE
@@ -205,7 +205,7 @@ USING (
 
 -- context.blobs
 -- Only someone who can read a version can find its contents.
-GRANT SELECT ON context.blobs TO myctx_user;
+GRANT SELECT ON context.blobs TO myctx_request;
 CREATE POLICY read ON context.blobs FOR SELECT
 USING (EXISTS (
   SELECT FROM context.record_versions v
@@ -217,13 +217,13 @@ CREATE FUNCTION context.is_text_type(mime text) RETURNS boolean
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT coalesce(mime LIKE 'text/%' OR mime ~ '^application/(.*\+)?(json|xml|yaml|x-yaml)$', false)
 $$;
-GRANT EXECUTE ON FUNCTION context.is_text_type(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.is_text_type(text) TO myctx_request;
 
 -- context.record_pages
 -- Only the pages of the current version of a file are visible. Those of other contents stay, because the server
 -- cannot read every file again, such as a PDF. A sensitive file has none, because its text would be readable in the
 -- database.
-GRANT SELECT, INSERT ON context.record_pages TO myctx_user;
+GRANT SELECT, INSERT ON context.record_pages TO myctx_request;
 CREATE POLICY read ON context.record_pages FOR SELECT
 USING (CASE
   WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on')

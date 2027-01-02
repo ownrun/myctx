@@ -32,7 +32,7 @@ BEGIN
   INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login) VALUES (mom, 'Mail', 'imap', '{}', sealed) RETURNING id INTO mail;
   INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login) VALUES (mom, 'Vault', 'bitwarden', '{}', sealed) RETURNING id INTO vault;
   INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login) VALUES (dad, 'Dad', 'imap', '{}', sealed) RETURNING id INTO foreign_mail;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.assistant(mom, 'app');
   aid := current_setting('myctx.agent_id');
   PERFORM pg_temp.same('an account that nobody decided about', pg_temp.sees(), 'Mail ask, Vault ask');
@@ -138,7 +138,7 @@ BEGIN
   RESET ROLE;
   DELETE FROM context.agent_scopes;
   DELETE FROM context.action_requests;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   FOR item IN SELECT * FROM (VALUES ('allow', 'ask', false), ('allow', 'deny', false), ('ask', 'deny', false), ('ask', 'ask', true),
       ('deny', 'ask', true), ('ask', 'allow', true)) x (account, own, forget) LOOP
     PERFORM pg_temp.console(mom);

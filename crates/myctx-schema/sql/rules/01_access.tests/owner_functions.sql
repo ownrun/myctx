@@ -5,6 +5,14 @@ BEGIN;
 SET LOCAL search_path = pg_catalog;
 CREATE TEMP TABLE allowed (signature text PRIMARY KEY) ON COMMIT DROP;
 
+-- The worker acts across all people only for the operations in decision 0026.
+INSERT INTO allowed VALUES
+  ('mcp.maintenance_step(text,uuid,jsonb)'),
+  ('mcp.overdue()'),
+  ('mcp.purge_due(uuid)'),
+  ('mcp.refresh_search(uuid,boolean)'),
+  ('mcp.live_copies(uuid)');
+
 -- A row policy or view depends on it.
 INSERT INTO allowed VALUES
   ('context._account_record_access(uuid,uuid)'),

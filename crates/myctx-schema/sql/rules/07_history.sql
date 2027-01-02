@@ -34,14 +34,14 @@ LEFT JOIN LATERAL (
   ORDER BY l.id LIMIT 1
 ) a ON true
 WHERE v.purge_at IS null;
-GRANT SELECT ON context.record_history TO myctx_user;
+GRANT SELECT ON context.record_history TO myctx_request;
 
 -- context.audit_log
 -- Not the columns about assistants. Only context.assistant_actions reads those, for the person whose assistant it is.
 GRANT SELECT (
   id, changed_at, table_name, action, record_id, revision, version_id, space, changed_by, actor_app, change_reason,
   changed_fields, old_data, new_data
-) ON context.audit_log TO myctx_user;
+) ON context.audit_log TO myctx_request;
 -- The log of a record belongs to the text, because a reason can hold something private. People see what
 -- happened since they got access. Only owners see who else opened it and that contents are missing, and only in the
 -- console: the entry can name a version that others cannot see.
@@ -456,7 +456,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   ) also
   ORDER BY f.call_id DESC
 $$;
-GRANT EXECUTE ON FUNCTION context.assistant_actions(text, boolean, uuid, integer) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.assistant_actions(text, boolean, uuid, integer) TO myctx_request;
 
 -- Membership, sharing and edits can happen in the same transaction. now()
 -- is identical across those events. Use their actual order for new records.

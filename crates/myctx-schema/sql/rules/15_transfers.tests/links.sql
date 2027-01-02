@@ -14,7 +14,7 @@ DECLARE
     src uuid;
     item record;
 BEGIN
-    SET LOCAL ROLE myctx_mcp;
+    SET LOCAL ROLE myctx_runtime;
     ASSERT NOT has_table_privilege(current_user,'mcp.file_links','SELECT');
     ASSERT mcp.issue_file_link(first,a,'download',target,'{}',600,1) IS NOT NULL;
     ASSERT mcp.issue_file_link(other,b,'download',target,'{}',600,1) IS NULL;
@@ -28,7 +28,7 @@ BEGIN
     DELETE FROM mcp.file_links WHERE owner_id=a;
     UPDATE context.users SET tokens_valid_after=now()-interval '1 hour' WHERE id=a;
 
-    SET LOCAL ROLE myctx_mcp;
+    SET LOCAL ROLE myctx_runtime;
     ASSERT mcp.issue_file_link(first,a,'upload',target,'{}',600,1) IS NOT NULL;
     ticket := mcp.claim_upload(first);
     ASSERT ticket IS NOT NULL AND mcp.renew_upload(ticket);
@@ -40,7 +40,7 @@ BEGIN
     ASSERT mcp.renew_upload(ticket) IS NULL;
     PERFORM mcp.release_upload(ticket,true);
     PERFORM set_config('myctx.user_id',b::text,true);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     ASSERT context.spend_file_link(target,next_ticket) IS NULL;
     PERFORM set_config('myctx.user_id',a::text,true);
     ASSERT context.spend_file_link(target,ticket) IS NULL;
@@ -94,7 +94,7 @@ BEGIN
         ('nothing, but the link has a target',target,NULL,NULL,false),
         ('a document, but the link has no target',NULL,target,NULL,false)
     ) x (what,link_for,document,replaced,fits) LOOP
-        SET LOCAL ROLE myctx_mcp;
+        SET LOCAL ROLE myctx_runtime;
         token := sha256(convert_to(item.what,'utf8'));
         ASSERT mcp.issue_file_link(token,a,'upload',item.link_for,'{}',600,9) IS NOT NULL, item.what;
         ticket := mcp.claim_upload(token);
@@ -109,10 +109,10 @@ BEGIN
     END LOOP;
     PERFORM set_config('myctx.user_id',a::text,true);
     DELETE FROM mcp.link_issues;
-    SET LOCAL ROLE myctx_mcp;
+    SET LOCAL ROLE myctx_runtime;
     ASSERT mcp.issue_file_link(first,a,'upload',NULL,'{}',600,9) IS NOT NULL;
     ticket := mcp.claim_upload(first);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     ASSERT context.spend_file_link(target,ticket) IS NULL, 'the link was for something else';
     ASSERT context.spend_file_link(NULL,ticket), 'upload a file on its own';
     RESET ROLE;

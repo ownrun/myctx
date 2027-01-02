@@ -148,8 +148,12 @@ fn check_config_and_secrets(config: &Config) -> DoctorCheck {
 async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
         let main_key = config.secrets.main_key.as_ref();
-        let database = connect_database(&pool_options(config)?, main_key).await?;
+        let database = connect_database(pool_options(config)?, main_key, std::time::Duration::ZERO).await?;
+        let status=database.pools.maintenance().status().await;
         database.pools.close().await;
+        let status=status?;
+        anyhow::ensure!(status["blocked"]!=true,"A deletion needs confirmation. Run myctx db maintenance status before resuming maintenance");
+        let pause=status["pause"].as_str().unwrap_or("unknown");
         let users = database.enabled_users;
         let usernames: Vec<&str> = users.iter().map(|u| u.username.as_str()).collect();
         let users_summary = if usernames.is_empty() {
@@ -162,7 +166,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
             )
         };
         Ok::<String, anyhow::Error>(format!(
-            "connected as myctx_mcp; roles and rights ok, row-level security is on; {users_summary}"
+            "connected as myctx_runtime; roles and rights ok, row-level security is on; maintenance pause {pause}; {users_summary}"
         ))
     }
     .await;
@@ -406,7 +410,7 @@ mod tests {
         let toml = format!(
             r#"
 [server]
-db_url = "postgres://myctx_mcp:supersecret@127.0.0.1:5432/context"
+db_url = "postgres://myctx_runtime:supersecret@127.0.0.1:5432/context"
 bind_addr = "127.0.0.1:8090"
 public_base_url = "{public_base_url}"
 

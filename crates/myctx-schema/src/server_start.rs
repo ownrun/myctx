@@ -27,9 +27,25 @@ pub async fn check_and_open_keys(
     let db = PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(5))
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                let (login, role): (String, String) =
+                    sqlx::query_as("SELECT session_user, current_user")
+                        .fetch_one(conn)
+                        .await?;
+                if login != "myctx_runtime" || role != "myctx_runtime" {
+                    return Err(sqlx::Error::Protocol(
+                        "startup checks require myctx_runtime".into(),
+                    ));
+                }
+                Ok(())
+            })
+        })
         .connect_with(options)
         .await
-        .context("failed to connect to PostgreSQL for the checks at the start")?;
+        .map_err(|_secret| {
+            anyhow::anyhow!("failed to connect as myctx_runtime for the checks at the start")
+        })?;
     let keys = check_and_open(&db, main_key).await;
     db.close().await;
     keys

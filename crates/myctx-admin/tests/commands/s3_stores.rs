@@ -13,7 +13,6 @@ use myctx_admin::blobs::{
     render_keys_update_hint, run_gc_blobs_with_options, run_keys_drain_uploads,
     run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs, run_verify_blobs_encrypted,
 };
-use myctx_admin::database::DatabaseUrl;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::qualify_s3_store;
 use myctx_blobs::maintenance::{
@@ -21,9 +20,12 @@ use myctx_blobs::maintenance::{
 };
 use myctx_blobs::multipart_uploads::MultipartUploadStore;
 use myctx_blobs::options::file_bytes_per_part;
-use myctx_blobs::{BlobStore as _, EncryptedStore, S3EncryptedBlobStore};
+use myctx_blobs::{
+    BlobListEntry, BlobStore as _, BlobStoreGc as _, EncryptedStore, S3EncryptedBlobStore,
+};
 use myctx_config::stores;
 use myctx_config::{Config, RuntimeSecrets};
+use myctx_database::maintenance::{Maintenance, Operation};
 use myctx_test_basics::TestTempDir;
 use myctx_test_server::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block, sha256_hex,
@@ -250,7 +252,7 @@ max_proxied_chunks_per_part = 16
 ///    including distinct S3 `blob_id`s for identical plaintext and BOTH `uq_vault_files_document_uri`
 ///    preflight failure cases on `--to local`.
 /// 3. S3 `gc-blobs` (active, soft-archived, non-terminal `open` & `object_committed` uploads,
-///    fresh vs expired orphan, `keys/gen-*.age` preservation, `dry_run`, and `myctx_mcp`
+///    fresh vs expired orphan, `keys/gen-*.age` preservation, `dry_run`, and `myctx_runtime`
 ///    fail-closed guard).
 /// 4. `s3-qualify`, `verify-blobs --all-stores`, and `recover-blob --store` (zero Postgres, `0600`
 ///    atomic write, no-clobber, override `--identity`).
@@ -259,7 +261,7 @@ pub async fn s3_operations(env: &TestServer) -> Result<()> {
         .max_connections(4)
         .connect(env.context_url.as_ref().expose())
         .await
-        .context("failed connecting as DB owner `context`")?;
+        .context("failed connecting as DB owner `myctx_owner`")?;
 
     let myb2_name = StoreName::parse_strict("myb2")?;
     let myr2_name = StoreName::parse_strict("my_r2")?;
@@ -1709,7 +1711,7 @@ default_store = "my_gc"
         )?;
         let uncfg_err = run_gc_blobs_with_options(
             &gc_missing_store_cfg,
-            &env.context_url,
+            &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
             GcBlobsOptions {
                 store: Some(gc_name.clone()),
                 all_stores: false,
@@ -1753,7 +1755,11 @@ provider = "rauthy"
 default_store = "my_gc"
 {stores_toml}
 {gc_store_block}
+[files.stores.local]
+type = "local"
+blob_dir = "{local}"
 "#,
+            local = env.blob_dir.display(),
             rauthy = env.rauthy.addr,
         );
         let gc_identity_free_cfg = Config::from_toml_for_blobs_cli_with_env(
@@ -1777,10 +1783,10 @@ default_store = "my_gc"
             "GC config must operate with zero age private identities"
         );
 
-        // 3c. Verify running GC as proxy role `myctx_mcp` fails closed!
+        // 3c. Verify running GC as `myctx_owner` fails closed!
         let proxy_err = run_gc_blobs_with_options(
             &gc_identity_free_cfg,
-            &DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
+            &env.context_url,
             GcBlobsOptions {
                 store: Some(gc_name.clone()),
                 all_stores: false,
@@ -1791,13 +1797,13 @@ default_store = "my_gc"
         )
         .await
         .err()
-        .context("gc-blobs as myctx_mcp MUST fail closed")?;
-        assert!(proxy_err.to_string().contains("context"));
+        .context("gc-blobs as myctx_owner MUST fail closed")?;
+        assert!(proxy_err.to_string().contains("myctx_runtime"));
 
         // 3d. Verify short grace period without `allow_short_grace = true` fails closed!
         let short_grace_err = run_gc_blobs_with_options(
             &gc_identity_free_cfg,
-            &env.context_url,
+            &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
             GcBlobsOptions {
                 store: Some(gc_name.clone()),
                 all_stores: false,
@@ -1833,7 +1839,7 @@ default_store = "my_gc"
         .await?;
         let mismatch_err = run_gc_blobs_with_options(
             &gc_identity_free_cfg,
-            &env.context_url,
+            &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
             GcBlobsOptions {
                 store: Some(gc_name.clone()),
                 all_stores: false,
@@ -1848,7 +1854,7 @@ default_store = "my_gc"
         assert!(
             mismatch_err
                 .to_string()
-                .contains("does not match configured store_id")
+                .contains("does not match configured store_id"),"{mismatch_err:#}"
         );
         assert!(mock_gc.get_raw_object(&gc_expired_key).is_some());
         sqlx::query("DELETE FROM mcp.blob_uploads WHERE id = $1")
@@ -1874,7 +1880,7 @@ default_store = "my_gc"
         .await?;
         let bad_uri_err = run_gc_blobs_with_options(
             &gc_identity_free_cfg,
-            &env.context_url,
+            &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
             GcBlobsOptions {
                 store: Some(gc_name.clone()),
                 all_stores: false,
@@ -1899,7 +1905,7 @@ default_store = "my_gc"
         // Dry-run GC: deletes nothing and reports exact counts (9 total: 7 referenced, 1 fresh, 1 expired).
         let gc_dry = run_gc_blobs_with_options(
             &gc_identity_free_cfg,
-            &env.context_url,
+            &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
             GcBlobsOptions {
                 store: Some(gc_name.clone()),
                 all_stores: false,
@@ -1926,7 +1932,7 @@ default_store = "my_gc"
         // orphan + `keys/gen-1.age`!
         let gc_real = run_gc_blobs_with_options(
             &gc_identity_free_cfg,
-            &env.context_url,
+            &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
             GcBlobsOptions {
                 store: Some(gc_name.clone()),
                 all_stores: false,
@@ -1969,9 +1975,9 @@ default_store = "my_gc"
         // orphan while keeping all 7 referenced blobs + `keys/gen-1.age`!
         let gc_zero = run_gc_blobs_with_options(
             &gc_identity_free_cfg,
-            &env.context_url,
+            &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
             GcBlobsOptions {
-                store: Some(gc_name),
+                store: Some(gc_name.clone()),
                 all_stores: false,
                 grace_period: Some(Duration::ZERO),
                 allow_short_grace: true,
@@ -1984,6 +1990,54 @@ default_store = "my_gc"
         assert_eq!(gc_zero.totals.deleted, 1);
         assert!(mock_gc.get_raw_object(&gc_fresh_key).is_none());
         assert!(mock_gc.get_raw_object("gcprod/keys/gen-1.age").is_some());
+        // A definite refusal must settle just that dispatch. A backup can run
+        // immediately and retrying the deletion requires a new dispatch.
+        let db = Maintenance::new(context_pool.clone());
+        let cleanup = gc_s3.gc_store();
+        let entry = BlobListEntry {
+            blob_ref: BlobRef::StoreV1 { store: gc_name.clone(), blob_id: gc_fresh_id },
+            stored_size_bytes: 1,
+            modified_at: Some(now),
+        };
+        mock_gc.reset_request_count();
+        db.run(Operation::Expiry, async {
+            myctx_transfers::gc::recorded(&gc_name, Some(gc_gen1.store_id), None, async {
+                mock_gc.inject_next_error(http::StatusCode::SERVICE_UNAVAILABLE, "SlowDown", "later");
+                assert!(cleanup.abort_upload(&gc_fresh_key, "upload").await.is_err());
+                mock_gc.inject_next_error(http::StatusCode::TOO_MANY_REQUESTS, "", "later");
+                assert!(cleanup.delete_uploaded_object(&gc_fresh_key).await.is_err());
+                mock_gc.inject_next_error(http::StatusCode::SERVICE_UNAVAILABLE, "SlowDown", "later");
+                assert!(cleanup.delete_batch(&[entry]).await.is_err());
+            }).await
+        }).await?;
+        assert_eq!(mock_gc.request_count(), 3);
+        db.run(Operation::Backup, async { Ok(()) }).await?;
+
+        // The provider deleted one object without returning its result, and refused a second.
+        // Even though the first key is absent, no second request or backup may take over.
+        mock_gc.put_raw_object(&gc_fresh_key,vec![1]);
+        mock_gc.put_raw_object(&gc_expired_key,vec![2]);
+        mock_gc.omit_next_delete_result(gc_fresh_key.clone());
+        mock_gc.set_delete_error_keys([gc_expired_key.clone()]);
+        let unknown=run_gc_blobs_with_options(
+            &gc_identity_free_cfg,
+            &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
+            GcBlobsOptions {
+                store: Some(gc_name),
+                all_stores: false,
+                grace_period: Some(Duration::ZERO),
+                allow_short_grace: true,
+                dry_run: false,
+            },
+        ).await.err().context("lost S3 reply")?;
+        assert!(unknown.to_string().contains("maintenance status"),"{unknown:#}");
+        let status=db.status().await?;
+        let pending=status["targets"].as_object().context("unresolved targets")?;
+        assert_eq!(pending.len(),1);
+        assert!(pending.contains_key(&gc_fresh_key));
+        assert!(mock_gc.get_raw_object(&gc_fresh_key).is_none());
+        assert!(mock_gc.get_raw_object(&gc_expired_key).is_some());
+        assert!(db.run(myctx_database::maintenance::Operation::Backup,async{Ok(())}).await.is_err());
         Ok::<_, anyhow::Error>(())
     })
     .await?;

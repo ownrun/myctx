@@ -23,12 +23,12 @@ services:
     networks:
       - internal
 
-  # Explicit one-off commands only. Besides this, only gc mounts owner_url, and never the server.
+  # Explicit one-off commands only. Only this command mounts owner_url.
   admin:
     image: *image
     profiles: [admin]
     environment:
-      DATABASE_URL_FILE: /etc/myctx/owner_url
+      MYCTX_DATABASE_URL_FILE: /etc/myctx/owner_url
       # `db migrate` makes the main key in the file. A key that you set in .env counts before it.
       MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
       MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
@@ -84,27 +84,6 @@ services:
     ports: []
     healthcheck:
       disable: true
-
-  # Once a day, removes what is overdue in the trash, and stored contents that nothing uses.
-  # It runs as the database owner. Stop it during a backup: docker compose stop gc
-  gc:
-    <<: *myctx
-    depends_on: [myctx]
-    command: ["gc", "--daily"]
-    ports: []
-    healthcheck:
-      disable: true
-    environment:
-      MYCTX_CONFIG: /etc/myctx/config.toml
-      DATABASE_URL_FILE: /etc/myctx/owner_url
-      RUST_LOG: info,myctx=info,sqlx=warn
-    # It needs no main key.
-    volumes:
-      - ./config.toml:/etc/myctx/config.toml:ro
-      - myctx_state:/var/lib/myctx
-    secrets:
-      - source: owner_url
-        target: /etc/myctx/owner_url
 
 volumes:
   pgdata:

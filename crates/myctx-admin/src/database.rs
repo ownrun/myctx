@@ -1,31 +1,33 @@
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use myctx_connector_host::Connectors;
+use myctx_database::options::DatabaseLogin;
 pub use myctx_database::options::DatabaseUrl;
 use myctx_schema::{
     MIGRATOR, SETUP_SQL, UpgradeKey, applied_migrations, check_access, check_version,
     refuse_old_database, up_migrations,
 };
-use myctx_secret::SecretText;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
-use zeroize::Zeroizing;
 
 use crate::data_key::{KeyArgs, RestoreRecipientArg, add_restore_key, cmd_key, key_for_upgrade};
 use crate::database::provision::{BootstrapArgs, cmd_bootstrap};
 use crate::owner::assert_owner;
 
+mod maintenance;
 mod provision;
 
 #[derive(Subcommand)]
 pub enum DbCommand {
+    /// Inspect or pause maintenance, reconcile one target or coordinate a backup.
+    #[command(subcommand)]
+    Maintenance(maintenance::Command),
     /// Prepare a dedicated PostgreSQL database, migrate it and verify it, then exit.
     ///
     /// Run as a one-shot job on a dedicated PostgreSQL 18 cluster with an existing
-    /// context database. If the login as its owner context works, only migrate
+    /// context database. If the login as its owner myctx_owner works, only migrate
     /// and check. If it is refused, first set up the database as postgres. That
     /// needs an empty database owned by postgres.
     ///
@@ -34,70 +36,52 @@ pub enum DbCommand {
     /// Use distinct random URL-safe values (at least 24 characters each).
     /// Never give the server the administrator or owner credentials.
     Bootstrap(BootstrapArgs),
-    /// Apply all pending sqlx migrations (must run as DB owner `context`)
+    /// Apply all pending sqlx migrations (must run as DB owner `myctx_owner`)
     ///
     /// Take a backup first. A database from before v0.2.0 is refused: upgrade it to v0.2.0 first.
     Migrate(MigrateArgs),
-    /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
+    /// Revert applied sqlx migrations (must run as DB owner `myctx_owner`; requires --yes)
     Revert(RevertArgs),
     /// Print the SQL that an administrator runs to prepare an empty database
     #[command(alias = "roles-sql")]
     SetupSql,
     /// Show applied and pending sqlx migrations
-    Status(DatabaseUrlArg),
+    Status,
     /// Make, show, test, reseal or replace the key for sensitive records and logins
     Key(KeyArgs),
     /// Check the version, the roles, their rights and the access rules. Exits nonzero if something is wrong
-    Check(DatabaseUrlArg),
+    Check,
 }
 
 impl DbCommand {
     /// `connected_accounts` say to which server a login goes.
     pub async fn run(self, connected_accounts: &Connectors) -> Result<()> {
         match self {
+            Self::Maintenance(cmd) => maintenance::run(cmd).await,
             Self::Bootstrap(args) => cmd_bootstrap(args).await,
             Self::SetupSql => {
                 print!("{SETUP_SQL}");
                 Ok(())
             }
             Self::Migrate(args) => {
-                with_owner_pool(args.database.database_url.as_ref(), async |pool| {
-                    cmd_migrate(pool, &args.restore).await
-                })
-                .await
+                with_owner_pool(async |pool| cmd_migrate(pool, &args.restore).await).await
             }
             Self::Key(args) => cmd_key(args, connected_accounts).await,
-            Self::Status(arg) => with_owner_pool(arg.database_url.as_ref(), cmd_status).await,
-            Self::Check(arg) => with_owner_pool(arg.database_url.as_ref(), cmd_check).await,
-            Self::Revert(args) => {
-                with_owner_pool(args.database.database_url.as_ref(), async |pool| {
-                    cmd_revert(pool, &args).await
-                })
-                .await
-            }
+            Self::Status => with_owner_pool(cmd_status).await,
+            Self::Check => with_owner_pool(cmd_check).await,
+            Self::Revert(args) => with_owner_pool(async |pool| cmd_revert(pool, &args).await).await,
         }
     }
 }
 
-#[derive(Debug, Clone, Default, Args)]
-pub struct DatabaseUrlArg {
-    /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
-    #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-    pub(crate) database_url: Option<SecretText>,
-}
-
 #[derive(Debug, Clone, Args)]
 pub struct MigrateArgs {
-    #[command(flatten)]
-    database: DatabaseUrlArg,
     #[command(flatten)]
     restore: RestoreRecipientArg,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct SearchLanguagesArgs {
-    #[command(flatten)]
-    pub database: DatabaseUrlArg,
     /// Replace the search languages with this comma-separated list of PostgreSQL text search
     /// configurations and reindex every document (pass an empty value for unstemmed matching only)
     #[arg(long, value_delimiter = ',')]
@@ -106,8 +90,6 @@ pub struct SearchLanguagesArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct RevertArgs {
-    #[command(flatten)]
-    pub database: DatabaseUrlArg,
     /// Number of most-recently applied migrations to revert (default: 1; conflicts with --to)
     #[arg(long, conflicts_with = "to")]
     pub steps: Option<usize>,
@@ -122,41 +104,36 @@ pub struct RevertArgs {
     pub yes: bool,
 }
 
-/// Resolve an owner database URL from an explicit CLI option, `DATABASE_URL`, or `DATABASE_URL_FILE`.
-pub(super) fn resolve_owner_database_url(explicit: Option<&SecretText>) -> Result<DatabaseUrl> {
-    if let Some(raw) = explicit.map(SecretText::expose)
-        && !raw.trim().is_empty()
-    {
-        return DatabaseUrl::try_new(raw.trim().into())
-            .context("cannot use --database-url or DATABASE_URL");
-    }
-    if let Ok(path) = std::env::var("DATABASE_URL_FILE")
-        && !path.trim().is_empty()
-    {
-        // Without the value, because somebody may have put the address with its password here.
-        let contents = fs::read_to_string(path.trim())
-            .map(Zeroizing::new)
-            .context("failed to read the file that DATABASE_URL_FILE names")?;
-        let trimmed = contents.trim();
-        if trimmed.is_empty() {
-            anyhow::bail!("DATABASE_URL_FILE at {} is empty", path.trim());
-        }
-        return DatabaseUrl::try_new(trimmed.into())
-            .with_context(|| format!("cannot use DATABASE_URL_FILE at {}", path.trim()));
-    }
-    if let Ok(raw) = std::env::var("DATABASE_URL").map(Zeroizing::new)
-        && !raw.trim().is_empty()
-    {
-        return DatabaseUrl::try_new(raw.trim().into()).context("cannot use DATABASE_URL");
-    }
-    anyhow::bail!("missing --database-url, DATABASE_URL, or DATABASE_URL_FILE")
+/// Owner commands never fall back to the service login in the config.
+pub(super) fn resolve_owner_database_url() -> Result<DatabaseUrl> {
+    myctx_config::database_url_override(DatabaseUrl::try_new)?.context(
+        "set MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE for the database owner myctx_owner",
+    )
+}
+
+/// Configured stores belong to the database reached by the service.
+pub(super) async fn check_store_database(
+    url: &DatabaseUrl,
+    original: Option<&myctx_secret::SecretText>,
+) -> Result<()> {
+    let original =
+        original.context("server.db_url is required to check the database for these stores")?;
+    let original = DatabaseUrl::try_new(original.clone())
+        .map_err(|_secret| anyhow::anyhow!("invalid server.db_url"))?;
+    url.check_destination(&original, DatabaseLogin::Owner)
+        .await
+        .context("checking MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE against server.db_url")
 }
 
 pub async fn connect(url: &DatabaseUrl) -> Result<PgPool> {
     let pool = owner_pool_options()
         .connect(url.as_ref().expose())
         .await
-        .context("failed to connect to PostgreSQL")?;
+        .map_err(|_secret| {
+            anyhow::anyhow!(
+                "cannot connect as myctx_owner using MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE"
+            )
+        })?;
     assert_owner(&pool).await?;
     Ok(pool)
 }
@@ -169,11 +146,8 @@ pub(super) async fn connect_same_version(url: &DatabaseUrl) -> Result<PgPool> {
     Ok(pool)
 }
 
-pub(super) async fn with_owner_pool(
-    database_url: Option<&SecretText>,
-    run: impl AsyncFnOnce(&PgPool) -> Result<()>,
-) -> Result<()> {
-    let url = resolve_owner_database_url(database_url)?;
+pub(super) async fn with_owner_pool(run: impl AsyncFnOnce(&PgPool) -> Result<()>) -> Result<()> {
+    let url = resolve_owner_database_url()?;
     let pool = connect(&url).await?;
     let result = run(&pool).await;
     pool.close().await;
@@ -183,11 +157,13 @@ pub(super) async fn with_owner_pool(
 pub(super) fn owner_pool_options() -> PgPoolOptions {
     PgPoolOptions::new()
         .max_connections(4)
-        // Pin `public` ahead of `"$user"` (`context`) so sqlx's unqualified `_sqlx_migrations`
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        // Pin `public` ahead of `"$user"` so sqlx's unqualified `_sqlx_migrations`
         // always resolves to `public._sqlx_migrations` and never creates a shadowing
         // `context._sqlx_migrations` once schema `context` exists.
         .after_connect(|conn, _meta| {
             Box::pin(async move {
+                DatabaseLogin::Owner.check(conn).await?;
                 sqlx::query("SET search_path = public, context")
                     .execute(conn)
                     .await?;
@@ -196,9 +172,21 @@ pub(super) fn owner_pool_options() -> PgPoolOptions {
         })
 }
 
+async fn refuse_old_roles(conn: &mut sqlx::PgConnection) -> Result<()> {
+    let found: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user'))",
+    ).fetch_one(conn).await?;
+    anyhow::ensure!(
+        !found,
+        "Found old database roles. Stop all clients and follow docs/decisions/0026-clean-up-in-the-worker.md section 6.2 before setup"
+    );
+    Ok(())
+}
+
 pub async fn cmd_migrate(pool: &PgPool, restore: &RestoreRecipientArg) -> Result<()> {
     let mut conn = pool.acquire().await?.detach();
     // This comes first, because the next step can make a file with a main key.
+    refuse_old_roles(&mut conn).await?;
     refuse_old_database(&mut conn).await?;
     let key = key_for_upgrade(pool, restore).await?;
     myctx_schema::migrate(conn, key.as_ref()).await?;
@@ -209,7 +197,7 @@ pub async fn cmd_migrate(pool: &PgPool, restore: &RestoreRecipientArg) -> Result
 }
 
 pub async fn run_search_languages_cmd(args: SearchLanguagesArgs) -> Result<()> {
-    with_owner_pool(args.database.database_url.as_ref(), async |pool| {
+    with_owner_pool(async |pool| {
         check_version(pool).await?;
         cmd_search_languages(pool, &args).await
     })
@@ -463,41 +451,14 @@ pub(super) async fn cmd_check(pool: &PgPool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::fmt::Debug;
-
-    use clap::Command;
-
     use super::*;
-    use crate::ownership::OwnershipArgs;
-    use crate::users::UsersArgs;
-
-    const URL: &str = "postgresql://context:secret@db.example.com/context";
-
-    fn read<T: Args>(command: &[&str]) -> Result<T> {
-        let line = ["myctx", "--database-url", URL].iter().chain(command);
-        let matches = T::augment_args(Command::new("myctx")).try_get_matches_from(line)?;
-        Ok(T::from_arg_matches(&matches)?)
-    }
-
-    fn check_hidden(args: &impl Debug) {
-        let text = format!("{args:?}");
-        assert!(
-            text.contains("REDACTED") && !text.contains("secret@"),
-            "{text}"
-        );
-    }
 
     #[test]
-    fn no_text_shows_the_password_of_the_database() -> Result<()> {
-        let arg: DatabaseUrlArg = read(&[])?;
-        let url = resolve_owner_database_url(arg.database_url.as_ref())?;
-        assert_eq!(url.as_ref().expose(), URL);
-        check_hidden(&url);
-        check_hidden(&arg);
-        check_hidden(&read::<SearchLanguagesArgs>(&[])?);
-        check_hidden(&read::<RevertArgs>(&[])?);
-        check_hidden(&read::<UsersArgs>(&["list"])?);
-        check_hidden(&read::<OwnershipArgs>(&["orphans"])?);
+    fn database_url_hides_the_password() -> Result<()> {
+        let url =
+            DatabaseUrl::try_new("postgresql://myctx_owner:secret@db.example.com/context".into())?;
+        let text = format!("{url:?}");
+        assert!(text.contains("REDACTED") && !text.contains("secret@"));
         Ok(())
     }
 

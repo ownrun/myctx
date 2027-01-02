@@ -22,7 +22,7 @@ DECLARE
   lees uuid;
   change record;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   INSERT INTO context.circles (name, auto_co_own) VALUES ('as_home', false), ('as_joint', true), ('as_shown', true);
   INSERT INTO context.circle_members (circle, user_id, role) VALUES
@@ -48,7 +48,7 @@ BEGIN
     SET LOCAL session_replication_role = replica;
     UPDATE context.records SET created_at = created_at - interval '1 minute' WHERE id IN (ours, dads, lees);
     SET LOCAL session_replication_role = origin;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
 
     FOREACH is_sensitive IN ARRAY ARRAY[false, true] LOOP
       PERFORM pg_temp.console(lee);

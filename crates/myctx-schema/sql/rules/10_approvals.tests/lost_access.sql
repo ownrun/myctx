@@ -26,7 +26,7 @@ DECLARE
   left_over text;
   problems text := '';
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(owner_id);
   INSERT INTO context.circles (name) VALUES ('la_circle'), ('la_other');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES
@@ -43,7 +43,7 @@ BEGIN
     PERFORM pg_temp.assistant(reader_id, aid);
     RESET ROLE;
     UPDATE context.agents SET level = 'find' WHERE user_id = reader_id;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     SELECT DISTINCT question_id INTO STRICT question FROM context.ask_access(ids, NULL);
     PERFORM pg_temp.console(reader_id);
     IF aid = 'approved' THEN

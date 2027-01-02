@@ -5,12 +5,12 @@
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL myctx.caller = 'background';
-SELECT format('GRANT TEMPORARY ON DATABASE %I TO myctx_user', current_database()) \gexec
+SELECT format('GRANT TEMPORARY ON DATABASE %I TO myctx_request', current_database()) \gexec
 SET LOCAL jit=off;
 INSERT INTO context.users(username) VALUES ('keyword_bench') RETURNING id AS owner \gset
 INSERT INTO context.users(username) VALUES ('keyword_reader') RETURNING id AS reader \gset
 SET LOCAL myctx.user_id=:'owner';
-SET LOCAL ROLE myctx_user;
+SET LOCAL ROLE myctx_request;
 SET LOCAL myctx.scopes='console:full';
 SELECT count(context.add_record('document','keyword_bench','Project '||n,
        CASE WHEN n%256=0 THEN 'repo review ' ELSE '' END || 'common ' ||
@@ -39,7 +39,7 @@ ANALYZE context.records,context.record_words,context.record_members,context.reco
 \timing on
 SELECT context.rebuild_vocabulary();
 \timing off
-SET LOCAL ROLE myctx_user;
+SET LOCAL ROLE myctx_request;
 SET LOCAL myctx.scopes='context:read,vault:read';
 
 CREATE FUNCTION pg_temp.measure(caller text, visible integer) RETURNS void

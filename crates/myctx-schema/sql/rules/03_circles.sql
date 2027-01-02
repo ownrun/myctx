@@ -28,7 +28,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
     AND context.my_is_enabled()
   ORDER BY c.name;
 $$;
-GRANT EXECUTE ON FUNCTION context.my_circles() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_circles() TO myctx_request;
 
 -- Inviting to a circle or restoring it opens its records to more people. Its owner may not be able
 -- to open all of them, so answer only whether one is sensitive. An archived one counts too.
@@ -38,7 +38,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT FROM context.record_circles l JOIN context.records r ON r.id = l.record_id
     WHERE l.circle = p_circle AND r.sensitive AND r.deleted_at IS NULL)
 $$;
-GRANT EXECUTE ON FUNCTION context.circle_has_sensitive(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.circle_has_sensitive(text) TO myctx_request;
 
 -- Who joins a circle can open all its documents and files, so an assistant needs the level Edit, and the
 -- scopes for both. The triggers below leave to the person what gives somebody more or takes something away:
@@ -49,10 +49,10 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('sharing:write') AND (NOT context.is_assistant()
     OR context.my_level('document') >= 3 AND context.my_level('file') >= 3)
 $$;
-GRANT EXECUTE ON FUNCTION context.may_open_circles() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.may_open_circles() TO myctx_request;
 
 -- context.circles
-GRANT SELECT, INSERT, UPDATE ON context.circles TO myctx_user;
+GRANT SELECT, INSERT, UPDATE ON context.circles TO myctx_request;
 CREATE POLICY rls_circles_insert ON context.circles FOR INSERT
 WITH CHECK (created_by = context.acting_user_id());
 CREATE POLICY rls_circles_scope_insert ON context.circles AS RESTRICTIVE FOR INSERT
@@ -73,7 +73,7 @@ CREATE POLICY agent_circles ON context.circles AS RESTRICTIVE
 USING (context.agent_allows_circle(name));
 
 -- context.circle_members
-GRANT SELECT, INSERT, UPDATE, DELETE ON context.circle_members TO myctx_user;
+GRANT SELECT, INSERT, UPDATE, DELETE ON context.circle_members TO myctx_request;
 CREATE POLICY rls_circle_members_delete ON context.circle_members FOR DELETE
 USING (
   context.my_circle_access(circle) = 3 AND role <> 'owner'
@@ -115,7 +115,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT FROM context.circles WHERE name = p_name AND context.my_circle_access_any(p_name) >= 2
     AND context.has_scope('sharing:write') AND context.agent_allows_circle(p_name) FOR SHARE
 $$;
-GRANT EXECUTE ON FUNCTION context.lock_circle(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.lock_circle(text) TO myctx_request;
 
 -- Lock a circle before a member leaves it, so that nobody shares one more record with it after the server has listed
 -- those that leave too. Only an owner could lock it with a plain FOR UPDATE.
@@ -124,7 +124,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT FROM context.circles WHERE name = p_name AND context.my_circle_member_exists(p_name)
     AND context.has_scope('sharing:write') AND context.agent_allows_circle(p_name) FOR UPDATE
 $$;
-GRANT EXECUTE ON FUNCTION context.lock_circle_to_leave(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.lock_circle_to_leave(text) TO myctx_request;
 
 -- Take the records out of the circle that no owner is left for. They go home with the person who left.
 CREATE FUNCTION context.trg_circle_members_after_delete_detach() RETURNS trigger

@@ -3,12 +3,12 @@
 -- schema `context`, so this only reads the catalog and never casts names to objects.
 WITH role AS (
   SELECT * FROM pg_roles
-  WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user')
+  WHERE rolname IN ('myctx_owner', 'myctx_runtime', 'myctx_request')
 ),
 
 request_role AS (
   SELECT * FROM role
-  WHERE rolname <> 'context'
+  WHERE rolname <> 'myctx_owner'
 ),
 
 relation AS (
@@ -24,39 +24,49 @@ relation AS (
 
 expected_table (role_name, name, rights) AS (
   VALUES
-    ('myctx_mcp', 'mcp.auth_audit_log', 'SELECT, INSERT'),
-    ('myctx_mcp', 'mcp.auth_transactions', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_mcp', 'mcp.blob_upload_parts', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_mcp', 'mcp.blob_uploads', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_mcp', 'mcp.logout_token_jtis', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_mcp', 'mcp.user_identities', 'SELECT'),
-    ('myctx_mcp', 'mcp.user_invites', 'SELECT'),
-    ('myctx_mcp', 'mcp.users_ro', 'SELECT'),
-    ('myctx_mcp', 'mcp.web_sessions', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_user', 'context.audit_log', 'SELECT'),
-    ('myctx_user', 'context.circle_members', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_user', 'context.circles', 'SELECT, INSERT, UPDATE'),
-    ('myctx_user', 'context.record_circles', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_user', 'context.record_links', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_user', 'context.record_members', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_user', 'context.record_texts', 'SELECT'),
-    ('myctx_user', 'context.record_versions', 'SELECT'),
-    ('myctx_user', 'context.records', 'SELECT, UPDATE'),
-    ('myctx_user', 'context.user_directory', 'SELECT'),
-    ('myctx_user', 'ingest.connected_accounts', 'SELECT, INSERT, UPDATE, DELETE')
+    ('myctx_runtime', 'mcp.auth_audit_log', 'SELECT, INSERT'),
+    ('myctx_runtime', 'mcp.auth_transactions', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_runtime', 'mcp.blob_upload_parts', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_runtime', 'mcp.blob_uploads', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_runtime', 'mcp.logout_token_jtis', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_runtime', 'mcp.user_identities', 'SELECT'),
+    ('myctx_runtime', 'mcp.user_invites', 'SELECT'),
+    ('myctx_runtime', 'mcp.users_ro', 'SELECT'),
+    ('myctx_runtime', 'mcp.web_sessions', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_request', 'context.audit_log', 'SELECT'),
+    ('myctx_request', 'context.circle_members', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_request', 'context.circles', 'SELECT, INSERT, UPDATE'),
+    ('myctx_request', 'context.record_circles', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_request', 'context.record_links', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_request', 'context.record_members', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_request', 'context.record_texts', 'SELECT'),
+    ('myctx_request', 'context.record_versions', 'SELECT'),
+    ('myctx_request', 'context.records', 'SELECT, UPDATE'),
+    ('myctx_request', 'context.user_directory', 'SELECT'),
+    ('myctx_request', 'ingest.connected_accounts', 'SELECT, INSERT, UPDATE, DELETE')
 ),
 
 expected_function (role_name, name, allowed) AS (
   VALUES
-    ('myctx_mcp', 'context.assert_upload_publishable(uuid, text)', false),
-    ('myctx_mcp', 'context.note_upload_published(uuid, uuid)', false),
-    ('myctx_mcp', 'ingest.claim_sync(integer, uuid)', true),
-    ('myctx_mcp', 'ingest.connected_accounts_to_sync()', true),
-    ('myctx_mcp', 'ingest.release_sync(uuid, integer)', true),
-    ('myctx_mcp', 'mcp.check_file_published(uuid)', true),
-    ('myctx_user', 'context.assert_upload_publishable(uuid, text)', true),
-    ('myctx_user', 'context.note_upload_published(uuid, uuid)', true),
-    ('myctx_user', 'mcp.check_file_published(uuid)', false)
+    ('myctx_runtime', 'mcp.maintenance_step(text, uuid, jsonb)', true),
+    ('myctx_runtime', 'mcp.overdue()', true),
+    ('myctx_runtime', 'mcp.purge_due(uuid)', true),
+    ('myctx_runtime', 'mcp.refresh_search(uuid, boolean)', true),
+    ('myctx_runtime', 'mcp.live_copies(uuid)', true),
+    ('myctx_request', 'mcp.maintenance_step(text, uuid, jsonb)', false),
+    ('myctx_request', 'mcp.overdue()', false),
+    ('myctx_request', 'mcp.purge_due(uuid)', false),
+    ('myctx_request', 'mcp.refresh_search(uuid, boolean)', false),
+    ('myctx_request', 'mcp.live_copies(uuid)', false),
+    ('myctx_runtime', 'context.assert_upload_publishable(uuid, text)', false),
+    ('myctx_runtime', 'context.note_upload_published(uuid, uuid)', false),
+    ('myctx_runtime', 'ingest.claim_sync(integer, uuid)', true),
+    ('myctx_runtime', 'ingest.connected_accounts_to_sync()', true),
+    ('myctx_runtime', 'ingest.release_sync(uuid, integer)', true),
+    ('myctx_runtime', 'mcp.check_file_published(uuid)', true),
+    ('myctx_request', 'context.assert_upload_publishable(uuid, text)', true),
+    ('myctx_request', 'context.note_upload_published(uuid, uuid)', true),
+    ('myctx_request', 'mcp.check_file_published(uuid)', false)
 ),
 
 found_function AS (
@@ -77,8 +87,8 @@ wrong_role AS (
       CASE WHEN rolcreaterole THEN 'CREATEROLE' END,
       CASE WHEN rolreplication THEN 'REPLICATION' END,
       CASE WHEN rolbypassrls THEN 'BYPASSRLS' END,
-      CASE WHEN rolcanlogin AND rolname = 'myctx_user' THEN 'LOGIN' END,
-      CASE WHEN rolinherit AND rolname <> 'context' THEN 'INHERIT' END
+      CASE WHEN rolcanlogin AND rolname = 'myctx_request' THEN 'LOGIN' END,
+      CASE WHEN rolinherit AND rolname <> 'myctx_owner' THEN 'INHERIT' END
     ) AS attributes
   FROM role
 ),
@@ -89,7 +99,7 @@ schema_usage AS (
     n.nspname,
     has_schema_privilege(r.oid, n.oid, 'USAGE') AS actual,
     CASE r.rolname
-      WHEN 'myctx_mcp' THEN n.nspname IN ('mcp', 'ingest')
+      WHEN 'myctx_runtime' THEN n.nspname IN ('mcp', 'ingest')
       ELSE n.nspname IN ('context', 'ingest')
     END AS expected
   FROM request_role r CROSS JOIN pg_namespace n
@@ -97,8 +107,13 @@ schema_usage AS (
 )
 
 SELECT 'the role ' || name || ' is missing' AS problem
-FROM unnest(ARRAY['context', 'myctx_mcp', 'myctx_user']) AS name
+FROM unnest(ARRAY['myctx_owner', 'myctx_runtime', 'myctx_request']) AS name
 WHERE name NOT IN (SELECT rolname FROM role)
+
+UNION ALL
+SELECT 'old role ' || rolname || ' still exists. Follow the role upgrade in decision 0026 section 6.2'
+FROM pg_roles
+WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user')
 
 -- Its tables moved to `context`. No rule guards a copy that stayed behind.
 UNION ALL
@@ -111,24 +126,32 @@ SELECT rolname || ' must not have ' || attributes
 FROM wrong_role
 WHERE attributes <> ''
 
+-- Check the membership itself. NOINHERIT on the role is only a default for new grants.
 UNION ALL
-SELECT 'myctx_mcp cannot switch to myctx_user'
-FROM request_role login JOIN request_role target ON target.rolname = 'myctx_user'
-WHERE login.rolname = 'myctx_mcp' AND NOT pg_has_role(login.oid, target.oid, 'SET')
+SELECT membership.problem
+FROM request_role login JOIN request_role target ON target.rolname = 'myctx_request'
+CROSS JOIN
+  LATERAL (
+    VALUES
+      (NOT pg_has_role(login.oid, target.oid, 'SET'), 'myctx_runtime cannot switch to myctx_request'),
+      (pg_has_role(login.oid, target.oid, 'USAGE'), 'myctx_runtime must not inherit myctx_request'),
+      (pg_has_role(login.oid, target.oid, 'MEMBER WITH ADMIN OPTION'), 'myctx_runtime must not grant myctx_request')
+  ) AS membership (wrong, problem)
+WHERE login.rolname = 'myctx_runtime' AND membership.wrong
 
--- `myctx_vault` is left over from versions up to v0.1.10. It can do no more than `myctx_user`.
+-- `myctx_vault` is left over from versions up to v0.1.10. It can do no more than `myctx_request`.
 UNION ALL
 SELECT r.rolname || ' must not be a member of ' || other.rolname
 FROM request_role r JOIN pg_roles other ON pg_has_role(r.oid, other.oid, 'MEMBER')
 WHERE
   NOT r.rolsuper AND other.oid <> r.oid
   AND (other.rolname <> 'myctx_vault' OR other.rolsuper OR other.rolbypassrls)
-  AND (r.rolname, other.rolname) <> ('myctx_mcp', 'myctx_user')
+  AND (r.rolname, other.rolname) <> ('myctx_runtime', 'myctx_request')
 
 UNION ALL
-SELECT 'the database must belong to context, not ' || pg_get_userbyid(datdba)
+SELECT 'the database must belong to myctx_owner, not ' || pg_get_userbyid(datdba)
 FROM pg_database
-WHERE datname = current_database() AND pg_get_userbyid(datdba) <> 'context'
+WHERE datname = current_database() AND pg_get_userbyid(datdba) <> 'myctx_owner'
 
 -- Objects of their own could shadow built-in ones inside functions with owner rights.
 UNION ALL
@@ -156,7 +179,7 @@ SELECT r.rolname || ' must not have direct access to ' || t.name
 FROM request_role r JOIN relation t
   ON
     CASE r.rolname
-      WHEN 'myctx_mcp' THEN t.schema_name <> 'mcp'
+      WHEN 'myctx_runtime' THEN t.schema_name <> 'mcp' OR t.name IN ('mcp.maintenance', 'mcp.maintenance_decisions')
       ELSE t.schema_name = 'mcp' OR t.name = 'context.users'
     END
 WHERE
@@ -209,3 +232,16 @@ UNION ALL
 SELECT 'row-level security is off for ' || name
 FROM relation
 WHERE relkind IN ('r', 'p') AND schema_name <> 'mcp' AND name <> 'context.users' AND NOT relrowsecurity
+
+UNION ALL
+SELECT r.rolname || ' has wrong MAINTAIN rights on ' || n.nspname || '.' || c.relname
+FROM request_role r CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE
+  c.relkind IN ('r', 'p', 'm', 'v', 'f')
+  AND has_table_privilege(r.oid, c.oid, 'MAINTAIN') IS DISTINCT FROM (
+    r.rolname = 'myctx_runtime' AND c.relkind IN ('r', 'p') AND n.nspname IN ('context', 'ingest', 'mcp')
+    AND c.relowner = (
+      SELECT oid FROM role
+      WHERE rolname = 'myctx_owner'
+    )
+  )

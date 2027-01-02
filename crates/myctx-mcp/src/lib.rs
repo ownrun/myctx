@@ -1168,9 +1168,9 @@ mod tests {
     #[tokio::test]
     async fn server_info_exposes_brand_title_and_png_svg_icons() -> anyhow::Result<()> {
         let main_pool =
-            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
+            PgPoolOptions::new().connect_lazy("postgres://myctx_runtime:pw@127.0.0.1/context")?;
         let file_pool =
-            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
+            PgPoolOptions::new().connect_lazy("postgres://myctx_runtime:pw@127.0.0.1/context")?;
         let pools = DbPools::from_pools(
             main_pool,
             file_pool,
@@ -1234,7 +1234,7 @@ mod tests {
     ) -> anyhow::Result<()> {
         let blob_dir = tempfile::tempdir()?;
         let pool =
-            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
+            PgPoolOptions::new().connect_lazy("postgres://myctx_runtime:pw@127.0.0.1/context")?;
         let pools = DbPools::from_pools(
             pool.clone(),
             pool,

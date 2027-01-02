@@ -5,12 +5,12 @@
 -- creates no temporary objects.
 DO $$ BEGIN
   EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database());
-  EXECUTE format('GRANT CONNECT ON DATABASE %I TO myctx_mcp', current_database());
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO myctx_runtime', current_database());
 END $$;
 
-GRANT USAGE ON SCHEMA context TO myctx_user;
-GRANT USAGE ON SCHEMA mcp TO myctx_mcp;
-GRANT USAGE ON SCHEMA ingest TO myctx_mcp, myctx_user;
+GRANT USAGE ON SCHEMA context TO myctx_request;
+GRANT USAGE ON SCHEMA mcp TO myctx_runtime;
+GRANT USAGE ON SCHEMA ingest TO myctx_runtime, myctx_request;
 
 CREATE FUNCTION context.acting_user() RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -19,7 +19,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   WHERE u.id = context.acting_user_id()
     AND u.enabled = TRUE;
 $$;
-GRANT EXECUTE ON FUNCTION context.acting_user() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.acting_user() TO myctx_request;
 
 -- The role of the caller. Inside a function with owner rights, current_user is the owner.
 CREATE FUNCTION context.caller_role() RETURNS text
@@ -30,9 +30,9 @@ $$;
 -- Someone who works on the database directly. No request ever has these roles.
 CREATE FUNCTION context.is_operator() RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
-  SELECT context.caller_role() IN ('postgres', 'context');
+  SELECT context.caller_role() IN ('postgres', 'myctx_owner');
 $$;
-GRANT EXECUTE ON FUNCTION context.caller_role(), context.is_operator() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.caller_role(), context.is_operator() TO myctx_request;
 
 -- Who to record for a change. NULL means the administrator or, if allowed, the server itself.
 CREATE FUNCTION context.acting_person(p_allow_server boolean DEFAULT false) RETURNS uuid
@@ -43,7 +43,7 @@ DECLARE
 BEGIN
   IF v_actor IS NOT NULL
      OR context.is_operator()
-     OR p_allow_server AND context.caller_role() = 'myctx_mcp' AND v_user_id IS NULL THEN
+     OR p_allow_server AND context.caller_role() = 'myctx_runtime' AND v_user_id IS NULL THEN
     RETURN v_actor;
   END IF;
   IF v_user_id IS NOT NULL THEN
@@ -54,14 +54,14 @@ BEGIN
     USING ERRCODE = '42501';
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.acting_person(boolean) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.acting_person(boolean) TO myctx_request;
 
 -- A person's current name, for display only. Empty for the administrator and the server.
 CREATE FUNCTION context.person_name(p_id uuid) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   SELECT COALESCE((SELECT u.username FROM context.users u WHERE u.id = p_id), '');
 $$;
-GRANT EXECUTE ON FUNCTION context.person_name(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.person_name(uuid) TO myctx_request;
 
 -- A person for others to read, such as Dad (dad). Everyone chooses their display name, so the username is always there.
 CREATE FUNCTION context.person_label(p_username text, p_display_name text) RETURNS text
@@ -69,9 +69,9 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT CASE WHEN lower(p_display_name) IN ('', p_username) THEN p_username
     ELSE p_display_name || ' (' || p_username || ')' END
 $$;
-GRANT EXECUTE ON FUNCTION context.person_label(text, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.person_label(text, text) TO myctx_request;
 
-GRANT EXECUTE ON FUNCTION context.valid_tags(text[]) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.valid_tags(text[]) TO myctx_request;
 
 CREATE FUNCTION context._acting_enabled_user_id() RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -135,7 +135,7 @@ EXCEPTION WHEN invalid_text_representation THEN
   RETURN NULL;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.acting_user_id() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.acting_user_id() TO myctx_request;
 
 CREATE FUNCTION context.has_scope(p_required text) RETURNS boolean
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, context AS $$
@@ -177,19 +177,19 @@ BEGIN
   END;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.has_scope(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.has_scope(text) TO myctx_request;
 
 CREATE FUNCTION context.my_circle_access(p_circle text) RETURNS smallint
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   SELECT context._circle_access_for_user(p_circle, context._acting_enabled_user_id());
 $$;
-GRANT EXECUTE ON FUNCTION context.my_circle_access(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_circle_access(text) TO myctx_request;
 
 CREATE FUNCTION context.my_circle_access_any(p_circle text) RETURNS smallint
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   SELECT context._circle_access_any_for_user(p_circle, context._acting_enabled_user_id());
 $$;
-GRANT EXECUTE ON FUNCTION context.my_circle_access_any(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_circle_access_any(text) TO myctx_request;
 
 CREATE FUNCTION context.my_circle_member_exists(p_circle text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -200,7 +200,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
       AND cm.user_id = context._acting_enabled_user_id()
   );
 $$;
-GRANT EXECUTE ON FUNCTION context.my_circle_member_exists(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_circle_member_exists(text) TO myctx_request;
 
 CREATE FUNCTION context.my_is_enabled() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -211,7 +211,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
       AND u.enabled = TRUE
   );
 $$;
-GRANT EXECUTE ON FUNCTION context.my_is_enabled() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_is_enabled() TO myctx_request;
 
 CREATE FUNCTION context.resolve_user_id(p_username text) RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -220,7 +220,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   WHERE u.username = lower(btrim(COALESCE(p_username, '')))
     AND u.enabled = TRUE;
 $$;
-GRANT EXECUTE ON FUNCTION context.resolve_user_id(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.resolve_user_id(text) TO myctx_request;
 
 CREATE FUNCTION context.role_rank(p_role text) RETURNS smallint
 LANGUAGE sql IMMUTABLE AS $$
@@ -231,7 +231,7 @@ LANGUAGE sql IMMUTABLE AS $$
     ELSE 0::SMALLINT
   END;
 $$;
-GRANT EXECUTE ON FUNCTION context.role_rank(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.role_rank(text) TO myctx_request;
 
 CREATE FUNCTION context.whoami() RETURNS TABLE (
   user_id uuid, username text, allowed_spaces text[], active_scopes text[]
@@ -264,7 +264,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
       context.acting_user()    AS u_name
   ) x;
 $$;
-GRANT EXECUTE ON FUNCTION context.whoami() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.whoami() TO myctx_request;
 
 -- What a limited assistant cannot do, whatever its sign-in allows. The levels are not here: an approval
 -- to edit must still find the right to write. The other three are old names that give nothing.
@@ -276,7 +276,7 @@ LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
     ORDER BY 1
   )
 $$;
-GRANT EXECUTE ON FUNCTION context.agent_scope_subset(text[], boolean) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.agent_scope_subset(text[], boolean) TO myctx_request;
 
 -- Re-evaluate the ceiling in PostgreSQL for every transaction, including
 -- older upload and download links, and resumed multipart uploads.
@@ -301,7 +301,7 @@ BEGIN
   RETURN granted;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.acting_scopes() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.acting_scopes() TO myctx_request;
 
 -- acting_scopes gives no rights to a caller that is neither this, the console nor the server.
 CREATE FUNCTION context.is_assistant() RETURNS boolean
@@ -391,7 +391,7 @@ context.may_see_accounts(),
 context.my_account_access(uuid),
 context.may_use_account(uuid),
 context.agent_level(),
-context.my_level(text) TO myctx_user;
+context.my_level(text) TO myctx_request;
 
 CREATE FUNCTION context.agent_allows_record(uid uuid, aid text, doc uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -419,7 +419,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
           AND a.agent_id = g.agent_id AND a.circle = target))
   )
 $$;
-GRANT EXECUTE ON FUNCTION context.agent_allows_circle(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.agent_allows_circle(text) TO myctx_request;
 
 -- The role of a person, directly or by a circle: 0 none, 1 read, 2 write, 3 owner. It counts neither the limits of
 -- an assistant nor the trash, so no rule for reading can use it alone.
@@ -477,7 +477,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
     ELSE NULL
   END;
 $$;
-GRANT EXECUTE ON FUNCTION context.record_current_space(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.record_current_space(uuid) TO myctx_request;
 
 CREATE FUNCTION context.my_record_access_name(p_record_id uuid) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -488,7 +488,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
     ELSE NULL
   END;
 $$;
-GRANT EXECUTE ON FUNCTION context.my_record_access_name(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_record_access_name(uuid) TO myctx_request;
 
 -- The layer Find for one record: 0 if the caller cannot find it, or the role as above.
 CREATE FUNCTION context.my_record_access(p_record_id uuid) RETURNS smallint
@@ -499,13 +499,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
     FROM context.records r WHERE r.id = p_record_id
   ), 0)::smallint;
 $$;
-GRANT EXECUTE ON FUNCTION context.my_record_access(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_record_access(uuid) TO myctx_request;
 
 CREATE FUNCTION context.my_record_added_at(p_record_id uuid) RETURNS timestamp with time zone
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   SELECT context._record_added_at_for_user(p_record_id, context._acting_enabled_user_id());
 $$;
-GRANT EXECUTE ON FUNCTION context.my_record_added_at(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_record_added_at(uuid) TO myctx_request;
 
 -- The layer Read for one record: its text, versions, pages and contents without asking.
 CREATE FUNCTION context.may_read(p_record_id uuid) RETURNS boolean
@@ -578,7 +578,7 @@ context.may_archive(uuid),
 context.may_change(uuid),
 context.may_share(uuid),
 context.my_grant(uuid),
-context.may_edit(uuid), context.may_see_trash(uuid) TO myctx_user;
+context.may_edit(uuid), context.may_see_trash(uuid) TO myctx_request;
 
 -- Both layers for every record at once, for lists and search: the same answers as my_record_access and
 -- may_read. Never accept a caller-supplied grant list. Archive state and filters are separate.
@@ -636,7 +636,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   FROM best b JOIN context.records r ON r.id=b.record_id CROSS JOIN caller u
   WHERE b.level>=1 AND r.deleted_at IS NULL AND CASE r.kind WHEN 'document' THEN u.documents ELSE u.files END>=1
 $$;
-GRANT EXECUTE ON FUNCTION context.my_records() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_records() TO myctx_request;
 
 -- The versions that can have pages and that the caller may read, for lists and search.
 CREATE FUNCTION context.my_current_versions() RETURNS SETOF uuid
@@ -646,7 +646,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   JOIN context.record_versions v ON v.record_id = m.record_id AND v.replaced_at IS NULL
   WHERE m.can_read
 $$;
-GRANT EXECUTE ON FUNCTION context.my_current_versions() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_current_versions() TO myctx_request;
 
 -- The app that the log and the versions name.
 CREATE FUNCTION context.acting_app() RETURNS text
@@ -659,7 +659,7 @@ $$;
 DO $$
 BEGIN
   IF to_regclass('public._sqlx_migrations') IS NOT NULL THEN
-    GRANT SELECT (version, checksum, success) ON public._sqlx_migrations TO myctx_mcp;
+    GRANT SELECT (version, checksum, success) ON public._sqlx_migrations TO myctx_runtime;
   END IF;
 END;
 $$;

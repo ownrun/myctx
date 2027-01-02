@@ -154,7 +154,7 @@ mod tests {
     // Changing a document with its files reads the words of all texts once.
     async fn sensitive_with_files(env: &StoreFixture) -> Result<()> {
         let mut tx = env.begin_vault_tx().await?;
-        tx.execute("RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user")
+        tx.execute("RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_request")
             .await?;
         tx.execute(
         "SET LOCAL myctx.keyword_search='off'; SET LOCAL myctx.scopes='console:full';

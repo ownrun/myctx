@@ -1,4 +1,4 @@
-//! Maintenance as the database owner `context`. The access rules do not limit the owner.
+//! Maintenance as the database owner `myctx_owner`. The access rules do not limit the owner.
 #![expect(
     clippy::disallowed_types,
     reason = "it defines the types that say whose rights apply"
@@ -84,17 +84,17 @@ impl DerefMut for OwnerTx {
     }
 }
 
-/// Require a login as the table owner `context`. Row rules would hide files from another role,
-/// and an administrator would run code that `context` can replace.
+/// Require a login as the table owner `myctx_owner`. Row rules would hide files from another role,
+/// and an administrator would run code that `myctx_owner` can replace.
 pub async fn assert_owner(pool: &PgPool) -> Result<()> {
-    // No functions, casts or operators: `context` could shadow them.
+    // No functions, casts or operators: `myctx_owner` could shadow them.
     let (session, current): (String, String) = sqlx::query_as("SELECT session_user, current_user")
         .fetch_one(pool)
         .await
         .context("failed querying the database login")?;
-    if session != "context" || current != "context" {
+    if session != "myctx_owner" || current != "myctx_owner" {
         anyhow::bail!(
-            "this command must log in as the database owner `context`, got login {session:?} with role {current:?}"
+            "this command must log in as the database owner `myctx_owner`, got login {session:?} with role {current:?}"
         );
     }
     Ok(())
@@ -128,7 +128,7 @@ mod tests {
             let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
             let version = VersionUuid::from_non_nil(uuid::Uuid::from_u128(1))?;
             let server = async |sql: &'static str| -> Result<()> {
-                let mut tx = begin_role_tx(&db.admin, "myctx_user", alice).await?;
+                let mut tx = begin_role_tx(&db.admin, "myctx_request", alice).await?;
                 tx.execute("SET LOCAL lock_timeout = '200ms'").await?;
                 tx.execute(sql).await?;
                 Ok(tx.rollback().await?)

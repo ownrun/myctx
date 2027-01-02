@@ -26,7 +26,10 @@ async fn an_upgrade_keeps_what_people_saved_and_who_may_open_it() -> Result<()> 
         .partition(|line| line.starts_with("db_url = "));
     let address = address.concat().replace("db_url = ", "").replace('"', "");
     let old = Settings::from([
-        ("MYCTX_DB_URL", address),
+        (
+            "MYCTX_DB_URL",
+            address.replacen("://myctx_runtime:", "://myctx_mcp:", 1),
+        ),
         ("MYCTX_CONFIG_TOML", other_lines.join("\n")),
         ("MYCTX_IMAGE", LAST_RELEASE.to_owned()),
         ("MYCTX_SERVER_KEY", main_key.private.clone()),
@@ -40,6 +43,13 @@ async fn an_upgrade_keeps_what_people_saved_and_who_may_open_it() -> Result<()> 
         ("MYCTX_MAIN_KEY", main_key.private),
         ("MYCTX_RESTORE_RECIPIENT", restore_key.public),
     ]);
+    // The roles belong to the cluster. Rename them while all clients are stopped.
+    compose(&new, "up -d --wait --wait-timeout 120 postgres", b"")?;
+    compose(
+        &new,
+        "exec -T postgres psql -X -U postgres -d postgres -v ON_ERROR_STOP=1",
+        include_bytes!("../../myctx-schema/sql/rename_roles.sql"),
+    )?;
     stack.start_all(&new).await?;
 
     let search = json!({"query": "boat"});

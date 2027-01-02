@@ -20,7 +20,7 @@ BEGIN
     decode('02' || repeat('00', 48), 'hex'))
   RETURNING 'email:' || replace(id::text, '-', '') || ':0123456789abcdef01234567' INTO import_key;
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', mom::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles (name) VALUES ('mv_home');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('mv_home', dad, 'write');
 
@@ -44,13 +44,13 @@ BEGIN
       UPDATE context.agents SET selected_only = item.limited
         WHERE user_id = dad AND agent_id = current_setting('myctx.agent_id');
     END IF;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     PERFORM context.lock_circle(item.circle);
     RESET ROLE;
     PERFORM pg_temp.same('locks ' || item.circle, (SELECT (xmax <> 0)::text FROM context.circles WHERE name = item.circle),
       item.locks::text);
   END LOOP;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
 
   -- She takes the password out and moves the document in the same transaction. The file does not follow.
@@ -71,7 +71,7 @@ BEGIN
   twin := context.add_record('document', 'mv_mom', 'Old Wi-Fi');
   RESET ROLE;
   UPDATE context.records SET external_key = import_key, deleted_at = now(), purge_at = now() + interval '1 day' WHERE id = twin;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('mv_home', dad, 'owner')
     ON CONFLICT (circle, user_id) DO UPDATE SET role = 'owner';
   DELETE FROM context.circle_members WHERE circle = 'mv_home' AND user_id = mom;

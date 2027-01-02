@@ -29,7 +29,7 @@ services:
       CONTEXT_OWNER_PASSWORD: only-for-tests-owner-password
       MYCTX_MCP_PASSWORD: only-for-tests-server-password
       # For other commands of the database owner. The setup does not read it.
-      DATABASE_URL: postgresql://context:only-for-tests-owner-password@postgres:5432/context
+      MYCTX_DATABASE_URL: postgresql://myctx_owner:only-for-tests-owner-password@postgres:5432/context
       # A name without a value takes it from the test. Without one, the variable is not set.
       MYCTX_MAIN_KEY:
       MYCTX_RESTORE_RECIPIENT:

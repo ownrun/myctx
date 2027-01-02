@@ -15,7 +15,7 @@ LANGUAGE sql STABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
     client->>'client_id', CASE WHEN client->>'client_id' = 'external-as'
     THEN client->>'binding' END)::text,'UTF8')),'hex')
 $$;
-GRANT EXECUTE ON FUNCTION context.secret_agent_id(uuid, jsonb) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.secret_agent_id(uuid, jsonb) TO myctx_request;
 
 -- The caller holds the per-user approval lock. Only verified identity fields
 -- participate in lookup. The reported MCP name is a display hint.
@@ -98,7 +98,7 @@ BEGIN
     WHERE user_id = uid AND agent_id = aid AND fallback_name;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.remember_agent_name(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.remember_agent_name(text) TO myctx_request;
 
 -- All apps of a sign-in that cannot be identified share one row, and so their limits. Their approvals also
 -- need the token that asked.
@@ -134,7 +134,7 @@ BEGIN
     FROM context.agents g WHERE g.user_id = uid AND g.agent_id = aid;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.observe_agent(jsonb, bigint) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.observe_agent(jsonb, bigint) TO myctx_request;
 
 CREATE FUNCTION context.name_agent(hint text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -148,14 +148,14 @@ BEGIN
     WHERE user_id = uid AND agent_id = aid AND fallback_name;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.name_agent(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.name_agent(text) TO myctx_request;
 
 CREATE FUNCTION context.agent_includes(aid text, doc uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.is_console() AND aid IS NOT NULL
     AND context.agent_allows_record(context._acting_enabled_user_id(),aid,doc)
 $$;
-GRANT EXECUTE ON FUNCTION context.agent_includes(text, uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.agent_includes(text, uuid) TO myctx_request;
 
 -- p_level is what the assistant may do with ordinary records without asking: find, read or edit.
 -- p_records and groups replace the selection. NULL leaves them as they are. With a selection it sees no connected
@@ -192,7 +192,7 @@ BEGIN
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.set_agent_access(text, bigint, boolean, text, uuid[], text[])
-TO myctx_user;
+TO myctx_request;
 
 -- A label reset must never remove a restriction, an approval or denial, or detach a live token.
 -- An empty selection is the starting point while the setting is on, so it does not keep an unused
@@ -215,7 +215,7 @@ BEGIN
       AND (context.request_open(q) OR q.denied_at IS NOT NULL AND q.answer_until > now())));
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.can_forget_agent(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.can_forget_agent(text) TO myctx_request;
 
 CREATE FUNCTION context.forget_agent(aid text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -227,14 +227,14 @@ BEGIN
   RETURN FOUND;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.forget_agent(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.forget_agent(text) TO myctx_request;
 
 CREATE FUNCTION context.new_agents_limited() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT limit_new_agents FROM context.users
   WHERE id = context.acting_user_id() AND context.is_console()
 $$;
-GRANT EXECUTE ON FUNCTION context.new_agents_limited() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.new_agents_limited() TO myctx_request;
 
 CREATE FUNCTION context.limit_new_agents(limited boolean) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -250,28 +250,28 @@ BEGIN
   RETURN true;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.limit_new_agents(boolean) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.limit_new_agents(boolean) TO myctx_request;
 
 -- context.agents
-GRANT SELECT ON context.agents TO myctx_user;
-GRANT UPDATE (custom_name) ON context.agents TO myctx_user;
+GRANT SELECT ON context.agents TO myctx_request;
+GRANT UPDATE (custom_name) ON context.agents TO myctx_request;
 CREATE POLICY manage_own ON context.agents
 USING ((SELECT context.is_console()) AND user_id = context.acting_user_id());
 
 -- context.agent_hints has row security and no policy, so only its owner can use it.
 
 -- context.agent_scopes
-GRANT SELECT ON context.agent_scopes TO myctx_user;
+GRANT SELECT ON context.agent_scopes TO myctx_request;
 CREATE POLICY console_read ON context.agent_scopes FOR SELECT
 USING ((SELECT context.is_console()) AND user_id = context.acting_user_id());
 
 -- context.agent_records
-GRANT SELECT ON context.agent_records TO myctx_user;
+GRANT SELECT ON context.agent_records TO myctx_request;
 CREATE POLICY console_read ON context.agent_records FOR SELECT
 USING ((SELECT context.is_console()) AND user_id = context.acting_user_id());
 
 -- context.agent_circles
-GRANT SELECT ON context.agent_circles TO myctx_user;
+GRANT SELECT ON context.agent_circles TO myctx_request;
 CREATE POLICY console_read ON context.agent_circles FOR SELECT
 USING ((SELECT context.is_console()) AND user_id = context.acting_user_id());
 

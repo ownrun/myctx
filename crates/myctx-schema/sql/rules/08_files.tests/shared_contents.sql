@@ -17,7 +17,7 @@ DECLARE
   alice_file uuid;
   bob_file uuid;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id', alice::text, true), set_config('myctx.scopes', 'console:full', true);
   alice_doc := context.add_record('document', 's_alice', 'Trip');
   PERFORM context.add_blob(sha, 10, old_uri);
@@ -65,7 +65,7 @@ BEGIN
   -- An assistant cannot read the sensitive file, but an import must know that it exists.
   RESET ROLE;
   INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (alice, repeat('a', 64), 'Helper');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.agent_id', repeat('a', 64), true), set_config('myctx.scopes', 'context:read,vault:read,vault:write', true);
   IF EXISTS (SELECT FROM pg_temp.files) OR EXISTS (SELECT FROM context.blobs) THEN
     RAISE EXCEPTION 'an assistant read a sensitive file';
@@ -122,7 +122,7 @@ DECLARE
   doc uuid;
   file uuid;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id', context.resolve_user_id('size_alice')::text, true),
     set_config('myctx.scopes', 'console:full', true);
   doc := context.add_record('document', 'size_alice', 'Old');

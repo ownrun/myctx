@@ -82,7 +82,7 @@ async fn startup_refuses_another_login_and_an_open_rule() -> Result<()> {
             .err()
             .context("started with another login")?;
         assert!(
-            format!("{error:#}").contains("must log in to the database as myctx_mcp"),
+            format!("{error:#}").contains("must log in to the database as myctx_runtime"),
             "{error:#}"
         );
 

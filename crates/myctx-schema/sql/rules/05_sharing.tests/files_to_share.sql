@@ -18,7 +18,7 @@ DECLARE
 BEGIN
   INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (mom, repeat('a', 64), 'Helper');
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', mom::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles (name) VALUES ('of_home');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('of_home', bob, 'read');
   doc := context.add_record('document', 'of_mom', 'Passport');
@@ -49,7 +49,7 @@ BEGIN
   ) a (caller, scopes, agent, person, circle, expected) LOOP
     PERFORM set_config('myctx.user_id', attempt.caller::text, true), set_config('myctx.scopes', attempt.scopes, true),
       set_config('myctx.agent_id', attempt.agent, true);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     SELECT string_agg(r.title || ':' || left(f.shared::text, 1) || left(f.can_stop::text, 1) || left(f.can_share::text, 1), ' ' ORDER BY r.title) INTO got
       FROM context.files_to_share(doc, attempt.person, attempt.circle) f JOIN context.records r ON r.id = f.record_id;
     RESET ROLE;

@@ -399,7 +399,8 @@ refuses a public field or function that hands the connection, a transaction or a
 | Connect a calendar | A new crate `myctx-connector-calendar`, one line in `myctx-server`, its kind, settings and login in `myctx-types`, its kind in SQL, and its form in the console. If it syncs on its own, also [a trait](#traits) in `myctx-connector-api` and its use in `myctx-connector-host` |
 | Show one password from Bitwarden | The protocol in `myctx-connector-bitwarden`, the steps in `myctx-connector-host`, the request in `access`, what the person reads and allows in `changes`, both in `myctx-database` |
 | Let an assistant ask for one more change with a click | `changes` in `myctx-database` tries it and makes it. `access` keeps the question and the answer, and says who can do more or less then |
-| Merge two people, clean up old files | `myctx-admin` |
+| Merge two people | `myctx-admin` |
+| Clean up old files | `myctx-transfers` runs [the same steps](0026-clean-up-in-the-worker.md#4-worker-clean-up) for the worker and `myctx gc`. PostgreSQL decides what may go |
 | Change how people sign in | `myctx-identity`, and its queries in `auth` of `myctx-database` |
 | Use another feature of the sign-in provider | `myctx-oidc`, and what it means for a person in `myctx-identity` |
 | Do something in the background | The loop is in the workflow of its topic, and `myctx-server` starts it. Only the clean-up of expired rows is one loop in `myctx-server`, which calls a function of each topic |

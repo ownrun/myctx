@@ -41,7 +41,7 @@ DECLARE
   item record;
   revision bigint;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.reason', 'exercise agent limits', true);
   PERFORM pg_temp.console(other_uid);
   foreign_doc := context.add_record('document', 'limit_other', 'Other');
@@ -164,7 +164,7 @@ BEGIN
   PERFORM pg_temp.same('forget one with a live token', context.forget_agent(aid)::text, 'false');
   RESET ROLE;
   UPDATE context.agent_scopes SET expires_at = now() - interval '1 second';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.sensitive(scan);
   PERFORM set_config('myctx.agent_id', aid, true), set_config('myctx.scopes', 'vault:read', true);
   SELECT question_id INTO STRICT question FROM context.ask_access(ARRAY[scan], NULL);
@@ -176,20 +176,20 @@ BEGIN
   RESET ROLE;
   INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, denied_at)
     VALUES (uid, aid, 0, '{"do":"leave"}', '{}', now()) RETURNING id INTO question;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.same('forget one with a denied request', context.forget_agent(aid)::text, 'false');
   RESET ROLE;
   UPDATE context.action_requests SET denied_at = NULL, access_revision = g.access_revision
     FROM context.agents g WHERE id = question AND g.user_id = uid AND g.agent_id = aid;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.same('forget one with an open request', context.forget_agent(aid)::text, 'false');
   RESET ROLE;
   UPDATE context.action_requests SET done_at = now() WHERE id = question;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.same('offer to forget one with a done request', context.can_forget_agent(aid)::text, 'true');
   RESET ROLE;
   UPDATE context.action_requests SET done_at = NULL, access_revision = 0 WHERE id = question;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.same('offer to forget it', context.can_forget_agent(aid)::text, 'true');
   PERFORM pg_temp.same('forget it', context.forget_agent(aid)::text, 'true');
   -- New assistants can start with nothing.

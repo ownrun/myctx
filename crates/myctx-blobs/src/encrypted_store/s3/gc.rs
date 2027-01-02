@@ -19,6 +19,8 @@ pub enum UploadCleanupError {
     OtherObject { key: String },
     #[error(transparent)]
     S3(#[from] S3Error),
+    #[error(transparent)]
+    Maintenance(#[from] anyhow::Error),
 }
 
 /// Lists and deletes files of a store in S3. It has no key of the store, and never touches the key files in
@@ -83,19 +85,61 @@ impl S3EncryptedGcStore {
         s3_upload_id: &str,
     ) -> Result<(), UploadCleanupError> {
         let key = self.own_object_key(s3_key)?;
-        Ok(self
-            .client
-            .abort_multipart_upload(key, s3_upload_id)
-            .await?)
+        self.remove(
+            key,
+            Some(s3_upload_id),
+            self.client.abort_multipart_upload(key, s3_upload_id),
+        )
+        .await
     }
 
-    /// Delete the object of an upload. The caller must know that nothing refers to it.
-    pub async fn delete_uploaded_object(&self, s3_key: &str) -> Result<(), UploadCleanupError> {
-        Ok(self
-            .client
-            .delete_object(self.own_object_key(s3_key)?)
-            .await?)
+    pub async fn delete_uploaded_object(&self, key: &str) -> Result<(), UploadCleanupError> {
+        self.remove(
+            key,
+            None,
+            self.client.delete_object(self.own_object_key(key)?),
+        )
+        .await
     }
+
+    async fn remove(
+        &self,
+        key: &str,
+        upload: Option<&str>,
+        send: impl Future<Output = Result<(), S3Error>>,
+    ) -> Result<(), UploadCleanupError> {
+        let req = crate::gc::Request::start(
+            crate::gc::journal(),
+            serde_json::json!({(key):{
+                "upload_id":upload,
+                "endpoint":self.location.connection.endpoint.as_str(),
+                "bucket":self.location.connection.bucket.as_str()
+            }}),
+        )
+        .await?;
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(90), send)
+            .await
+            .context("S3 removal timed out. Run myctx db maintenance status")?;
+        if answer.is_ok() || answer.as_ref().is_err_and(refused) {
+            req.finish(vec![key.to_owned()]).await?;
+        }
+        Ok(answer?)
+    }
+}
+
+fn refused(error: &S3Error) -> bool {
+    error.definitely_not_executed()
+        || matches!(
+            error,
+            S3Error::Signing(_)
+                | S3Error::WriteXml(_)
+                | S3Error::PreconditionFailed { .. }
+                | S3Error::HttpStatus {
+                    status: 400..=499,
+                    code: Some(_),
+                    ..
+                }
+        )
 }
 
 impl BlobStoreGc for S3EncryptedGcStore {
@@ -151,24 +195,69 @@ impl BlobStoreGc for S3EncryptedGcStore {
                 Ok::<_, BlobError>(())
             })?;
 
-            let answer = self
-                .client
-                .delete_objects(&keys)
+            let mut out = BlobDeleteBatchResult::default();
+            for chunk in keys.chunks(self.location.connection.limits.max_deletions.get()) {
+                let targets = chunk
+                    .iter()
+                    .map(|key| {
+                        (
+                            key.clone(),
+                            serde_json::json!({
+                                "uri":left.get(key).map(BlobRef::to_uri),
+                                "endpoint":self.location.connection.endpoint.as_str(),
+                                "bucket":self.location.connection.bucket.as_str()
+                            }),
+                        )
+                    })
+                    .collect();
+                let request = crate::gc::Request::start(
+                    crate::gc::journal(),
+                    serde_json::Value::Object(targets),
+                )
+                .await?;
+                let result = tokio::time::timeout(
+                    std::time::Duration::from_secs(90),
+                    self.client.delete_objects(chunk),
+                )
                 .await
-                .context("S3 DeleteObjects failed")?;
-            let deleted = answer.deleted.iter();
-            let mut out = BlobDeleteBatchResult {
-                deleted: deleted.filter_map(|key| left.remove(key)).collect(),
-                failed: Vec::new(),
-            };
-            out.failed.extend(answer.errors.iter().filter_map(|err| {
-                let why = format!("{}: {}", err.code, err.message);
-                Some((left.remove(&err.key)?, why))
-            }));
-            out.failed.extend(keys.iter().filter_map(|key| {
-                let why = "key omitted from S3 DeleteObjects response".to_string();
-                Some((left.remove(key)?, why))
-            }));
+                .context("S3 DeleteObjects timed out. Run myctx db maintenance status")?;
+                if let Err(err) = &result
+                    && refused(err)
+                {
+                    request.finish(chunk.to_vec()).await?;
+                    return Err(anyhow::anyhow!("S3 DeleteObjects refused: {err}").into());
+                }
+                let answer = result.context("S3 DeleteObjects failed")?;
+                let mut settled = Vec::new();
+                chunk.iter().for_each(|key| {
+                    let deleted = answer.deleted.contains(key);
+                    let rejected = answer.errors.iter().find(|err| &err.key == key);
+                    if deleted == rejected.is_some() {
+                        return;
+                    }
+                    let Some(address) = left.remove(key) else {
+                        return;
+                    };
+                    if let Some(err) = rejected {
+                        out.failed
+                            .push((address, format!("{}: {}", err.code, err.message)));
+                    } else {
+                        out.deleted.push(address);
+                    }
+                    settled.push(key.clone());
+                });
+                let missing = settled.len() != chunk.len();
+                request.finish(settled).await?;
+                if missing {
+                    out.failed.extend(keys.iter().filter_map(|key| {
+                        Some((
+                            left.remove(key)?,
+                            "key omitted from S3 DeleteObjects response".into(),
+                        ))
+                    }));
+                    break;
+                }
+            }
             Ok(out)
         })
     }

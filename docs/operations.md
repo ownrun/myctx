@@ -20,10 +20,10 @@ docker compose exec myctx myctx doctor
 Host ([systemd unit](../self-hosting/systemd/myctx.service)):
 
 ```sh
-sudo systemctl status myctx myctx-worker myctx-gc.timer
-sudo -u myctx_mcp /usr/local/bin/myctx healthcheck
+sudo systemctl status myctx myctx-worker
+sudo -u myctx_runtime /usr/local/bin/myctx healthcheck
 sudo systemd-run --quiet --pipe --wait \
-  -p User=myctx_mcp -p EnvironmentFile=-/etc/myctx/env \
+  -p User=myctx_runtime -p EnvironmentFile=-/etc/myctx/env \
   -E MYCTX_CONFIG=/etc/myctx/config.toml \
   /usr/local/bin/myctx doctor
 ```
@@ -38,53 +38,53 @@ Probes skip DNS, TLS, and the proxy; also [verify an MCP connection](connect-ass
 
 ### 1.2 Run administration commands
 
-Run these commands as the database owner (`context`). See `myctx db --help` for database operations. Existing scripts using the older top-level spellings still work.
+Run these commands as the database owner (`myctx_owner`). See `myctx db --help` for database operations. Existing scripts using the older top-level spellings still work.
 
 With Compose, run `docker compose run --rm admin users list` to list accounts. The [standalone stack](../self-hosting/installer/README.md) has no `admin`. Use `bootstrap` instead, also in the other guides. Commands that also need `config.toml` or store credentials use a one-off service container. For example, to check encrypted file headers, run
 
 ```sh
 docker compose run --rm \
   -v "$PWD/secrets/owner_url:/etc/myctx/owner_url:ro" \
-  -e DATABASE_URL_FILE=/etc/myctx/owner_url \
+  -e MYCTX_DATABASE_URL_FILE=/etc/myctx/owner_url \
   myctx verify-blobs --all-stores --headers-only
 ```
 
 On a host with peer authentication, list accounts as follows.
 
 ```sh
-sudo -u context env DATABASE_URL='postgresql:///context?host=/run/postgresql' \
+sudo -u myctx_owner env MYCTX_DATABASE_URL='postgresql:///context?host=/run/postgresql' \
   /usr/local/bin/myctx users list
 ```
 
 <a name="store-commands-on-a-host"></a>
 
-**Commands for file stores on a host** also need `config.toml`, the private keys and the files. Only `myctx_mcp` may read these.
+**Commands for file stores on a host** also need `config.toml`, the private keys and the files. Only `myctx_runtime` may read these.
 
-- **With the database:** `verify-blobs`, `migrate-blobs`, `gc-blobs`, `keys drain-uploads` and `keys rotate-gen --from`. They run as `context`, with the right that the [daily clean-up](#daily-clean-up) has too:
+- **With the database:** `verify-blobs`, `migrate-blobs`, `keys drain-uploads` and `keys rotate-gen --from`. They run as `myctx_owner`, with permission to read the stores:
 
   ```sh
   sudo systemd-run --quiet --pipe --wait --collect \
-    -p User=context -p EnvironmentFile=-/etc/myctx/env \
+    -p User=myctx_owner -p EnvironmentFile=-/etc/myctx/env \
     -p AmbientCapabilities=CAP_DAC_OVERRIDE -p CapabilityBoundingSet=CAP_DAC_OVERRIDE \
     -E MYCTX_CONFIG=/etc/myctx/config.toml \
-    -E DATABASE_URL='postgresql:///context?host=/run/postgresql' \
+    -E MYCTX_DATABASE_URL='postgresql:///context?host=/run/postgresql' \
     /usr/local/bin/myctx verify-blobs --all-stores
   ```
 
   With this right, a command can open every file on the machine, so use it only for these.
-- **Without the database:** `local-qualify` and the other `keys` commands, such as `init`, `rewrap` and `rotate-gen --init-only`. Run them as the server: take the same command with `User=myctx_mcp`, and without `AmbientCapabilities`, `CapabilityBoundingSet` and `DATABASE_URL`. `myctx_mcp` must be able to read each key file that you name.
+- **Without the database:** `local-qualify` and the other `keys` commands, such as `init`, `rewrap` and `rotate-gen --init-only`. Run them as the server: take the same command with `User=myctx_runtime`, and without `AmbientCapabilities`, `CapabilityBoundingSet` and `MYCTX_DATABASE_URL`. `myctx_runtime` must be able to read each key file that you name.
 
-**Then give new files in a local store back to the server.** They belong to the user who ran the command, and the server cannot open those of somebody else. So after `migrate-blobs` and `keys rotate-gen --from`, and after each command that you ran as root or `context` instead of `myctx_mcp`, run this, with your own directory if you have another one:
+**Then give new files in a local store back to the server.** They belong to the user who ran the command, and the server cannot open those of somebody else. So after `migrate-blobs` and `keys rotate-gen --from`, and after each command that you ran as root or `myctx_owner` instead of `myctx_runtime`, run this, with your own directory if you have another one:
 
 ```sh
-sudo chown -R myctx_mcp:myctx_mcp /var/lib/myctx
+sudo chown -R myctx_runtime:myctx_runtime /var/lib/myctx
 ```
 
 <a name="background-jobs"></a>
 
 ### 1.3 Background jobs
 
-Two programs work in the background: the worker and the daily clean-up.
+The worker runs background jobs, including the daily clean-up.
 
 **The worker.** `myctx worker` does the work that no request waits for:
 
@@ -104,24 +104,32 @@ Without a worker, people can still sign in, save, open files and use keyword sea
 
 An idle worker looks for new work in PostgreSQL every two seconds. To change that, set `poll_interval` in `[worker]` of [`config.toml`](../self-hosting/config.toml), from `1s` to `30s`. With a longer time, new work waits longer.
 
-You can run several workers. They share the work through PostgreSQL. Together, all servers and workers must stay within the connection limit of the `myctx_mcp` role. Each can open `db_max_connections` plus `db_file_pool_connections`. With the defaults, one server and one worker fit. For more, lower these settings or [raise the limit](decisions/0010-database-setup.md#4-consequences).
+You can run several workers. They share the work through PostgreSQL. Together, all servers and workers must stay within the connection limit of the `myctx_runtime` role. Each can open `db_max_connections` plus `db_file_pool_connections`. With the defaults, one server and one worker fit. For more, lower these settings or [raise the limit](decisions/0010-database-setup.md#4-consequences).
 
 <a name="daily-clean-up"></a>
 
-**The daily clean-up.** `myctx gc` removes for good what is overdue in the [trash](using.md#delete-and-restore), and then the stored files that nothing uses any more. It logs in as the [database owner](#run-administration-commands), because the server may not delete anything. So it is a service of its own and not part of the worker.
+**The daily clean-up.** The worker empties overdue [trash](using.md#delete-and-restore) and deletes unused files under `myctx_runtime`. PostgreSQL selects one worker at a time. The first run is due immediately, then 24 hours after success or one hour after failure. A full manual run with default settings counts too. A partial run or preview leaves the schedule alone.
 
-- **Compose, also one-click:** the service `gc` runs `myctx gc --daily`. It repeats after a day, and an hour after an error. If a setting is wrong when it starts, it ends with the error.
-- **systemd:** `myctx-gc.timer` starts it once a day. [Install both units](server-installation.md#systemd-gc).
-- **Railway:** see [deleted records](../self-hosting/installer/providers/railway/README.md#1-how-the-native-template-works).
+For a longer rollback window set `clean_up = false` under `[worker]` on every worker and avoid manual collection. Upload expiry still runs hourly. A server started without a worker never schedules collection.
 
-Without it, nobody can open what was deleted, but it stays on your disk and counts against the quotas. The **Trash** page then tells people that their deleted records wait for the operator. Set the number of days with `trash_days` in [`config.toml`](../self-hosting/config.toml). A change is for what people delete from then on.
+Without clean-up, nobody can open what was deleted, but it stays on your disk and counts against the quotas. The **Trash** page then tells people that their deleted records wait for the operator. Set the number of days with `trash_days` in [`config.toml`](../self-hosting/config.toml). A change is for what people delete from then on.
 
 ```sh
 myctx gc --dry-run     # Say what would go
-myctx gc --only trash  # Leave the stored files alone
+MYCTX_DATABASE_URL_FILE=/etc/myctx/runtime_url myctx gc --only trash
 ```
 
-It must not run [during a backup](operations/backup-and-restore.md#back-up-the-instance). What it removes stays in your backups until those are gone, and in WAL archives.
+Run `myctx gc` and `myctx gc-blobs` as the runtime account. File collection uses `server.db_url` by default. Trash alone requires an explicit runtime URL and reads no settings. PostgreSQL excludes overlapping [backups](operations/backup-and-restore.md#back-up-the-instance). Deleted data can remain in backups and WAL archives.
+
+**If maintenance stops**, run `myctx db maintenance status` as the owner. For an unconfirmed deletion, request `myctx db maintenance pause`, stop the old process and prevent restart. Check the live references and both local paths, or obtain a definitive S3 result. Follow [the recovery rules](decisions/0026-clean-up-in-the-worker.md#52-a-deletion-can-outlive-its-ticket). Resolve each target separately.
+
+```sh
+myctx db maintenance reconcile --request-id "$id" --target "$key" --evidence "$proof" --provider-result refused
+myctx db maintenance status
+myctx db maintenance resume
+```
+
+Omit `--provider-result` for local files. S3 accepts `finished`, `cancelled` or `refused` with evidence. Seeing a key once is insufficient. If the outcome is unknown, keep the block and restore a verified backup into separate stores.
 
 <a name="manage-people-and-sessions"></a>
 
@@ -200,11 +208,13 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
 
 **From a version before v0.2.0, [upgrade to v0.2.0 first](operations/secrets.md#secret-fields),** then to this one.
 
-1. [Back up](operations/backup-and-restore.md#back-up-the-instance); record the current tag and checksum or image digest.
-2. Stop `myctx` with its worker and clean-up, not PostgreSQL. On a host, run `sudo systemctl stop myctx myctx-worker myctx-gc.timer myctx-gc.service` and install the [verified binary](../SECURITY.md#verify-a-linux-binary). With Compose, update the checkout too, because `docker-compose.yml` can change between versions.
+**Upgrading from the old role names.** Use the existing version to back up. Stop and remove the old `gc` job or timer before updating Compose or starting workers. [Rename all three roles](decisions/0026-clean-up-in-the-worker.md#62-rename-the-roles) while clients are stopped. Pair the new backup job before restarting workers.
+
+1. [Back up](operations/backup-and-restore.md#back-up-the-instance) and record the current tag and checksum or image digest.
+2. Stop `myctx` with its worker, not PostgreSQL. On a host, run `sudo systemctl stop myctx myctx-worker` and install the [verified binary](../SECURITY.md#verify-a-linux-binary). With Compose, update the checkout too, because `docker-compose.yml` can change between versions.
 
    ```sh
-   docker compose stop myctx worker gc
+   docker compose stop myctx worker
    git stash # puts your edits aside
    git fetch --depth 1 origin tag vX.Y.Z
    git checkout vX.Y.Z
@@ -226,7 +236,7 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
 
 4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`.
 5. Follow the steps in the [changelog](../CHANGELOG.md) that come after the migration, if there are any.
-6. Start `myctx`, its [worker](#background-jobs) and the [daily clean-up](#daily-clean-up); repeat the [checks](#check-the-service). It starts only if the migrations and access rules in the database are exactly the ones of its version.
+6. Start `myctx`, its [worker](#background-jobs) and repeat the [checks](#check-the-service). It starts only if the migrations and access rules in the database are exactly the ones of its version.
 
 <a name="undo-an-upgrade"></a>
 
@@ -237,7 +247,8 @@ Going back to v0.1.9 or earlier only works from [the backup](operations/backup-a
 1. Find the last migration that `myctx db status` showed as applied before the upgrade. If the upgrade added none, continue at step 4.
 2. As the database owner, run `myctx db revert --to VERSION --dry-run` with the new version, because the old one cannot undo newer migrations. Without `--to`, only the newest migration is reverted.
 3. Repeat it with `--yes` instead of `--dry-run`.
-4. Install the old version and restore the `config.toml`, the Compose file or systemd units and the other setup files that it used. Older versions do not know newer settings.
-5. Run `myctx db migrate` with the old version. It loads its own access rules. Until then only the database owner has access.
+4. If the old version uses `context`, `myctx_mcp` and `myctx_user`, [reverse the role rename](decisions/0026-clean-up-in-the-worker.md#63-roll-back-the-rename) now, while the new SQL scripts are available. Coordinate all databases on the cluster. Restore the old authentication rules and credentials.
+5. Install the old version and restore its `config.toml`, Compose file or systemd units and other settings.
+6. Run `myctx db migrate` and `myctx db check` as the old version's owner. Run `myctx doctor` as its runtime login before restarting.
 
 If a migration cannot be undone, go back to the backup from before the upgrade.

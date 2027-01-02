@@ -13,7 +13,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true);
   PERFORM set_config('myctx.user_id', ids->>'au_owner', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles (name) VALUES ('au_circle'), ('au_other');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('au_circle', (ids->>'au_reader')::uuid, 'read');
   doc := context.add_record('document', 'au_owner', 'Shared');
@@ -47,7 +47,7 @@ BEGIN
       $q$DELETE FROM context.record_circles WHERE record_id = $1 AND circle = 'au_circle'$q$)
   ) t(name, expected, query) LOOP
     BEGIN
-      SET LOCAL ROLE myctx_user;
+      SET LOCAL ROLE myctx_request;
       EXECUTE change.query USING doc, ids;
       RESET ROLE;
       SELECT string_agg(concat_ws(' ', action, table_name, space), ', ' ORDER BY id) INTO entries
@@ -63,7 +63,7 @@ BEGIN
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL: audit entries:%', problems; END IF;
 
   -- The log gives a reason of its own only when the last owner leaves a circle, not when a record moves away.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   UPDATE context.records SET space = 'au_other' WHERE id = doc;
   UPDATE context.records SET space = 'au_owner' WHERE id = doc;
   DELETE FROM context.record_circles WHERE record_id = doc;
@@ -72,7 +72,7 @@ BEGIN
   RESET ROLE;
   SELECT max(id) INTO last_entry FROM context.audit_log;
   IF EXISTS (SELECT FROM context.audit_log WHERE change_reason IS NOT NULL) THEN RAISE EXCEPTION 'FAIL: an invented reason'; END IF;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   DELETE FROM context.circle_members WHERE circle = 'au_circle' AND user_id = (ids->>'au_owner')::uuid;
   RESET ROLE;
   IF (SELECT array_agg(change_reason::text) FROM context.audit_log WHERE id > last_entry AND table_name = 'context.record_circles')

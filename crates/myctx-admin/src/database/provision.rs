@@ -14,7 +14,7 @@ use sqlx::{ConnectOptions as _, Connection, PgConnection};
 use zeroize::Zeroizing;
 
 use crate::data_key::RestoreRecipientArg;
-use crate::database::{cmd_check, cmd_migrate, owner_pool_options};
+use crate::database::{cmd_check, cmd_migrate, owner_pool_options, refuse_old_roles};
 
 #[derive(Debug, Clone, Args)]
 pub struct BootstrapArgs {
@@ -136,8 +136,9 @@ async fn set_up(
     runtime: &RolePassword,
 ) -> Result<()> {
     let mut tx = admin.begin().await?;
+    refuse_old_roles(&mut tx).await?;
     let empty: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user'))
+        "SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('myctx_owner', 'myctx_runtime', 'myctx_request'))
                 AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_'
                                 AND nspname NOT IN ('information_schema', 'public'))
                 AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)
@@ -155,8 +156,8 @@ async fn set_up(
         .await?;
     // Utility statements take no bind parameters. A verifier has no character that needs escaping.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "ALTER ROLE context PASSWORD '{}';
-         ALTER ROLE myctx_mcp PASSWORD '{}'",
+        "ALTER ROLE myctx_owner PASSWORD '{}';
+         ALTER ROLE myctx_runtime PASSWORD '{}'",
         scram_verifier(owner)?,
         scram_verifier(runtime)?,
     )))
@@ -191,23 +192,26 @@ pub(super) async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
             .username(user)
             .password(password.as_ref().expose())
     };
-    let owner_options = options("context", &owner);
+    let owner_options = options("myctx_owner", &owner);
     match wait_for_postgres(
         &owner_options,
         Duration::from_secs(args.wait_for_db_secs.into()),
     )
     .await
     {
-        Ok(conn) => conn.close().await?,
+        Ok(mut conn) => {
+            refuse_old_roles(&mut conn).await?;
+            conn.close().await?;
+        }
         Err(refused) if login_refused(&refused) => {
             let setup = async {
                 let root = RolePassword::read("POSTGRES_PASSWORD")
-                    .context("setting up a new database needs the administrator password")?;
+                    .context("setting up a new database needs the administrator password. For an existing installation check the role rename in decision 0026 section 6.2")?;
                 anyhow::ensure!(
                     root != owner && root != runtime,
                     "database passwords must be distinct"
                 );
-                // `context` may own the database, so it must not decide which functions the
+                // `myctx_owner` may own the database, so it must not decide which functions the
                 // administrator calls. The statements contain password verifiers, so do not log them.
                 let admin_options = options(&args.admin_user, &root)
                     .options([("search_path", "pg_catalog")])
@@ -223,38 +227,42 @@ pub(super) async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
             if let Err(error) = setup.await
                 && PgConnection::connect_with(&owner_options).await.is_err()
             {
-                return Err(error.context(format!("the login as context was refused: {refused:#}")));
+                return Err(
+                    error.context(format!("the login as myctx_owner was refused: {refused:#}"))
+                );
             }
         }
-        Err(error) => return Err(error.context("cannot connect as context")),
+        Err(error) => return Err(error.context("cannot connect as myctx_owner")),
     }
     let pool = owner_pool_options()
         .connect_with(owner_options)
         .await
         .context("owner login failed")?;
     let owned: bool = sqlx::query_scalar(
-        "SELECT pg_get_userbyid(datdba) = 'context' FROM pg_database WHERE datname = current_database()",
+        "SELECT pg_get_userbyid(datdba) = 'myctx_owner' FROM pg_database WHERE datname = current_database()",
     )
     .fetch_one(&pool)
     .await?;
     anyhow::ensure!(
         owned,
-        "the database {} does not belong to context. Check --database",
+        "the database {} does not belong to myctx_owner. Check --database",
         args.database
     );
     let runtime_login: Option<bool> =
-        sqlx::query_scalar("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_mcp'")
+        sqlx::query_scalar("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_runtime'")
             .fetch_optional(&pool)
             .await?;
     anyhow::ensure!(
         runtime_login != Some(false),
-        "the login myctx_mcp is disabled. v0.1.9 and earlier left it disabled when their setup was interrupted. If nobody disabled it on purpose, run ALTER ROLE myctx_mcp LOGIN as the administrator and start this job again"
+        "the login myctx_runtime is disabled. v0.1.9 and earlier left it disabled when their setup was interrupted. If nobody disabled it on purpose, run ALTER ROLE myctx_runtime LOGIN as the administrator and start this job again"
     );
-    PgConnection::connect_with(&options("myctx_mcp", &runtime))
+    let mut service = PgConnection::connect_with(&options("myctx_runtime", &runtime))
         .await
-        .context("runtime login failed")?
-        .close()
+        .context("runtime login failed")?;
+    myctx_database::options::DatabaseLogin::Runtime
+        .check(&mut service)
         .await?;
+    service.close().await?;
     cmd_migrate(&pool, &args.restore).await?;
     cmd_check(&pool).await?;
     pool.close().await;

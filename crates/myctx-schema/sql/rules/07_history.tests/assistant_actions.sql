@@ -56,7 +56,7 @@ DECLARE
   last_call uuid;
   n bigint;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(dad);
   dads := context.add_record('document', 'aa_dad', 'Tickets');
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (dads, mom, 'write');
@@ -96,7 +96,7 @@ BEGIN
   RESET ROLE;
   UPDATE context.records SET external_key = 'email:' || repeat('0', 32) || ':1' WHERE id = visa;
   PERFORM context.log_change(visa, 'READ', '{}');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   PERFORM pg_temp.same('aliases, key and read', pg_temp.list(), 'bot | update | Visa | {prefix,tags}');
 
@@ -299,7 +299,7 @@ BEGIN
   -- An assistant that the person has forgotten has no name.
   RESET ROLE;
   DELETE FROM context.agents WHERE user_id = mom AND default_name = 'other';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.same('forgotten', (SELECT string_agg(coalesce(agent_name, '-'), ' ') FROM context.assistant_actions(p_limit => 3)), 'bot bot -');
 
   -- The log has no text, and a record that is removed for good leaves no entry.
@@ -308,11 +308,11 @@ BEGIN
   PERFORM pg_temp.same('an entry about it', (SELECT (count(*) > 0)::text FROM context.audit_log WHERE record_id = scan AND call_id IS NOT NULL), 'true');
   UPDATE context.records SET purge_at = clock_timestamp() - interval '1 second' WHERE id = scan;
   PERFORM set_config('myctx.user_id', '', true), set_config('myctx.scopes', '', true);
-  SET LOCAL ROLE context;
+  SET LOCAL ROLE myctx_owner;
   PERFORM context.purge_trash();
   RESET ROLE;
   PERFORM pg_temp.same('entries about it', (SELECT count(*)::text FROM context.audit_log WHERE record_id = scan AND call_id IS NOT NULL), '0');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   PERFORM pg_temp.same('gone from the list', (SELECT count(*)::text FROM context.assistant_actions(p_limit => 100) WHERE action = 'delete' AND records::text LIKE '%' || scan || '%'), '0');
   RESET ROLE;
@@ -326,7 +326,7 @@ DECLARE
   other text := repeat('b', 64);
   got text;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   doc := context.add_record('document', 'aa_mom', 'List');
   FOREACH got IN ARRAY ARRAY['x', repeat('B', 64), other] LOOP
@@ -337,7 +337,7 @@ BEGIN
   SELECT string_agg(concat_ws(' ', left(agent_id, 1), call_action, allowed, call_id IS NOT NULL), ', ' ORDER BY id) INTO got
     FROM context.audit_log WHERE record_id = doc AND action = 'UPDATE';
   PERFORM pg_temp.same('who asked', got, 'f, f, b update t t');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.assistant(mom, 'bot'), set_config('myctx.asked_by', other, true), set_config('myctx.call', 'x', true);
   PERFORM pg_temp.save(doc, 'List of the assistant');
   PERFORM pg_temp.console(mom);

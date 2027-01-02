@@ -19,7 +19,7 @@ DECLARE
     circle_rows bigint := pg_temp.grant_rows('context.record_circles');
 BEGIN
     -- Exercise the lookup as the restricted search role.
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     SELECT jsonb_agg(jsonb_build_array(record_id,access_level) ORDER BY record_id)
     INTO actual FROM context.my_records();
     RESET ROLE;
@@ -56,7 +56,7 @@ DECLARE
     revision bigint := 2;
     n integer;
 BEGIN
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
     INSERT INTO context.circles(name) VALUES ('batch_small'),('batch_large');
@@ -74,7 +74,7 @@ BEGIN
         SELECT id,reader,'read' FROM context.records WHERE id<>shared;
     RESET ROLE;
     ANALYZE context.record_members,context.record_circles;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     PERFORM set_config('myctx.user_id',reader::text,true);
     SET LOCAL myctx.scopes='context:read';
     SELECT id INTO STRICT aid FROM context.observe_agent(
@@ -104,7 +104,7 @@ BEGIN
 
     SET LOCAL myctx.agent_id='';
     SET LOCAL myctx.scopes='console:full';
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     IF NOT context.set_agent_access(aid,1,true,'edit','{}',ARRAY['batch_large'])
         THEN RAISE EXCEPTION 'Large circle selection failed'; END IF;
     RESET ROLE;
@@ -115,7 +115,7 @@ BEGIN
     FOREACH n IN ARRAY ARRAY[128,129] LOOP
         SET LOCAL myctx.agent_id='';
         SET LOCAL myctx.scopes='console:full';
-        SET LOCAL ROLE myctx_user;
+        SET LOCAL ROLE myctx_request;
         IF NOT context.set_agent_access(aid,revision,true,'edit',
             ARRAY(SELECT id FROM context.records ORDER BY id LIMIT n),'{}')
             THEN RAISE EXCEPTION 'Selection failed at %',n; END IF;

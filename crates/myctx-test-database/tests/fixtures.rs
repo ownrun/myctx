@@ -84,7 +84,7 @@ async fn cancelled_fixture_releases_databases_and_roles() -> Result<()> {
                 .fetch_all(&db.admin)
                 .await?;
         assert!(leaked.is_empty(), "leftover databases: {leaked:?}");
-        let proxy: bool = sqlx::query_scalar("SELECT to_regrole('myctx_mcp') IS NOT NULL")
+        let proxy: bool = sqlx::query_scalar("SELECT to_regrole('myctx_runtime') IS NOT NULL")
             .fetch_one(&db.admin)
             .await?;
         assert!(!proxy, "leftover proxy role");

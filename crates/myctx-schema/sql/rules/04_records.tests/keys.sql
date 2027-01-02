@@ -19,7 +19,7 @@ DECLARE
   v_state   text;
   v_detail  text;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
 
   -- 1. Dad shares a keyed document with Mom, keeps read access and gets it into her space, by
@@ -240,7 +240,7 @@ BEGIN
   RESET ROLE;
   INSERT INTO context.agents (user_id, agent_id, default_name, selected_only) VALUES (v_mom, repeat('a', 64), 'Agent', true);
   INSERT INTO context.agent_records (user_id, agent_id, record_id) VALUES (v_mom, repeat('a', 64), v_private);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   PERFORM set_config('myctx.agent_id', repeat('a', 64), true);
   IF EXISTS (SELECT FROM context.record_keys)
@@ -269,7 +269,7 @@ BEGIN
   -- 9. Keys survive a change of username, for everyone who has a key in that space.
   RESET ROLE;
   UPDATE context.users SET username = 'k_mum' WHERE id = v_mom;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF (SELECT record_id FROM context.find_record_by_key('k_mum', 'plan')) IS DISTINCT FROM v_plan2 THEN
     RAISE EXCEPTION 'FAIL: mom lost her key in the rename';
   END IF;

@@ -30,8 +30,6 @@ CREATE TABLE mcp.user_identities (
 CREATE INDEX idx_mcp_user_identities_user_id ON mcp.user_identities (user_id);
 CREATE INDEX idx_mcp_user_identities_verified_email ON mcp.user_identities (lower(btrim(email)))
 WHERE email_verified AND email <> '';
-COMMENT ON TABLE mcp.user_identities IS
-'External OIDC (issuer, subject) -> context.users(id) bindings. myctx_mcp holds SELECT ONLY; mutations pass through SECURITY DEFINER RPCs.';
 
 CREATE TABLE mcp.user_invites (
   token_hash context.token_hash PRIMARY KEY,
@@ -51,8 +49,6 @@ CREATE INDEX idx_mcp_user_invites_expires ON mcp.user_invites (expires_at)
 WHERE redeemed_at IS null AND revoked_at IS null;
 CREATE INDEX idx_mcp_user_invites_user_id ON mcp.user_invites (user_id)
 WHERE redeemed_at IS null AND revoked_at IS null;
-COMMENT ON TABLE mcp.user_invites IS
-'Single-use SHA-256 hashed onboarding invites for binding external OIDC identities to context.users(id). myctx_mcp holds SELECT ONLY; creation/revocation/redemption pass through SECURITY DEFINER RPCs.';
 
 CREATE TABLE mcp.web_sessions (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
@@ -79,8 +75,6 @@ CREATE INDEX idx_mcp_web_sessions_upstream_sid ON mcp.web_sessions (identity_iss
 WHERE upstream_sid IS NOT null AND revoked_at IS null;
 CREATE INDEX idx_mcp_web_sessions_user_active ON mcp.web_sessions (user_id, last_seen_at DESC)
 WHERE revoked_at IS null;
-COMMENT ON TABLE mcp.web_sessions IS
-'Durable sliding Console BFF sessions keyed by SHA-256 hashed opaque session tokens. Accessed solely by myctx_mcp.';
 
 CREATE TABLE mcp.auth_transactions (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
@@ -99,8 +93,6 @@ CREATE TABLE mcp.auth_transactions (
   consumed_at timestamptz
 );
 CREATE INDEX idx_mcp_auth_transactions_expires ON mcp.auth_transactions (expires_at);
-COMMENT ON TABLE mcp.auth_transactions IS
-'Durable single-use OIDC PKCE / invite / identity-link / fresh-reauth transactions bound to browser cookies. Accessed solely by myctx_mcp.';
 
 CREATE TABLE mcp.logout_token_jtis (
   issuer context.stored_oidc_issuer NOT NULL,
@@ -110,8 +102,6 @@ CREATE TABLE mcp.logout_token_jtis (
   PRIMARY KEY (issuer, jti)
 );
 CREATE INDEX idx_mcp_logout_token_jtis_expires ON mcp.logout_token_jtis (expires_at);
-COMMENT ON TABLE mcp.logout_token_jtis IS
-'Replay-defense cache for OIDC Back-Channel Logout token JTIs. Accessed solely by myctx_mcp.';
 
 CREATE TABLE mcp.auth_audit_log (
   id bigserial PRIMARY KEY,
@@ -124,5 +114,3 @@ CREATE TABLE mcp.auth_audit_log (
   details jsonb DEFAULT '{}' NOT NULL CHECK (jsonb_typeof(details) = 'object')
 );
 CREATE INDEX idx_mcp_auth_audit_log_user_time ON mcp.auth_audit_log (user_id, occurred_at DESC, id DESC);
-COMMENT ON TABLE mcp.auth_audit_log IS
-'Append-only always-on security lifecycle audit log (independent of [connectors].enabled). myctx_mcp holds SELECT and INSERT only.';

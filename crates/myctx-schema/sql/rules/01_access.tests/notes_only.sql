@@ -87,7 +87,7 @@ INSERT INTO open VALUES
 
 -- What it must not do. A call must give nothing, false or no permission.
 CREATE TEMP TABLE attempts (name text, call text) ON COMMIT DROP;
-GRANT SELECT ON hidden, attempts TO myctx_user;
+GRANT SELECT ON hidden, attempts TO myctx_request;
 
 DO $$
 DECLARE
@@ -107,7 +107,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.user_id', mom::text, true);
   PERFORM set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles (name) VALUES ('n_trip');
   doc := context.add_record('document', 'n_mom', 'Bank');
   sha := pg_temp.blob('x');
@@ -211,11 +211,11 @@ BEGIN
   WITH granted AS (
     SELECT oid::regclass::text AS name FROM pg_class
     WHERE relnamespace = 'context'::regnamespace AND relkind IN ('r', 'v', 'm', 'p')
-      AND has_any_column_privilege('myctx_user', oid, 'SELECT, INSERT, UPDATE')
+      AND has_any_column_privilege('myctx_request', oid, 'SELECT, INSERT, UPDATE')
     UNION ALL
     SELECT oid::regprocedure::text FROM pg_proc
     WHERE pronamespace = 'context'::regnamespace AND prorettype <> 'trigger'::regtype
-      AND has_function_privilege('myctx_user', oid, 'EXECUTE')
+      AND has_function_privilege('myctx_request', oid, 'EXECUTE')
   ), listed AS (
     SELECT name FROM hidden UNION SELECT name FROM open UNION SELECT name FROM attempts
   )
@@ -226,7 +226,7 @@ BEGIN
   ) x (problem);
   IF got IS NOT NULL THEN RAISE EXCEPTION E'FAIL: tables and functions:\n%', got; END IF;
 
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   FOR item IN SELECT * FROM hidden LOOP
     PERFORM set_config('myctx.scopes', 'console:full', true);
     EXECUTE format('SELECT count(*) FROM %s WHERE %s', item.name, item.condition) INTO n USING ARRAY[file, secret];

@@ -21,7 +21,7 @@ BEGIN
         decode('02' || repeat('00', 48), 'hex'));
   END LOOP;
   UPDATE context.users SET enabled = false WHERE id = other;
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
   ASSERT NOT EXISTS (SELECT FROM ingest.claim_sync(60)), 'nothing is due';
   RESET ROLE;
 
@@ -33,7 +33,7 @@ BEGIN
     RETURNING id INTO early;
 
   -- Each one gets another account, the longest overdue first.
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
   SELECT * INTO first FROM ingest.claim_sync(60);
   ASSERT first.connected_account_id = early AND first.owner_user_id = owner AND first.ticket IS NOT NULL, 'first';
   SELECT * INTO second FROM ingest.claim_sync(60);
@@ -54,7 +54,7 @@ BEGIN
   RESET ROLE;
   ASSERT (SELECT updated_at = first.revision FROM ingest.connected_accounts WHERE id = early), 'revision';
   UPDATE ingest.sync_claims SET expires_at = clock_timestamp() WHERE connected_account_id = early;
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
   SELECT * INTO second FROM ingest.claim_sync(60);
   ASSERT second.connected_account_id = early AND second.ticket <> first.ticket, 'takeover';
   PERFORM ingest.release_sync(first.ticket);
@@ -64,12 +64,12 @@ BEGIN
 
   -- A person can ask for an account that is not due.
   SELECT id INTO late FROM ingest.connected_accounts WHERE name = 'Later' AND owner_user_id = owner;
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
   ASSERT EXISTS (SELECT FROM ingest.claim_sync(60, late)), 'on request';
 
   -- People and the login reach the claims only through these functions, and people not even so.
   ASSERT NOT has_table_privilege('ingest.sync_claims','SELECT, INSERT, UPDATE, DELETE'), 'login reads claims';
-  RESET ROLE; SET LOCAL ROLE myctx_user;
+  RESET ROLE; SET LOCAL ROLE myctx_request;
   ASSERT NOT has_table_privilege('ingest.sync_claims','SELECT, INSERT, UPDATE, DELETE')
     AND NOT has_function_privilege('ingest.claim_sync(integer,uuid)','EXECUTE')
     AND NOT has_function_privilege('ingest.release_sync(uuid,integer)','EXECUTE'), 'user takes claims';

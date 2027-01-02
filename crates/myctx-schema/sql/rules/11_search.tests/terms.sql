@@ -13,7 +13,7 @@ DECLARE
     file uuid;
     wrong text;
 BEGIN
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
     doc := context.add_record('document', 'term_owner', 'Café notes');

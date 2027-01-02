@@ -4,15 +4,13 @@ use myctx_config::Config;
 use myctx_schema::check_version;
 use sqlx::PgPool;
 
-use crate::database::{DatabaseUrlArg, with_owner_pool};
+use crate::database::with_owner_pool;
 use crate::embedding_models::{self, ModelAction};
 use crate::owner::OwnerTx;
 use crate::owner::assert_owner;
 
 #[derive(Debug, Clone, Args)]
 pub struct EmbeddingsArgs {
-    #[command(flatten)]
-    database: DatabaseUrlArg,
     #[command(subcommand)]
     action: Option<Action>,
 }
@@ -85,7 +83,7 @@ pub async fn run_embeddings_cmd(args: EmbeddingsArgs) -> Result<()> {
     if let Some(Action::Check) = args.action {
         return check().await;
     }
-    with_owner_pool(args.database.database_url.as_ref(), async |pool| {
+    with_owner_pool(async |pool| {
         check_version(pool).await?;
         cmd_embeddings(pool, &args).await
     })

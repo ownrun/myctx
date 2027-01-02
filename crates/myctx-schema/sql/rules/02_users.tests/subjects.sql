@@ -25,7 +25,7 @@ BEGIN
   INSERT INTO mcp.user_invites (token_hash, user_id, expires_at)
   VALUES (v_invite_tok, v_bob_uid, now() + interval '1 hour');
 
-  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_runtime;
 
   -- Baseline: valid subjects without surrounding whitespace work as expected.
   PERFORM mcp.link_oidc_identity(v_alice_uid, v_issuer, 'alice', 'alice@example.com', TRUE);

@@ -31,11 +31,11 @@ async fn setup_sql_sets_up_and_corrects() -> Result<()> {
                  ALTER DATABASE {name} OWNER TO CURRENT_USER;
                  GRANT ALL ON DATABASE {name} TO PUBLIC;
                  GRANT CREATE ON SCHEMA public TO PUBLIC;
-                 ALTER ROLE context SUPERUSER;
-                 ALTER ROLE myctx_mcp INHERIT CREATEROLE CREATEDB NOLOGIN CONNECTION LIMIT 7;
-                 ALTER ROLE myctx_user LOGIN INHERIT BYPASSRLS REPLICATION;
-                 GRANT myctx_user TO myctx_mcp WITH INHERIT TRUE, ADMIN TRUE;
-                 ALTER ROLE myctx_mcp RESET ALL",
+                 ALTER ROLE myctx_owner SUPERUSER;
+                 ALTER ROLE myctx_runtime INHERIT CREATEROLE CREATEDB NOLOGIN CONNECTION LIMIT 7;
+                 ALTER ROLE myctx_request LOGIN INHERIT BYPASSRLS REPLICATION;
+                 GRANT myctx_request TO myctx_runtime WITH INHERIT TRUE, ADMIN TRUE;
+                 ALTER ROLE myctx_runtime RESET ALL",
                 name = db.name
             )))
             .await?;
@@ -48,7 +48,7 @@ async fn setup_sql_sets_up_and_corrects() -> Result<()> {
                 CASE WHEN rolcanlogin THEN 'login' END,
                 CASE WHEN rolinherit THEN 'inherit' END,
                 rolconnlimit)
-             FROM pg_roles WHERE rolname ~ '^(context|myctx_.*)$' ORDER BY rolname",
+             FROM pg_roles WHERE rolname ~ '^myctx_' ORDER BY rolname",
         )
         .fetch_all(&db.admin)
         .await?;
@@ -56,25 +56,25 @@ async fn setup_sql_sets_up_and_corrects() -> Result<()> {
         assert_eq!(
             roles,
             [
-                "context login inherit -1",
-                "myctx_mcp 7",
-                "myctx_user -1"
+                "myctx_owner login inherit -1",
+                "myctx_request -1",
+                "myctx_runtime 7"
             ]
         );
         let wrong: Vec<String> = sqlx::query_scalar(
             "SELECT what FROM (VALUES
-               ('owner', (SELECT datdba = 'context'::regrole FROM pg_database
+               ('owner', (SELECT datdba = 'myctx_owner'::regrole FROM pg_database
                           WHERE datname = current_database())),
                ('extensions', (SELECT count(*) = 2 FROM pg_extension
                                WHERE extname IN ('pg_trgm', 'unaccent'))),
                ('open database', NOT has_database_privilege('public', current_database(),
                                                             'CONNECT, TEMP, CREATE')),
-               ('server login', has_database_privilege('myctx_mcp', current_database(), 'CONNECT')),
+               ('server login', has_database_privilege('myctx_runtime', current_database(), 'CONNECT')),
                ('open schema', NOT has_schema_privilege('public', 'public', 'CREATE')),
                ('membership', (SELECT bool_and(set_option AND NOT inherit_option AND NOT admin_option)
-                               FROM pg_auth_members WHERE member = 'myctx_mcp'::regrole)),
+                               FROM pg_auth_members WHERE member = 'myctx_runtime'::regrole)),
                ('timeouts', (SELECT count(*) = 1 FROM pg_db_role_setting
-                             WHERE setrole = 'myctx_mcp'::regrole
+                             WHERE setrole = 'myctx_runtime'::regrole
                                AND 'statement_timeout=10s' = ANY(setconfig)))
              ) checks(what, ok) WHERE ok IS NOT TRUE",
         )
@@ -99,7 +99,7 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
             ("SET ROLE provider", "another administrator"),
             // Without CREATEDB it could create the roles, but not hand over the database.
             (
-                "RESET ROLE; GRANT context TO provider WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+                "RESET ROLE; GRANT myctx_owner TO provider WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
                  SET ROLE provider",
                 "CREATEROLE and CREATEDB",
             ),
@@ -115,7 +115,7 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
                 .err()
                 .context("accepted")?;
             assert!(error.to_string().contains(reason), "{error}");
-            let started: bool = sqlx::query_scalar("SELECT to_regrole('myctx_mcp') IS NOT NULL")
+            let started: bool = sqlx::query_scalar("SELECT to_regrole('myctx_runtime') IS NOT NULL")
                 .fetch_one(&mut *conn)
                 .await?;
             assert!(!started, "changed something before it refused");
@@ -125,16 +125,16 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
         conn.execute(myctx_schema::SETUP_SQL).await?;
         let connects: bool = sqlx::query_scalar(
             "SELECT has_database_privilege(current_user, current_database(), 'CONNECT')
-                    AND NOT pg_has_role(current_user, 'context', 'USAGE')
-                    AND NOT pg_has_role(current_user, 'context', 'SET')",
+                    AND NOT pg_has_role(current_user, 'myctx_owner', 'USAGE')
+                    AND NOT pg_has_role(current_user, 'myctx_owner', 'SET')",
         )
         .fetch_one(&mut *conn)
         .await?;
         assert!(
             connects,
-            "the administrator is locked out or kept the rights of context"
+            "the administrator is locked out or kept the rights of myctx_owner"
         );
-        // Again, now that the database belongs to context.
+        // Again, now that the database belongs to myctx_owner.
         conn.execute(myctx_schema::SETUP_SQL).await?;
         conn.execute("RESET ROLE; DROP OWNED BY provider; DROP ROLE provider")
             .await?;
@@ -178,7 +178,6 @@ async fn migrator_and_revert() -> Result<()> {
         cmd_search_languages(
             &ctx_pool,
             &SearchLanguagesArgs {
-                database: Default::default(),
                 set: Some(vec!["english".to_string(), " german ".to_string()]),
             },
         )
@@ -193,7 +192,6 @@ async fn migrator_and_revert() -> Result<()> {
         cmd_search_languages(
             &ctx_pool,
             &SearchLanguagesArgs {
-                database: Default::default(),
                 set: Some(vec![String::new()]),
             },
         )
@@ -208,7 +206,6 @@ async fn migrator_and_revert() -> Result<()> {
             cmd_search_languages(
                 &ctx_pool,
                 &SearchLanguagesArgs {
-                    database: Default::default(),
                     set: Some(vec!["no_such_configuration".to_string()]),
                 },
             )
@@ -220,7 +217,6 @@ async fn migrator_and_revert() -> Result<()> {
         let revert_err = cmd_revert(
             &ctx_pool,
             &RevertArgs {
-                database: Default::default(),
                 steps: None,
                 to: Some(0),
                 dry_run: false,
@@ -261,9 +257,9 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
         owner
             .execute(
                 "CREATE FUNCTION context.obsolete() RETURNS int LANGUAGE sql AS 'SELECT 1';
-                 GRANT EXECUTE ON FUNCTION context.obsolete() TO myctx_user;
+                 GRANT EXECUTE ON FUNCTION context.obsolete() TO myctx_request;
                  CREATE POLICY obsolete ON context.records USING (true);
-                 GRANT DELETE ON context.records TO myctx_user",
+                 GRANT DELETE ON context.records TO myctx_request",
             )
             .await?;
         owner.execute(OTHER_RULES).await?;
@@ -288,7 +284,7 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
         assert_eq!(policies(&owner).await?, expected);
         let left: bool = sqlx::query_scalar(
             "SELECT to_regproc('context.obsolete') IS NOT NULL
-               OR has_table_privilege('myctx_user', 'context.records', 'DELETE')",
+               OR has_table_privilege('myctx_request', 'context.records', 'DELETE')",
         )
         .fetch_one(&owner)
         .await?;
@@ -328,7 +324,6 @@ async fn an_upgrade_refuses_a_database_from_before_v0_2_0() -> Result<()> {
         db.create_user("ana").await?;
         let back_to = async |version: i64| {
             let args = RevertArgs {
-                database: Default::default(),
                 steps: None,
                 to: Some(version),
                 dry_run: false,
@@ -378,7 +373,6 @@ async fn an_upgrade_keeps_the_places_of_the_mailboxes() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_columns = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(20270104000001),
             dry_run: false,
@@ -425,7 +419,6 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_before = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(BEFORE),
             dry_run: false,
@@ -597,7 +590,6 @@ async fn the_present_state_of_each_file_becomes_a_version() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_before = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(BEFORE),
             dry_run: false,
@@ -726,7 +718,6 @@ async fn an_archived_sensitive_file_opens_for_nobody_new_after_an_upgrade() -> R
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_before = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(BEFORE),
             dry_run: false,
@@ -832,7 +823,6 @@ async fn an_old_row_of_a_key_does_not_block_it_after_an_upgrade() -> Result<()> 
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_before = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(20270107000002),
             dry_run: false,
@@ -873,7 +863,7 @@ async fn an_old_row_of_a_key_does_not_block_it_after_an_upgrade() -> Result<()> 
         )
         .fetch_one(&owner)
         .await?;
-        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_request", mom).await?;
         sqlx::query("SELECT context.restore_from_trash($1)")
             .bind(deleted)
             .execute(&mut *tx)
@@ -898,7 +888,6 @@ async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_two_levels = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(20270104000001),
             dry_run: false,
@@ -1032,7 +1021,6 @@ async fn the_older_server_gets_no_request_for_connected_accounts_or_passwords() 
         .await?;
         for (to, left) in [(20270111000001, 3), (20270109000001, 1)] {
             let before = RevertArgs {
-                database: Default::default(),
                 steps: None,
                 to: Some(to),
                 dry_run: false,
@@ -1077,7 +1065,6 @@ async fn the_older_server_gets_no_request_for_a_secret() -> Result<()> {
         .execute(&owner)
         .await?;
         let before = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(20270113000001),
             dry_run: false,
@@ -1108,7 +1095,6 @@ async fn new_names_for_connected_accounts_keep_every_row() -> Result<()> {
         let owner = connect_owner(db).await?;
         let to = async |version| {
             let args = RevertArgs {
-                database: Default::default(),
                 steps: None,
                 to: Some(version),
                 dry_run: false,
@@ -1173,7 +1159,6 @@ async fn an_old_account_waits_until_the_person_knows_about_changes() -> Result<(
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let before = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(20270122000001),
             dry_run: false,
@@ -1227,7 +1212,6 @@ async fn the_switches_become_a_setting_of_each_account() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let before = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(20270116000001),
             dry_run: false,
@@ -1307,7 +1291,6 @@ async fn requests_of_the_old_rules_end() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let before = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(20270106000001),
             dry_run: false,
@@ -1373,7 +1356,6 @@ async fn older_entries_name_no_assistant() -> Result<()> {
         owner.execute(change).await?;
         assert_eq!(named().await?, [4]);
         let before = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(20270108000001),
             dry_run: false,
@@ -1396,7 +1378,6 @@ async fn names_show_what_they_hid_after_an_upgrade() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let before = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(20270113000001),
             dry_run: false,
@@ -1578,7 +1559,6 @@ async fn an_entry_about_missing_contents_stops_the_way_back() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_before = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(20270116000001),
             dry_run: false,

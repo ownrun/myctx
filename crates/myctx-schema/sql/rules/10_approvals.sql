@@ -7,7 +7,7 @@ CREATE FUNCTION context.grant_ended(g context.record_grants) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT coalesce(CASE WHEN g.level IS NULL THEN g.answer_until ELSE g.ends_at END <= clock_timestamp(), false)
 $$;
-GRANT EXECUTE ON FUNCTION context.grant_ended(context.record_grants) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.grant_ended(context.record_grants) TO myctx_request;
 
 -- Never the title, the words of the assistant or the token.
 CREATE FUNCTION context._log_approval(g context.record_grants, p_event text, p_actor text) RETURNS void
@@ -733,15 +733,15 @@ context.finish_request(uuid, uuid[], uuid[], timestamptz, uuid[], uuid[]), conte
 context.end_approvals(uuid[]), context.end_denials(text), context.lock_approvals(uuid[], text),
 context.read_approved(uuid, integer, boolean), context.read_approved_pages(uuid),
 context.approved_history(uuid, integer),
-context.log_opened(uuid), context.record_reads(uuid) TO myctx_user;
+context.log_opened(uuid), context.record_reads(uuid) TO myctx_request;
 
 -- context.record_grants
-GRANT SELECT ON context.record_grants TO myctx_user;
+GRANT SELECT ON context.record_grants TO myctx_request;
 CREATE POLICY own ON context.record_grants FOR SELECT
 USING ((SELECT context.is_console()) AND user_id = context.acting_user_id() AND NOT context.grant_ended(record_grants));
 
 -- context.action_requests
-GRANT SELECT ON context.action_requests TO myctx_user;
+GRANT SELECT ON context.action_requests TO myctx_request;
 -- Those that the person can answer, and those that they denied.
 CREATE POLICY own ON context.action_requests FOR SELECT
 USING (
@@ -753,10 +753,10 @@ USING (
 );
 
 -- mcp.approval_binding_key
-GRANT SELECT ON mcp.approval_binding_key TO myctx_mcp;
+GRANT SELECT ON mcp.approval_binding_key TO myctx_runtime;
 
 -- mcp.approval_audit_corrections
-GRANT SELECT ON mcp.approval_audit_corrections TO myctx_mcp;
+GRANT SELECT ON mcp.approval_audit_corrections TO myctx_runtime;
 
 -- End the approvals of everyone who lost a record, or whose assistant did. Someone who lost only one of
 -- several ways to it keeps them.

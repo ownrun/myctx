@@ -13,7 +13,7 @@ DECLARE
   last_entry bigint;
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', mom::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles (name) VALUES ('rm_home');
   doc := context.add_record('document', 'rm_home', 'Bank', 'The PIN is 1234.');
   file := context.add_record('file', 'rm_home', 'pin.txt', p_mime => 'text/plain', p_checksum => pg_temp.blob('1234'), p_attach_to => doc);
@@ -25,7 +25,7 @@ BEGIN
 
   -- The owner of the database, without a person.
   PERFORM set_config('myctx.user_id', '', true), set_config('myctx.scopes', '', true);
-  SET LOCAL ROLE context;
+  SET LOCAL ROLE myctx_owner;
   DELETE FROM context.records WHERE id IN (doc, file);
   RESET ROLE;
   IF EXISTS (SELECT FROM context.audit_log WHERE id > last_entry) THEN RAISE EXCEPTION 'FAIL: the removal was logged'; END IF;

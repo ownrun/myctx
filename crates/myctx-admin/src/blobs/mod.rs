@@ -1,6 +1,6 @@
 //! Stored contents and their stores: find, check, move, encrypt again and delete them.
 
-mod backup_manifest;
+pub(crate) mod backup_manifest;
 mod drain;
 pub(crate) mod gc;
 mod keys;

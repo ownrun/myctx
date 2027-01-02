@@ -426,7 +426,6 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
     );
     for (version, old_name) in [(20270114000001, "plugin"), (20270107000001, "source")] {
         let to_old_name = RevertArgs {
-            database: Default::default(),
             steps: None,
             to: Some(version),
             dry_run: false,
@@ -443,7 +442,7 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
     // An upgrade restarts the server. Its old connections still know the types that are gone.
     sqlx::query(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-         WHERE datname = current_database() AND usename = 'myctx_mcp'",
+         WHERE datname = current_database() AND usename = 'myctx_runtime'",
     )
     .execute(&env.ephemeral_admin_pool)
     .await?;

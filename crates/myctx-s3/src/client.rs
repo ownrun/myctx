@@ -68,6 +68,7 @@ impl S3Client {
             reqwest::Client::builder()
                 .connect_timeout(connection.connect_timeout)
                 .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
         };
         Ok(Self {
             http: builder().read_timeout(connection.request_timeout).build()?,
@@ -89,7 +90,7 @@ impl S3Client {
         condition: PutCondition,
     ) -> Result<ETag, S3Error> {
         type CanRetry = fn(&S3Error) -> bool;
-        let conditional: CanRetry = S3Error::is_retryable_for_conditional_write;
+        let conditional: CanRetry = S3Error::definitely_not_executed;
         let (condition, can_retry) = match condition {
             PutCondition::Always => (None, S3Error::is_retryable as CanRetry),
             PutCondition::IfAbsent => (Some(("if-none-match", "*".to_string())), conditional),
@@ -283,19 +284,16 @@ impl S3Client {
 
     /// `DeleteObject`: `DELETE /<key>`. An object that is not there is a success, a missing bucket is not.
     pub async fn delete_object(&self, key: &str) -> Result<(), S3Error> {
-        self.retry_loop(|| async move {
-            let resp = self
-                .send_buffered(Method::DELETE, Some(key), &[], &[], Bytes::new())
-                .await?;
-            if resp.status().is_success() {
-                return Ok(());
-            }
-            match self.read_delete_error(resp, key).await {
-                S3Error::NotFound { .. } => Ok(()),
-                err => Err(err),
-            }
-        })
-        .await
+        let resp = self
+            .send_buffered(Method::DELETE, Some(key), &[], &[], Bytes::new())
+            .await?;
+        if resp.status().is_success() {
+            return Ok(());
+        }
+        match self.read_delete_error(resp, key).await {
+            S3Error::NotFound { .. } => Ok(()),
+            err => Err(err),
+        }
     }
 
     /// `CreateMultipartUpload`: `POST /<key>?uploads`, returning `UploadId`.
@@ -397,27 +395,34 @@ impl S3Client {
 
     /// `AbortMultipartUpload`: `DELETE /<key>?uploadId=ID`. An upload that is not there is a success, a missing bucket is
     /// not.
+    pub(crate) async fn abort_unpublished_upload(
+        &self,
+        key: &str,
+        upload_id: &str,
+    ) -> Result<(), S3Error> {
+        // An ordinary writer still owns its private upload. Maintenance uses one attempt per recorded ID.
+        self.retry_loop(|| self.abort_multipart_upload(key, upload_id))
+            .await
+    }
+
     pub async fn abort_multipart_upload(&self, key: &str, upload_id: &str) -> Result<(), S3Error> {
-        self.retry_loop(|| async move {
-            let resp = self
-                .send_buffered(
-                    Method::DELETE,
-                    Some(key),
-                    &[("uploadId", upload_id)],
-                    &[],
-                    Bytes::new(),
-                )
-                .await?;
-            if resp.status().is_success() {
-                return Ok(());
-            }
-            let err = self.read_delete_error(resp, key).await;
-            if err.is_no_such_upload() {
-                return Ok(());
-            }
-            Err(err)
-        })
-        .await
+        let resp = self
+            .send_buffered(
+                Method::DELETE,
+                Some(key),
+                &[("uploadId", upload_id)],
+                &[],
+                Bytes::new(),
+            )
+            .await?;
+        if resp.status().is_success() {
+            return Ok(());
+        }
+        let err = self.read_delete_error(resp, key).await;
+        if err.is_no_such_upload() {
+            return Ok(());
+        }
+        Err(err)
     }
 
     /// `ListObjectsV2`: `GET /?list-type=2&prefix=...&max-keys=...[&continuation-token=...]`.
@@ -466,20 +471,18 @@ impl S3Client {
             ),
             ("content-length", xml_body.len().to_string()),
         ];
-        self.retry_loop(|| async {
-            let resp = self
-                .send_buffered(
-                    Method::POST,
-                    None,
-                    &[("delete", "")],
-                    &headers,
-                    xml_body.clone(),
-                )
-                .await?;
-            let body = self.read_xml(resp, None).await?;
-            parse_delete_objects_xml(&body)
-        })
-        .await
+
+        let resp = self
+            .send_buffered(
+                Method::POST,
+                None,
+                &[("delete", "")],
+                &headers,
+                xml_body.clone(),
+            )
+            .await?;
+        let body = self.read_xml(resp, None).await?;
+        parse_delete_objects_xml(&body)
     }
 
     /// A request with its address, its headers and its signature. It has neither a body nor a limit for its whole time yet.

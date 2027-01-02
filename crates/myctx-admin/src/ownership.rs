@@ -3,7 +3,6 @@
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use myctx_database::{RowValidated, ServiceError};
-use myctx_secret::SecretText;
 use myctx_types::{AclRole, CircleName, RecordKind, UserId};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -16,10 +15,6 @@ use crate::users::resolve_user;
 
 #[derive(Debug, Clone, Args)]
 pub struct OwnershipArgs {
-    /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
-    #[arg(long, global = true, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<SecretText>,
-
     #[command(subcommand)]
     pub command: OwnershipCommand,
 }
@@ -429,7 +424,7 @@ pub async fn ownership_transfer_document(
 }
 
 pub async fn run_ownership_cmd(args: OwnershipArgs) -> Result<()> {
-    let url = resolve_owner_database_url(args.database_url.as_ref())?;
+    let url = resolve_owner_database_url()?;
     let pool = connect_same_version(&url).await?;
     let res = match args.command {
         OwnershipCommand::Orphans(o_args) => {

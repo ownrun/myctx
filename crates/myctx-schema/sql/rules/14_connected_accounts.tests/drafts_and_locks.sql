@@ -10,7 +10,7 @@ DECLARE
     src uuid;
     revision timestamptz;
 BEGIN
-    SET LOCAL ROLE myctx_mcp;
+    SET LOCAL ROLE myctx_runtime;
     ASSERT NOT has_table_privilege(current_user,'mcp.setup_drafts','SELECT');
     ASSERT mcp.issue_setup_draft(first,a,'{}') IS NOT NULL;
     FOR i IN 1..20 LOOP
@@ -29,7 +29,7 @@ BEGIN
         VALUES (a,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id,updated_at INTO src,revision;
     SET LOCAL myctx.actor='email-sync';
     SET LOCAL myctx.scopes='context:read,context:write';
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     ASSERT context.lock_sync_connected_account(src,revision,'INBOX',NULL);
     -- The sync works for the person, also if an assistant started it.
     PERFORM set_config('myctx.agent_id',repeat('a',64),true);

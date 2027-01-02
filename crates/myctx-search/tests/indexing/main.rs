@@ -40,7 +40,8 @@ impl StoreFixture {
     }
 
     async fn add_document(&self, title: &str, body: &str) -> Result<Uuid> {
-        let mut tx = begin_role_tx(&self.ephemeral_admin_pool, "myctx_user", self.alice_id).await?;
+        let mut tx =
+            begin_role_tx(&self.ephemeral_admin_pool, "myctx_request", self.alice_id).await?;
         let id = sqlx::query_scalar(
             "SELECT context.add_record('document', context.acting_user(), $1, $2)",
         )

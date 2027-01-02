@@ -52,6 +52,7 @@ struct MockS3Inner {
     injected_errors: VecDeque<InjectedError>,
     complete_http200_error: Option<(String, String)>,
     delete_error_keys: HashSet<String>,
+    omit_delete_result: Option<String>,
     seen_session_tokens: Vec<String>,
     seen_sse_headers: Vec<String>,
     record_part_attempts: bool,
@@ -202,6 +203,11 @@ impl MockS3Server {
     /// Force `GetObject` to ignore `Range` headers and return `200 OK` (tests client protocol guard).
     pub fn set_ignore_range_return_200(&self, enable: bool) {
         self.state.inner().ignore_range_return_200 = enable;
+    }
+
+    /// Simulate a lost result after a successful delete.
+    pub fn omit_next_delete_result(&self, key: String) {
+        self.state.inner().omit_delete_result = Some(key);
     }
 
     /// Configure keys that `DeleteObjects` should report as `<Error>` partial failures.
@@ -924,7 +930,11 @@ fn handle_delete_objects(state: &MockS3State, headers: &HeaderMap, body: &Bytes)
             });
         } else {
             inner.objects.remove(&key);
-            deleted.push(MockDeletedKeyXml { key });
+            if inner.omit_delete_result.as_ref() == Some(&key) {
+                inner.omit_delete_result = None;
+            } else {
+                deleted.push(MockDeletedKeyXml { key });
+            }
         }
     });
     let payload = MockDeleteResultXml { deleted, errors };

@@ -13,14 +13,7 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
         vec!["myctx", "worker"],
         vec!["myctx", "doctor"],
         vec!["myctx", "healthcheck"],
-        vec![
-            "myctx",
-            "migrate",
-            "--database-url",
-            "postgres://context@localhost/context",
-            "--restore-recipient",
-            "age1pq1example",
-        ],
+        vec!["myctx", "migrate", "--restore-recipient", "age1pq1example"],
         vec![
             "myctx",
             "db",
@@ -30,24 +23,9 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
             "--restore-recipient",
             "age1pq1example",
         ],
-        vec![
-            "myctx",
-            "status",
-            "--database-url",
-            "postgres://context@localhost/context",
-        ],
-        vec![
-            "myctx",
-            "check",
-            "--database-url",
-            "postgres://context@localhost/context",
-        ],
-        vec![
-            "myctx",
-            "gc-blobs",
-            "--database-url",
-            "postgres://context@localhost/context",
-        ],
+        vec!["myctx", "status"],
+        vec!["myctx", "check"],
+        vec!["myctx", "gc-blobs"],
         vec!["myctx", "users", "list", "--json"],
         vec!["myctx", "users", "add", "bob"],
         vec!["myctx", "users", "update", "bob", "--display-name", "Bob"],
@@ -613,8 +591,6 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
             "--concurrency",
             "8",
             "--dry-run",
-            "--database-url",
-            "postgres://context@localhost/context",
         ],
         // keys drain-uploads
         vec![
@@ -633,8 +609,6 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
             "myb2",
             "drain-uploads",
             "--all-gens",
-            "--database-url",
-            "postgres://context@localhost/context",
         ],
         // gc
         vec!["myctx", "gc"],
@@ -761,7 +735,7 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
             "rotate-gen",
             "--init-only",
             "--database-url",
-            "postgres://context@localhost/context",
+            "postgres://myctx_owner@localhost/context",
         ],
         vec![
             "myctx",

@@ -65,7 +65,7 @@ If you lose the main key, the restore key replaces it. **If you lose both, nobod
 
    ```sh
    sudo sh -c 'set -C; umask 077; /usr/local/bin/myctx db key new > /etc/myctx/main_key'
-   sudo chown myctx_mcp: /etc/myctx/main_key
+   sudo chown myctx_runtime: /etc/myctx/main_key
    # Put MYCTX_MAIN_KEY_FILE=/etc/myctx/main_key into /etc/myctx/env.
    ```
 
@@ -85,8 +85,8 @@ If you lose the main key, the restore key replaces it. **If you lose both, nobod
 
    # Host. The database owner may not read the main key, so root passes it on.
    sudo sh -c 'MYCTX_MAIN_KEY=$(cat /etc/myctx/main_key) \
-     DATABASE_URL="postgresql:///context?host=/run/postgresql" \
-     runuser -u context -- /usr/local/bin/myctx db migrate --restore-recipient age1pq1...'
+     MYCTX_DATABASE_URL="postgresql:///context?host=/run/postgresql" \
+     runuser -u myctx_owner -- /usr/local/bin/myctx db migrate --restore-recipient age1pq1...'
    sudo systemctl restart myctx myctx-worker
    ```
 
@@ -131,9 +131,9 @@ An encrypted file store has sealed keys of its own, also if it uses the same two
    docker compose run --rm -T admin db key reseal --old-main-key-file /dev/stdin < old_main_key
 
    # Host. The database owner gets a copy of the old key for this command only.
-   sudo install -o context -m 0600 /etc/myctx/main_key.old /run/myctx_old_key
-   sudo sh -c 'MYCTX_MAIN_KEY=$(cat /etc/myctx/main_key) DATABASE_URL="postgresql:///context?host=/run/postgresql" \
-     runuser -u context -- /usr/local/bin/myctx db key reseal --restore-recipient age1pq1... --old-main-key-file /run/myctx_old_key'
+   sudo install -o myctx_owner -m 0600 /etc/myctx/main_key.old /run/myctx_old_key
+   sudo sh -c 'MYCTX_MAIN_KEY=$(cat /etc/myctx/main_key) MYCTX_DATABASE_URL="postgresql:///context?host=/run/postgresql" \
+     runuser -u myctx_owner -- /usr/local/bin/myctx db key reseal --restore-recipient age1pq1... --old-main-key-file /run/myctx_old_key'
    sudo rm /run/myctx_old_key
    ```
 
@@ -157,13 +157,13 @@ docker compose run --rm -T admin db key reseal --restore-key-file /dev/stdin < r
 1. [Make a backup](backup-and-restore.md#back-up-the-instance).
 2. If it was the restore key, make a new one and set its public part as `MYCTX_RESTORE_RECIPIENT`.
 3. Make a new main key in any case, as in step 1 of [replace the main key](#replace-the-server-key). Keep the old one.
-4. Stop everything that uses the database: the server, the worker, `gc` and backups. In Docker Compose, that is `docker compose stop myctx worker gc`, and in the standalone stack `docker compose stop myctx gc`. The command refuses to start while something is connected. A program with the old key that you forgot cannot save texts or logins afterwards, until you restart it with the new one.
+4. Stop everything that uses the database: the server, the worker and backups. In Docker Compose, that is `docker compose stop myctx worker`, and in the standalone stack `docker compose stop myctx`. The command refuses to start while something is connected. A program with the old key that you forgot cannot save texts or logins afterwards, until you restart it with the new one.
 5. Run the command of step 2 of [replace the main key](#replace-the-server-key) with `replace-data-key` instead of `reseal`. It encrypts all sensitive texts, logins, descriptions of uploads and details of moved mails and drafts again, and opens each of them with the new key before it saves. If it stops before the end, nothing has changed and the old keys still work. At the end it shows which keys open the new data key. If a key that leaked is there, start again at step 2. The database needs free space for a second copy of these texts.
 
    **If the connection is lost while it saves,** the error says so. Then either main key can be the right one. Keep both, and ask `myctx db key show` with each of them.
 
 6. Start only the server and the worker, with the new main key. In Docker Compose, that is `docker compose up -d myctx worker`, and in the standalone stack `docker compose up -d myctx`. Open a sensitive document. Open upload and download links have ended. A password manager that was waiting for your phone asks again.
-7. If you have an encrypted file store, [replace its keys too](storage.md#respond-to-a-key-compromise), but do its last step, which deletes old backups, only after step 9 here. The server can run in between. Then start `gc` and your backups again, with containers by `docker compose up -d`.
+7. If you have an encrypted file store, [replace its keys too](storage.md#respond-to-a-key-compromise), but do its last step, which deletes old backups, only after step 9 here. The server can run in between. Then restart your backups.
 8. Change the passwords that are in sensitive notes and connected accounts. The other person may have read them already.
 9. Make a new backup, test it, and delete the old ones. **Old backups still open with the old keys.** If you restore one, replace the data key again.
 

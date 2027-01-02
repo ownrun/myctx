@@ -282,8 +282,10 @@ mod tests {
         let distances = "SELECT coalesce(pg_stat_get_xact_function_calls(
         'public.cosine_distance(public.vector,public.vector)'::regprocedure),0)";
         let initial: i64 = sqlx::query_scalar(distances).fetch_one(&mut *tx).await?;
-        tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
-            .await?;
+        tx.execute(
+            "SET LOCAL ROLE myctx_request; SET LOCAL myctx.scopes='context:read,vault:read'",
+        )
+        .await?;
         sqlx::query(include_str!("meaning/scope.sql"))
             .bind(MODEL)
             .bind(false)
@@ -364,7 +366,7 @@ mod tests {
                     sqlx::query_scalar(casts).fetch_one(&mut *tx).await?,
                     checks(&mut tx).await?,
                 );
-                tx.execute("SET LOCAL ROLE myctx_user").await?;
+                tx.execute("SET LOCAL ROLE myctx_request").await?;
                 let rows = ranked(&mut tx, &[0.0, 1.0, 0.0], limit).await?;
                 assert_eq!(rows.as_array().map(Vec::len), Some(limit as usize));
                 tx.execute("RESET ROLE").await?;

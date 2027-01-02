@@ -31,7 +31,7 @@ BEGIN
   PERFORM pg_temp.same('a new account', (SELECT (changes_explained_at IS NOT NULL)::text FROM ingest.connected_accounts WHERE id = mail), 'true');
   -- As the upgrade leaves an account that was there before.
   UPDATE ingest.connected_accounts SET changes_explained_at = NULL WHERE id = mail;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
 
   PERFORM pg_temp.assistant(mom, 'app');
   aid := current_setting('myctx.agent_id');
@@ -76,14 +76,14 @@ BEGIN
   -- Nor in a paused account, also by the person.
   RESET ROLE;
   UPDATE ingest.connected_accounts SET enabled = false WHERE id = mail;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.assistant(mom, 'app');
   PERFORM pg_temp.same('a paused account', pg_temp.begin(mail, first), 'P0002');
   PERFORM pg_temp.console(mom);
   PERFORM pg_temp.same('a paused account, for the person', pg_temp.begin(mail, first), 'P0002');
   RESET ROLE;
   UPDATE ingest.connected_accounts SET enabled = true WHERE id = mail;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
 
   -- One call, and then its result.
   PERFORM pg_temp.assistant(mom, 'app');

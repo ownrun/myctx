@@ -38,7 +38,7 @@ BEGIN
   -- ==========================================================================
   -- 1. Seed Fixtures Under console:full
   -- ==========================================================================
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 'suite-08', true);
@@ -159,7 +159,7 @@ BEGIN
 
   -- 3b. context:read ONLY -> read context tables + context audit_log; ZERO writes; ZERO text of files and ZERO file or users audit_log
   RESET ROLE;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read', true);
 
@@ -328,7 +328,7 @@ BEGIN
   --     ZERO visibility on documents, circles, user_directory, record_current_space of a document, whoami.allowed_spaces;
   --     ZERO writes!
   RESET ROLE;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read', true);
 
@@ -425,7 +425,7 @@ BEGIN
   RESET ROLE;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   PERFORM pg_catalog.set_config('myctx.scopes', '', true);
-  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_runtime;
 
   -- Link primary identity for Alice and Bob
   PERFORM mcp.link_oidc_identity(v_alice_uid, 'https://idp1.example.com', 'alice-1', 'alice@example.com', TRUE);

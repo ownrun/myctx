@@ -31,7 +31,7 @@ DECLARE
     headline oid := 'context.search_headline(text,tsquery,regconfig[])'::regprocedure;
     v integer;
 BEGIN
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     PERFORM set_config('myctx.user_id',alice::text,true);
     SET LOCAL myctx.scopes = 'console:full';
     -- A multibyte body, with the space in the quoted phrase on a block boundary.
@@ -114,14 +114,14 @@ BEGIN
         RAISE EXCEPTION 'custom configuration retained an unsafe map';
     END IF;
     PERFORM context.search_set_languages('{}'::regconfig[]);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     IF NOT EXISTS (SELECT FROM context.preview_passages WHERE record_id=doc AND languages='{}')
        OR (SELECT revision FROM context.records WHERE id=doc) <> v THEN
         RAISE EXCEPTION 'language rebuild missed map or changed version';
     END IF;
 
     IF has_table_privilege(current_user,'context.preview_passages','INSERT,UPDATE,DELETE')
-       OR has_table_privilege('myctx_mcp','context.preview_passages','SELECT') THEN
+       OR has_table_privilege('myctx_runtime','context.preview_passages','SELECT') THEN
         RAISE EXCEPTION 'unexpected passage grants';
     END IF;
     PERFORM set_config('myctx.user_id',bob::text,true);
@@ -131,7 +131,7 @@ BEGIN
     END IF;
     RESET ROLE;
     DELETE FROM context.circle_members WHERE circle='map_family' AND user_id=bob;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     IF EXISTS (SELECT FROM context.preview_passages WHERE record_id=shared) THEN
         RAISE EXCEPTION 'revoked circle member retained passage access';
     END IF;

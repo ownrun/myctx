@@ -8,10 +8,32 @@ Dump PostgreSQL first, then copy files. Uploads can continue because myctx store
 
 ## 1. Back up
 
-Never run `gc`, `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a backup. Otherwise the dump can name files that are gone before you copy them.
+### Scheduled backup with restic
 
-- **Compose:** run `docker compose stop gc` before the backup and `docker compose start gc` after it. The clean-up then runs at once.
-- **Host:** [`backup.sh`](../../self-hosting/restic/backup.sh) and [`myctx-gc.service`](../../self-hosting/systemd/myctx-gc.service) wait for the same lock file. By default `backup.sh` stops if the clean-up is running. Set `LOCK_WAIT_SECS` to let it wait.
+Use [backup.sh](../../self-hosting/restic/backup.sh) with `pg_dump`, `restic`, `jq` and `flock`. Run as a separate backup account with read access to the files. Keep its owner URL, the pairing file and the repository password outside all backup paths. Use the same lock for config edits and key changes. The database coordinates clean-up, moves and upload expiry across machines.
+
+Set the following in the backup job. Use an explicit owner connection with host, database and login, for example `postgresql://myctx_owner:PASSWORD@db.example.org/context?sslmode=verify-full`. With peer authentication run as the owner account and use `postgresql:///context?host=/run/postgresql`. The job passes any password to the dump process through its environment.
+
+Unset `PGHOSTADDR` and `PGPORT` for the job. Put a nonstandard port in the URL. Pairing and capture reject an inherited host address or a nonstandard default port that could redirect only one connection. With `sslmode=verify-full`, the dump uses system roots unless the URL names a CA file with `sslrootcert`.
+
+```sh
+export MYCTX_CONFIG=/etc/myctx/config.toml
+export MYCTX_DATABASE_URL_FILE=/etc/myctx-backup/owner_url
+export MYCTX_BACKUP_PAIR=/etc/myctx-backup/expected.json
+export RESTIC_REPOSITORY=/mnt/backup/myctx
+export RESTIC_PASSWORD_FILE=/etc/myctx-backup/restic_password
+export BACKUP_STAGING_DIR=/var/backups/myctx
+```
+
+For one S3 store set `S3_BACKUP_REMOTE` to the rclone remote and matching bucket and prefix. Check its endpoint when pairing. For a separate mirror or multiple stores set `S3_BACKUP_HOOK` to an executable. It receives the pairing file and the completed dump path after each dump. Compare every entry in `s3` with the mirror destinations. Exit successfully only after all listed stores and their generation keys are safely copied through that dump. Failure leaves the backup ineligible.
+
+1. During setup, unlock the configuration and run `myctx db maintenance pair`. This checks the owner connection against `server.db_url`. Inspect the new file. Repeat with a new pairing file after any change to the endpoint, repository, stores or restore destination. Keep each endpoint stable. A clone can have the same database name.
+2. Schedule `self-hosting/restic/backup.sh` with the same job settings. The helper reads the manifest without unlocking `server.db_url`, checks the pairing and holds a renewable database claim. It passes the dump password only to `pg_dump`. File capture returns the exact pending snapshot ID. Only successful release permits the script to mark it complete.
+3. If a job is blocked, inspect `myctx db maintenance status`. For a lost deletion reply follow [the reconciliation procedure](../operations.md#daily-clean-up). Never relabel a pending snapshot by hand.
+
+### Manual or third-party offline backup
+
+Use the following commands only after stopping all competing maintenance, including workers and old scheduled tasks. Pause with `myctx db maintenance pause` and check `myctx db maintenance status` for a completed pause, no active job and no unresolved requests. Keep config and keys unchanged through the last copy. Resume with `myctx db maintenance resume` after capture. For an online alternative follow [the same claim and completion rules](../decisions/0026-clean-up-in-the-worker.md#53-a-backup-must-finish-before-it-can-be-selected).
 
 A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), so encrypt it.
 
@@ -80,7 +102,17 @@ A database dump does not contain the roles, and it loads only into an empty data
 
 Drill restores on an isolated same-release host with the offline restore identity. Put `context.dump` in the working directory and keep myctx stopped until the offline checks pass.
 
-Always restore as `context`, never as `postgres`. A backup can contain code that runs during the restore. `postgres` only loads `pg_trgm` for that login, which one of the search functions needs.
+**With the restic script**, use a separate repository per installation. Restore into a new private directory. The script marks a snapshot `myctx-complete` only after restic succeeds and the claim is released. A newer `myctx-pending` snapshot can be incomplete. Automatic retention covers only completed snapshots. Inspect pending ones separately.
+
+```sh
+restic restore latest --tag myctx-complete --target ./restored
+```
+
+Use the dump and stores from that same snapshot. For an older backup with only the `myctx` and `automated` tags, check that the job succeeded and restore by its exact snapshot ID. Never fall back to an unfiltered `latest`.
+
+**Use the release that wrote the backup.** For a backup from before the role rename, use that release's restore guide, for example [v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/backup-and-restore.md#restore-a-backup). Restore as `context` in an isolated cluster with the old roles. For a rollback in the existing cluster follow [the steps below](#go-back-to-a-backup).
+
+For a backup with the new roles, restore as `myctx_owner`, never as `postgres`. A backup can contain code that runs during the restore. `postgres` only loads `pg_trgm` for that login, which one of the search functions needs.
 
 <a name="restore-docker-compose"></a>
 
@@ -104,13 +136,13 @@ Use a clean checkout of the same release, without `pgdata`, `myctx_state` or `my
      docker compose exec -T postgres sh -eu -c '
        toc=$(mktemp)
        dump=$(mktemp)
-       preload="ALTER ROLE context IN DATABASE context"
+       preload="ALTER ROLE myctx_owner IN DATABASE context"
        trap "rm -f \"\$toc\" \"\$dump\"; psql -Xq -U postgres -c \"\$preload RESET session_preload_libraries\"" EXIT
        cat > "$dump"
        pg_restore --list "$dump" | sed "/ COMMENT - EXTENSION /d" > "$toc"
        psql -Xq -v ON_ERROR_STOP=1 -U postgres -c "$preload SET session_preload_libraries = pg_trgm"
        pg_restore --exit-on-error --single-transaction --no-owner \
-         --use-list="$toc" -U context -d context "$dump"
+         --use-list="$toc" -U myctx_owner -d context "$dump"
      ' < context.dump
    )
    ```
@@ -123,10 +155,10 @@ Use a clean checkout of the same release, without `pgdata`, `myctx_state` or `my
    # Encrypted stores only:
    # docker compose run --rm \
    #   -v "$PWD/secrets/owner_url:/etc/myctx/owner_url:ro" \
-   #   -e DATABASE_URL_FILE=/etc/myctx/owner_url \
+   #   -e MYCTX_DATABASE_URL_FILE=/etc/myctx/owner_url \
    #   myctx verify-blobs --all-stores
    docker compose run --rm myctx doctor
-   docker compose up -d --wait myctx worker gc
+   docker compose up -d --wait myctx worker
    ```
 
 5. Once myctx is running, [test access](#test-access).
@@ -171,25 +203,29 @@ When everything works, run `DROP DATABASE context_empty` as `postgres`.
    ```bash
    (
      set -euo pipefail
-     toc=$(sudo -u context mktemp)
-     preload="ALTER ROLE context IN DATABASE context"
-     trap 'sudo -u context rm -f -- "$toc"; sudo -u postgres psql -Xq -c "$preload RESET session_preload_libraries"' EXIT
-     pg_restore --list context.dump | sed '/ COMMENT - EXTENSION /d' | sudo -u context tee "$toc" >/dev/null
+     toc=$(sudo -u myctx_owner mktemp)
+     preload="ALTER ROLE myctx_owner IN DATABASE context"
+     trap 'sudo -u myctx_owner rm -f -- "$toc"; sudo -u postgres psql -Xq -c "$preload RESET session_preload_libraries"' EXIT
+     pg_restore --list context.dump | sed '/ COMMENT - EXTENSION /d' | sudo -u myctx_owner tee "$toc" >/dev/null
      sudo -u postgres psql -Xq -v ON_ERROR_STOP=1 -c "$preload SET session_preload_libraries = pg_trgm"
-     sudo -u context pg_restore --exit-on-error --single-transaction --no-owner \
+     sudo -u myctx_owner pg_restore --exit-on-error --single-transaction --no-owner \
        --use-list="$toc" -d context < context.dump
    )
    ```
 
 3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd units, `main_key`, and private `age` identities (`0400` or `0600`). [Give `config.toml` to its group](../server-installation.md#protect-config) again, because the group can have another number on this machine. Recreate `.tmp` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
-4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` as `context`, for encrypted stores also `myctx verify-blobs --all-stores` [with the right to read them](../operations.md#store-commands-on-a-host), and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service`, `myctx-worker.service` and `myctx-gc.timer` and [test access](#test-access).
+4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` as `myctx_owner`, for encrypted stores also `myctx verify-blobs --all-stores` [with the right to read them](../operations.md#store-commands-on-a-host), and `myctx doctor` as `myctx_runtime`. After they pass, start `myctx.service`, `myctx-worker.service` and [test access](#test-access).
 
 <a name="23-post-restore-checks"></a>
 <a name="post-restore-checks"></a>
 
 ### 2.3 Before starting myctx
 
-- **Keys and S3:** Restore matching S3 objects and dated `keys/` snapshots; check the key files against `config.toml` ([Storage operations](storage.md)). `min_next_gen` must exceed every generation ID ever issued, even ones retired after the snapshot; never lower it. Reconcile unfinished S3 uploads as database owner: `myctx keys --store STORE drain-uploads --all-gens`.
+Keep the restored database and stores isolated. Never point a drill at the live stores. With all writers stopped, upgrade an older dump to the matching schema and run `myctx db maintenance pause` against the restored database. Check `myctx db maintenance status`. Wait for the copied backup ticket to expire. Do nothing to the original database. A pending request needs [individual reconciliation](../operations.md#daily-clean-up).
+
+Run `myctx gc --dry-run` as the runtime account and check overdue trash, uploads and store mappings. Verify the encrypted stores while paused. Pair the backup job again. Once the checks pass run `myctx db maintenance resume` as owner before draining uploads or starting workers. If you need more time, first disable daily collection on all workers. An overdue run can start immediately.
+
+- **Keys and S3:** Restore matching S3 objects and dated `keys/` snapshots; check the key files against `config.toml` ([Storage operations](storage.md)). `min_next_gen` must exceed every generation ID ever issued, even ones retired after the snapshot; never lower it. After resuming, reconcile unfinished S3 uploads as database owner: `myctx keys --store STORE drain-uploads --all-gens`.
 - **Sensitive records:** `myctx db key show` must open the data key. If the main key is gone, [use the restore key](secrets.md#lost-server-key). An encrypted file store [needs it too](storage.md#recover-a-lost-server-identity).
 - **Embeddings:** Keep `[embeddings]` disabled during drills so nothing reaches an external encoder; review [enrollments](search.md#manage-enrollment) before re-enabling.
 
@@ -205,7 +241,7 @@ Sign in, download a known file and check that a shared note is visible to the in
 
 Use this when [undoing an upgrade](../operations.md#undo-an-upgrade) needs the backup from before it. **Everything saved since that backup is lost.** The steps keep the current database under another name until you drop it. Do not delete the Docker volumes, because `myctx_state` holds the uploaded files.
 
-1. Stop myctx with its worker and `gc`, and take a new backup.
+1. Stop myctx with its worker, and take a new backup.
 2. Rename the database and create an empty one.
 
    ```sh
@@ -215,26 +251,14 @@ Use this when [undoing an upgrade](../operations.md#undo-an-upgrade) needs the b
      -c 'CREATE DATABASE context'
    ```
 
-3. Install the old version, or set `MYCTX_IMAGE` to it, and restore the `config.toml` and the other setup files that it used. For v0.1.10 that includes the [key for secret fields](secrets.md#back-up-the-key), and there is no `worker` and no `gc`.
-4. Prepare the empty database. `db roles-sql` of v0.1.10 and earlier creates only the roles, so the other commands are needed too. For semantic search, also run [`enable-vector.sql`](../../self-hosting/docker/enable-vector.sql) as `postgres`.
+3. If the target release uses `context` as owner, [reverse the rename](../decisions/0026-clean-up-in-the-worker.md#63-roll-back-the-rename) before preparing the empty database. Do this only when every database using these cluster roles can go back together. Otherwise restore in an isolated cluster. Restore the matching login settings and peer mappings.
+4. Install the target version, or set `MYCTX_IMAGE` to it. Restore its settings and keys. Use that version's setup and restore instructions.
 
-   ```sh
-   # Docker Compose:
-   docker compose run --rm -T myctx db roles-sql |
-     docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1
-   docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1 \
-     -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm' -c 'CREATE EXTENSION IF NOT EXISTS unaccent' \
-     -c 'ALTER DATABASE context OWNER TO context'
+   - For [v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/backup-and-restore.md#restore-a-backup), run its `db setup-sql` and restore as `context`. For [older releases](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/backup-and-restore.md#go-back-to-a-backup), follow the steps for `db roles-sql`, extensions and ownership there.
+   - For a release with `myctx_owner`, start at step 1 for [Compose](#restore-docker-compose) or a [host](#restore-host-postgresql) with the empty database. Restore as `myctx_owner`.
 
-   # Host:
-   /usr/local/bin/myctx db roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
-   sudo -u postgres psql -d context -v ON_ERROR_STOP=1 \
-     -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm' -c 'CREATE EXTENSION IF NOT EXISTS unaccent' \
-     -c 'ALTER DATABASE context OWNER TO context'
-   ```
-
-5. Continue at step 2 of the restore for [Compose](#restore-docker-compose) or a [host](#restore-host-postgresql). In step 3, the setup files are done already. The file stores depend on the clean-up:
+5. Before starting clients, check the stores and run the matching release's `db check` and `doctor`.
 
    - Neither `myctx gc` nor `myctx gc-blobs` has run since the backup: leave the stores alone. The uploaded files are still in place.
-   - One of them has run, for example the daily service `gc`: it may have deleted files that the backup needs. Copy those that are missing from the backup of the stores, and delete nothing there. For S3, restore the deleted objects from the mirror or the versions of the bucket.
+   - One of them has run, for example the daily worker job: it may have deleted files that the backup needs. Copy those that are missing from the backup of the stores, and delete nothing there. For S3, restore the deleted objects from the mirror or the versions of the bucket.
 6. When everything works, run `DROP DATABASE context_undone` as `postgres`. It still holds the newer data.

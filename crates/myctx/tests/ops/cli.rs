@@ -4,10 +4,10 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_test_basics::TestTempDir;
-use myctx_test_database::{TestDatabase, exclusive, irreversible};
+use myctx_test_database::{TestDatabase, exclusive, irreversible, isolated};
 use sqlx::Executor;
 
-use super::worker::config;
+use super::worker::server_config;
 
 fn cli(db: &TestDatabase, args: &[&str], error: Option<&str>) -> Result<String> {
     cli_with(db, &[], args, error)
@@ -20,10 +20,13 @@ pub fn cli_with(
     args: &[&str],
     error: Option<&str>,
 ) -> Result<String> {
-    let result = Command::new(env!("CARGO_BIN_EXE_myctx"))
-        .env_clear()
+    let mut command = Command::new(env!("CARGO_BIN_EXE_myctx"));
+    command.env_clear();
+    if !matches!(args.first(), Some(&"gc" | &"gc-blobs")) {
+        command.env("MYCTX_DATABASE_URL", &db.owner_url);
+    }
+    let result = command
         .env("PATH", env::var_os("PATH").context("PATH")?)
-        .env("DATABASE_URL", &db.owner_url)
         .envs(settings.iter().copied())
         .args(args)
         .output()?;
@@ -84,11 +87,19 @@ async fn cli_lifecycle() -> Result<()> {
 
         // The rules are still the ones of this version, but someone changed a right by hand.
         db.admin
-            .execute("GRANT DELETE ON context.records TO myctx_user")
+            .execute("GRANT DELETE ON context.records TO myctx_request")
             .await?;
         check_failure("on context.records instead of")?;
         run(&["db", "migrate"])?;
         run(&["db", "check"])?;
+
+        let runtime=db.prepare().await?;
+        db.admin.execute("REVOKE MAINTAIN ON context.records FROM myctx_runtime").await?;
+        check_failure("wrong MAINTAIN rights on context.records")?;
+        db.admin.execute("GRANT MAINTAIN ON context.records TO myctx_runtime; GRANT MAINTAIN ON context.records TO myctx_request").await?;
+        check_failure("wrong MAINTAIN rights on context.records")?;
+        db.admin.execute("REVOKE MAINTAIN ON context.records FROM myctx_request").await?;
+        run(&["db","check"])?;
 
         // With other tables, `gc-blobs` could miss files that are in use and delete them.
         db.admin
@@ -97,8 +108,7 @@ async fn cli_lifecycle() -> Result<()> {
         let other_version = "not the ones of this myctx version";
         check_failure(other_version)?;
         [
-            &["gc", "--only", "trash"][..],
-            &["users", "list"],
+            &["users", "list"][..],
             &["ownership", "orphans"],
             &["embeddings"],
             &["search-languages"],
@@ -107,7 +117,8 @@ async fn cli_lifecycle() -> Result<()> {
         .try_for_each(|command| cli(db, command, Some(other_version)).map(drop))?;
         let dir = TestTempDir::new("cli-other-version")?;
         LocalPlaintextBlobStore::open(dir.join("blobs"))?;
-        let toml = config(dir.path());
+        let toml = server_config(dir.path(), &runtime);
+cli_with(db,&[("MYCTX_DATABASE_URL",&runtime)],&["gc","--only","trash"],Some(other_version))?;
         [&["gc"][..], &["gc-blobs", "--all-stores"]]
             .into_iter()
             .try_for_each(|command| {
@@ -154,6 +165,80 @@ async fn cli_lifecycle() -> Result<()> {
             assert_eq!(run(&["db", "status"])?, status);
         }
         Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn override_selects_the_login_but_cannot_move_the_stores() -> Result<()> {
+    isolated(async |db| {
+        let runtime = db.prepare().await?;
+        let dir = TestTempDir::new("override")?;
+        LocalPlaintextBlobStore::open(dir.join("blobs"))?;
+        let config = server_config(dir.path(), &runtime);
+        let settings = ("MYCTX_CONFIG_TOML", config.as_str());
+        let path = dir.join("address");
+        std::fs::write(&path, format!("{}\r\n", db.owner_url))?;
+        let file = Command::new(env!("CARGO_BIN_EXE_myctx"))
+            .env_clear()
+            .env("MYCTX_DATABASE_URL_FILE", &path)
+            .env("DATABASE_URL", "ignored")
+            .args(["db", "check"])
+            .output()?;
+        assert!(file.status.success(), "{file:?}");
+        let gc = ["gc", "--dry-run"];
+        cli_with(db, &[settings], &gc, None)?;
+        cli_with(
+            db,
+            &[("MYCTX_CONFIG_TOML", &super::worker::config(dir.path()))],
+            &gc,
+            Some("server.db_url"),
+        )?;
+        cli_with(
+            db,
+            &[("MYCTX_DATABASE_URL", &runtime)],
+            &["gc", "--only", "trash", "--dry-run"],
+            None,
+        )?;
+        cli_with(
+            db,
+            &[settings, ("MYCTX_DATABASE_URL", &db.owner_url)],
+            &gc,
+            Some("myctx_runtime"),
+        )?;
+        let waiting = ["worker", "--wait-for-db-secs", "1"];
+        cli_with(
+            db,
+            &[
+                settings,
+                (
+                    "MYCTX_DATABASE_URL",
+                    "postgresql://myctx_runtime@127.0.0.1:1/context",
+                ),
+            ],
+            &waiting,
+            Some("timed out waiting for database startup"),
+        )?;
+        db.with_sibling(async |other| {
+            let wrong = ("MYCTX_DATABASE_URL", other.owner_url.as_str());
+            let message = cli_with(db, &[settings, wrong], &gc, Some("different databases"))?;
+            assert!(!message.contains("postgresql://") && !message.contains("postgres://"));
+            cli_with(
+                db,
+                &[settings, wrong],
+                &["gc-blobs", "--dry-run"],
+                Some("different databases"),
+            )?;
+            cli_with(
+                db,
+                &[settings, wrong],
+                &waiting,
+                Some("different databases"),
+            )?;
+            Ok(())
+        })
+        .await
     })
     .await
 }

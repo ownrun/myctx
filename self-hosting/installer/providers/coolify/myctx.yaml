@@ -17,9 +17,9 @@ services:
       # The setup makes the main key in the file. A key that you set counts before it.
       MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
       MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
-      MYCTX_CONFIG_TOML: &config |
+      MYCTX_CONFIG_TOML: |
         [server]
-        db_url = "postgresql://myctx_mcp:${SERVICE_PASSWORD_64_RUNTIME}@postgres:5432/context"
+        db_url = "postgresql://myctx_runtime:${SERVICE_PASSWORD_64_RUNTIME}@postgres:5432/context"
         bind_addr = "0.0.0.0:8090"
         public_base_url = "${SERVICE_URL_MYCTX_8090}"
 
@@ -74,7 +74,7 @@ services:
       CONTEXT_OWNER_PASSWORD: ${SERVICE_PASSWORD_64_OWNER}
       MYCTX_MCP_PASSWORD: ${SERVICE_PASSWORD_64_RUNTIME}
       # For other commands of the database owner, such as: docker compose run --rm bootstrap db key show
-      DATABASE_URL: postgresql://context:${SERVICE_PASSWORD_64_OWNER}@postgres:5432/context
+      MYCTX_DATABASE_URL: postgresql://myctx_owner:${SERVICE_PASSWORD_64_OWNER}@postgres:5432/context
       MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
       MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
       # Turns on sensitive records.
@@ -84,26 +84,6 @@ services:
     # Without the volume, a new main key would be gone with the container. So making one must fail then.
     read_only: true
     tmpfs: [/tmp]
-
-  # Once a day, removes what is overdue in the trash, and stored contents that nothing uses.
-  # It runs as the database owner. Stop it during a backup: docker compose stop gc
-  gc:
-    image: ghcr.io/ownrun/myctx:latest
-    restart: unless-stopped
-    # After myctx: Docker fails if two containers fill the new, empty volume at the same moment.
-    depends_on: [myctx]
-    command: ["gc", "--daily"]
-    healthcheck:
-      disable: true
-    environment:
-      DATABASE_URL: postgresql://context:${SERVICE_PASSWORD_64_OWNER}@postgres:5432/context
-      MYCTX_CONFIG_TOML: *config
-    volumes:
-      - state:/var/lib/myctx
-    read_only: true
-    tmpfs: [/tmp]
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
 
 volumes:
   pgdata:

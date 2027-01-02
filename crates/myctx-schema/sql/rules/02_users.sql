@@ -1,5 +1,19 @@
 -- Accounts and sign-in. The server filters most of these tables itself: see docs/permissions.md.
 
+-- These comments describe the grants below. Refresh them with the access rules.
+COMMENT ON TABLE mcp.user_identities IS
+'External OIDC (issuer, subject) -> context.users(id) bindings. The runtime login holds SELECT ONLY; mutations pass through SECURITY DEFINER RPCs.';
+COMMENT ON TABLE mcp.user_invites IS
+'Single-use SHA-256 hashed onboarding invites for binding external OIDC identities to context.users(id). The runtime login holds SELECT ONLY; creation/revocation/redemption pass through SECURITY DEFINER RPCs.';
+COMMENT ON TABLE mcp.web_sessions IS
+'Durable sliding Console BFF sessions keyed by SHA-256 hashed opaque session tokens. Accessed by the runtime login.';
+COMMENT ON TABLE mcp.auth_transactions IS
+'Durable single-use OIDC PKCE / invite / identity-link / fresh-reauth transactions bound to browser cookies. Accessed by the runtime login.';
+COMMENT ON TABLE mcp.logout_token_jtis IS
+'Replay-defense cache for OIDC Back-Channel Logout token JTIs. Accessed by the runtime login.';
+COMMENT ON TABLE mcp.auth_audit_log IS
+'Append-only always-on security lifecycle audit log (independent of [connectors].enabled). The runtime login holds SELECT and INSERT only.';
+
 -- The new `tokens_valid_after`: later than now and than the old value.
 CREATE FUNCTION mcp.next_cutoff(p_old timestamp with time zone) RETURNS timestamp with time zone
 LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
@@ -48,7 +62,7 @@ BEGIN
   RETURN v_cutoff;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.revoke_my_sessions(uuid, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.revoke_my_sessions(uuid, text) TO myctx_request;
 
 -- `p_logout_at` is the time of the logout by the clock of the provider. That clock also dates the access tokens, and it
 -- can be ahead of ours.
@@ -79,7 +93,7 @@ BEGIN
   RETURN v_cutoff;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.advance_identity_tokens_valid_after(text, text, timestamp with time zone) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.advance_identity_tokens_valid_after(text, text, timestamptz) TO myctx_runtime;
 
 CREATE FUNCTION mcp.link_oidc_identity(
   p_user_id uuid, p_issuer text, p_subject text, p_email text DEFAULT ''::text, p_email_verified boolean
@@ -212,7 +226,7 @@ BEGIN
   );
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.link_oidc_identity(uuid, text, text, text, boolean) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.link_oidc_identity(uuid, text, text, text, boolean) TO myctx_runtime;
 
 CREATE FUNCTION mcp.provision_oidc_user(
   p_issuer text, p_subject text, p_preferred_username text, p_display_name text, p_email text,
@@ -497,7 +511,7 @@ BEGIN
     TRUE;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.provision_oidc_user(text, text, text, text, text, boolean, text[]) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.provision_oidc_user(text, text, text, text, text, boolean, text[]) TO myctx_runtime;
 
 CREATE FUNCTION mcp.redeem_invite(
   p_token_hash bytea, p_issuer text, p_subject text, p_email text DEFAULT ''::text, p_email_verified boolean
@@ -718,7 +732,7 @@ BEGIN
   RETURN QUERY SELECT v_user.id, v_user.username, v_user.display_name;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.redeem_invite(bytea, text, text, text, boolean) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.redeem_invite(bytea, text, text, text, boolean) TO myctx_runtime;
 
 CREATE FUNCTION mcp.touch_identity_login(p_issuer text, p_subject text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, mcp AS $$
@@ -741,7 +755,7 @@ BEGIN
     AND subject = v_subject;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.touch_identity_login(text, text) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.touch_identity_login(text, text) TO myctx_runtime;
 
 CREATE FUNCTION mcp.unlink_oidc_identity(p_user_id uuid, p_issuer text, p_subject text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, mcp AS $$
@@ -832,7 +846,7 @@ BEGIN
   );
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.unlink_oidc_identity(uuid, text, text) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.unlink_oidc_identity(uuid, text, text) TO myctx_runtime;
 
 CREATE VIEW context.user_directory WITH (security_invoker = false) AS
 SELECT
@@ -844,7 +858,7 @@ FROM context.users
 WHERE context.acting_user_id() IS NOT null AND context.my_is_enabled() AND context.has_scope('context:read');
 COMMENT ON VIEW context.user_directory IS
 'Fail-closed non-privileged user directory view exposing only (id, username, display_name, enabled) to active authenticated app users holding context:read scope.';
-GRANT SELECT ON context.user_directory TO myctx_user;
+GRANT SELECT ON context.user_directory TO myctx_request;
 
 CREATE VIEW mcp.users_ro WITH (security_invoker = false) AS
 SELECT
@@ -858,27 +872,27 @@ SELECT
   updated_at
 FROM context.users;
 COMMENT ON VIEW mcp.users_ro IS
-'Read-only view owned by context (security_invoker = false) exposing user_id and auth metadata to myctx_mcp with ZERO USAGE on schema context.';
-GRANT SELECT ON mcp.users_ro TO myctx_mcp;
+'Read-only view owned by myctx_owner (security_invoker = false) exposing user_id and auth metadata to myctx_runtime with ZERO USAGE on schema context.';
+GRANT SELECT ON mcp.users_ro TO myctx_runtime;
 
 -- mcp.user_identities
-GRANT SELECT ON mcp.user_identities TO myctx_mcp;
+GRANT SELECT ON mcp.user_identities TO myctx_runtime;
 
 -- mcp.user_invites
-GRANT SELECT ON mcp.user_invites TO myctx_mcp;
+GRANT SELECT ON mcp.user_invites TO myctx_runtime;
 
 -- mcp.web_sessions
-GRANT SELECT, INSERT, UPDATE, DELETE ON mcp.web_sessions TO myctx_mcp;
+GRANT SELECT, INSERT, UPDATE, DELETE ON mcp.web_sessions TO myctx_runtime;
 
 -- mcp.auth_transactions
-GRANT SELECT, INSERT, UPDATE, DELETE ON mcp.auth_transactions TO myctx_mcp;
+GRANT SELECT, INSERT, UPDATE, DELETE ON mcp.auth_transactions TO myctx_runtime;
 
 -- mcp.logout_token_jtis
-GRANT SELECT, INSERT, UPDATE, DELETE ON mcp.logout_token_jtis TO myctx_mcp;
+GRANT SELECT, INSERT, UPDATE, DELETE ON mcp.logout_token_jtis TO myctx_runtime;
 
 -- mcp.auth_audit_log
-GRANT SELECT, INSERT ON mcp.auth_audit_log TO myctx_mcp;
-GRANT USAGE, SELECT ON SEQUENCE mcp.auth_audit_log_id_seq TO myctx_mcp;
+GRANT SELECT, INSERT ON mcp.auth_audit_log TO myctx_runtime;
+GRANT USAGE, SELECT ON SEQUENCE mcp.auth_audit_log_id_seq TO myctx_runtime;
 
 CREATE FUNCTION context.trg_users_after_rename_space_sync() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$

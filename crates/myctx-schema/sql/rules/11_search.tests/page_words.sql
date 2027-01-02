@@ -21,7 +21,7 @@ BEGIN
   PERFORM set_config('myctx.user_id',uid::text,true);
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   pdf := context.add_record('file', 'words_owner', 'scan.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('sample'));
   PERFORM pg_temp.page(pdf, 1, E'Annual rental\nagreement for the Café in Zürich. Total  amount due. Policy DEMO-1042. Invoices');
   IF EXISTS (SELECT FROM pg_temp.hits('invoice')) THEN
@@ -37,8 +37,8 @@ BEGIN
   IF NOT EXISTS (SELECT FROM context.record_chunks WHERE record_id=pdf AND page_no=1) THEN
     RAISE EXCEPTION 'a language change discarded page embeddings';
   END IF;
-  GRANT SELECT ON pg_temp.expected TO myctx_user;
-  SET LOCAL ROLE myctx_user;
+  GRANT SELECT ON pg_temp.expected TO myctx_request;
+  SET LOCAL ROLE myctx_request;
   SELECT string_agg(q,', ') INTO wrong FROM pg_temp.expected
     WHERE wanted IS DISTINCT FROM EXISTS (SELECT FROM pg_temp.hits(q) WHERE id=pdf AND page=1);
   IF wrong IS NOT NULL THEN RAISE EXCEPTION 'wrong page matches for: %',wrong; END IF;

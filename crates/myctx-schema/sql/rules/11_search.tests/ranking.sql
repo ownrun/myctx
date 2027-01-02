@@ -22,7 +22,7 @@ DECLARE
   v_denied    BOOLEAN := FALSE;
   v_id        UUID;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
@@ -101,7 +101,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN
     v_denied := TRUE;
   END;
-  IF NOT v_denied THEN RAISE EXCEPTION 'FAIL: myctx_user could read context.search_vocab'; END IF;
+  IF NOT v_denied THEN RAISE EXCEPTION 'FAIL: myctx_request could read context.search_vocab'; END IF;
 
   SELECT count(*) INTO v_cnt FROM pg_catalog.pg_class c
   WHERE c.oid = 'context.search_vocab'::regclass AND c.relrowsecurity;
@@ -113,7 +113,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN
     v_denied := TRUE;
   END;
-  IF NOT v_denied THEN RAISE EXCEPTION 'FAIL: myctx_user could call context.search_set_languages'; END IF;
+  IF NOT v_denied THEN RAISE EXCEPTION 'FAIL: myctx_request could call context.search_set_languages'; END IF;
 
   v_denied := FALSE;
   BEGIN
@@ -121,16 +121,16 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN
     v_denied := TRUE;
   END;
-  IF NOT v_denied THEN RAISE EXCEPTION 'FAIL: myctx_user could update context.search_settings'; END IF;
+  IF NOT v_denied THEN RAISE EXCEPTION 'FAIL: myctx_request could update context.search_settings'; END IF;
 
   SELECT count(*) INTO v_cnt
   FROM unnest(ARRAY[
     'context.search_norm(text)', 'context.search_vector(text, text[], text)',
     'context.search_set_languages(regconfig[])'
   ]) AS f(sig)
-  CROSS JOIN unnest(ARRAY['public', 'myctx_mcp']) AS r(rolname)
+  CROSS JOIN unnest(ARRAY['public', 'myctx_runtime']) AS r(rolname)
   WHERE pg_catalog.has_function_privilege(r.rolname, f.sig, 'EXECUTE');
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: % new function grant(s) to PUBLIC or myctx_mcp', v_cnt; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: % new function grant(s) to PUBLIC or myctx_runtime', v_cnt; END IF;
 
   -- 10. Words of documents a user cannot read never reach that user's results.
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
@@ -197,7 +197,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM context.add_record('document', 'r_family', 'Hausrat', 'Unterlagen zu den Versicherungen der Wohnung.');
 
   -- With the first language only, an inflected word of that language is an exact match ...
@@ -215,7 +215,7 @@ BEGIN
 
   -- Adding a second configuration makes its inflections exact matches, with no code change.
   PERFORM context.search_set_languages(ARRAY['english', 'german']::REGCONFIG[]);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   SELECT s.match_type INTO v_type FROM context.search('versicherung', p_space => 'r_family') s LIMIT 1;
   IF v_type IS DISTINCT FROM 'fts' THEN RAISE EXCEPTION 'FAIL: second language expected fts, got %', v_type; END IF;
   SELECT s.match_type INTO v_type FROM context.search('policies', p_space => 'r_family') s LIMIT 1;
@@ -224,7 +224,7 @@ BEGIN
 
   -- No languages at all: unstemmed matching only.
   PERFORM context.search_set_languages('{}'::REGCONFIG[]);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   SELECT s.match_type INTO v_type FROM context.search('policies', p_space => 'r_family') s LIMIT 1;
   IF v_type IS DISTINCT FROM 'fuzzy' THEN RAISE EXCEPTION 'FAIL: no languages expected fuzzy, got %', v_type; END IF;
   SELECT count(*) INTO v_cnt FROM context.search('policy', p_space => 'r_family');

@@ -12,7 +12,7 @@
 
 [server]
 # The login of the server, never the one of the database owner. With a password:
-# "postgresql://myctx_mcp:PASSWORD@db.example.com:5432/context". In the password, write % and signs such as @ : / ? # as
+# "postgresql://myctx_runtime:PASSWORD@db.example.com:5432/context". In the password, write % and signs such as @ : / ? # as
 # %25, %40 and so on.
 db_url = "postgresql:///context?host=/run/postgresql"
 bind_addr = "127.0.0.1:8090"         # use "0.0.0.0:8090" inside Docker / Podman
@@ -126,6 +126,7 @@ fresh_auth_ttl = "10m"               # fresh-auth window for sensitive Account a
 # The worker looks into PostgreSQL for new files, changed texts and connected accounts whose turn it is, also with
 # `serve --with-worker`. A longer time saves a few small queries, and new work waits longer.
 # [worker]
+# clean_up = true  # Collect overdue trash and unused files daily. Upload expiry runs independently.
 # poll_interval = "2s"               # from "1s" to "30s"
 
 # Optional semantic search. See docs/operations/search.md#optional-semantic-search.

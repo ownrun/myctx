@@ -162,7 +162,10 @@ mod tests {
     /// Links of a server that has two transfers at once, so uploads have one. The database never answers.
     async fn links() -> Result<(Router, TcpListener)> {
         let database = TcpListener::bind("127.0.0.1:0").await?;
-        let url = format!("postgres://myctx_mcp:pw@{}/context", database.local_addr()?);
+        let url = format!(
+            "postgres://myctx_runtime:pw@{}/context",
+            database.local_addr()?
+        );
         let pools = lazy_pools(&url)?;
         let mut files = test_file_options();
         files.max_concurrent_transfers = 2;

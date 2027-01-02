@@ -12,7 +12,7 @@ DECLARE
   carol uuid := context.resolve_user_id('r_carol');
   doc uuid; file uuid; version uuid; got record;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', bob::text, true);
   INSERT INTO context.circles (name) VALUES ('r_club');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('r_club', carol, 'write'), ('r_club', context.resolve_user_id('r_dan'), 'read');
@@ -21,7 +21,7 @@ BEGIN
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('r_home', bob, 'read'), ('r_home', context.resolve_user_id('r_gone'), 'read');
   RESET ROLE;
   UPDATE context.users SET enabled = false WHERE username = 'r_gone';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
 
   SELECT * INTO got FROM context.upload_readers('r_alice', NULL);
   ASSERT (got.space, got.sensitive, got.people, got.others) IS NOT DISTINCT FROM ('r_alice', false, ARRAY['r_alice'], 0::bigint), got;
@@ -58,7 +58,7 @@ BEGIN
   RESET ROLE;
   UPDATE context.agents SET selected_only = true WHERE user_id = alice;
   INSERT INTO context.agent_records (user_id, agent_id, record_id) SELECT user_id, agent_id, file FROM context.agents WHERE user_id = alice;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   SELECT * INTO got FROM context.upload_readers(NULL, version);
   ASSERT (got.people, got.others) IS NOT DISTINCT FROM (ARRAY['r_alice'], 1::bigint), got;
   PERFORM pg_temp.assistant(alice, 'other', 'context:read');

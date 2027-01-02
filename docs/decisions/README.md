@@ -30,3 +30,4 @@ Why myctx is built as it is. [Contributing](../../CONTRIBUTING.md#propose-a-desi
 | 0023 | [Give assistants one search, and say what is slow](0023-tools-for-assistants.md) | Accepted |
 | 0024 | [Keep the settings and secrets of the server in one file](0024-one-settings-file.md) | Accepted |
 | 0025 | [Encrypt the config, and bring its key at each start](0025-key-from-outside.md) | Accepted |
+| 0026 | [Separate database responsibilities and move clean-up into the worker](0026-clean-up-in-the-worker.md) | Accepted |

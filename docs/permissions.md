@@ -161,48 +161,53 @@ Assistant tokens issued before the merge work on the new account. An assistant o
 
 People are not database roles. Each person is a row in `context.users`, and the server passes that person's ID to PostgreSQL with every request. Adding a person never creates a role.
 
-There are three roles. The PostgreSQL administrator creates them once, with [`setup.sql`](../crates/myctx-schema/sql/setup.sql). None of them can create another role.
+There are three roles. The PostgreSQL administrator creates them once, with [`setup.sql`](../crates/myctx-schema/sql/setup.sql). None of them can create another role. Both logins are required. Operators choose how to authenticate them and where to run the commands. Each command checks both the login (`session_user`) and the active role (`current_user`).
 
 ```mermaid
 flowchart TD
     accTitle: How the database is set up
-    accDescr: The administrator postgres creates the three roles and hands the database to context. The role context then creates the tables, row rules and grants. The running server uses myctx_mcp.
-    A["postgres<br/>administrator"] -->|"1. creates three roles once,<br/>hands over the database"| O["context<br/>database owner"]
+    accDescr: The administrator postgres creates the three roles and hands the database to myctx_owner. The role myctx_owner then creates the tables, row rules and grants. The running server uses myctx_runtime.
+    A["postgres<br/>administrator"] -->|"1. creates three roles once,<br/>hands over the database"| O["myctx_owner<br/>database owner"]
     O -->|"2. migrations"| T["Tables, functions<br/>and row rules"]
-    O -->|"3. grants"| R["myctx_mcp, myctx_user<br/>may use only what they need"]
+    O -->|"3. grants"| R["myctx_runtime, myctx_request<br/>may use only what they need"]
     R -->|"4. every request"| P["Row rules compare the person's ID<br/>with owners, shares and circles"]
 ```
 
 ### 3.1 Which role a request uses
 
-The server logs in to PostgreSQL as one role. For documents, files and connected accounts it switches to `myctx_user` in each transaction. When the connection returns to the pool, the role and all settings are reset.
+The server and worker log in as `myctx_runtime`. It can look up a browser session or claim a job before it knows whose records it needs.
+
+For work on behalf of a person, [one statement](../crates/myctx-database/src/db.rs) checks that the account is enabled, switches to `myctx_request` and sets the person's UUID (`myctx.user_id`) and scopes (`myctx.scopes`). PostgreSQL uses these to check each row. The role and settings last only for the transaction. The pool also resets the connection before it is used again.
+
+The two roles keep mistakes local. A query as `myctx_runtime` cannot read `context.records` directly. A query as `myctx_request` cannot read `mcp.web_sessions`, even for someone with full console access.
 
 ```mermaid
 flowchart LR
     accTitle: Database roles
-    accDescr: The server logs in as myctx_mcp, which cannot reach documents or files. For each transaction it switches to myctx_user, whose rows depend on the person and the scopes. The owner role context is used only for maintenance.
-    M["myctx_mcp<br/>server login"] -->|"every request"| U["myctx_user"]
+    accDescr: The server and worker log in as myctx_runtime. For work on behalf of a person they switch to myctx_request for one transaction. The owner role myctx_owner is used for migrations and maintenance.
+    M["myctx_runtime<br/>server and worker"] -->|"work for a person"| U["myctx_request"]
     U --> N["Schema context:<br/>documents, files, circles,<br/>sharing, approvals"]
     U --> I["Schema ingest:<br/>connected accounts"]
     M --> S["Schema mcp:<br/>sign-ins, sessions"]
-    O["context<br/>owner login"] -->|"migrations and operator commands"| D["Everything, without row rules"]
+    O["myctx_owner<br/>owner login"] -->|"migrations and operator commands"| D["Everything, without row rules"]
 ```
 
 | Role | Can log in | Documents and files (`context`) | Connected accounts (`ingest`) | Sign-ins (`mcp`) |
 | --- | --- | --- | --- | --- |
-| `context` | Yes, for operators | All rows | All rows | All rows |
-| `myctx_mcp` | Yes, the server | No | Only functions that say which connected accounts to sync and whose they are, reserve one for a sync, and set when its next sync is due | Yes, all people's rows |
-| `myctx_user` | No | Rows the row rules allow | Rows the row rules allow | No |
+| `myctx_owner` | Yes, for operators | All rows | All rows | All rows |
+| `myctx_runtime` | Yes, server and worker | No direct data access. Maintenance functions can purge overdue items and list stored addresses | Only functions that say which connected accounts to sync and whose they are, reserve one for a sync, and set when its next sync is due | Session and upload rows for everyone. Maintenance state through functions only |
+| `myctx_request` | No | Rows the row rules allow | Rows the row rules allow | No |
 
-- `context` owns the tables, so the row rules do not apply to it. The same is true inside the functions it owns. Those functions must check access themselves.
+- `myctx_owner` owns the tables. It bypasses row rules except on `context.preview_passages`, where an explicit policy allows all rows. The same applies inside its functions with owner rights. Those functions must check access themselves.
 - Documents and files need different scopes. [A test](../crates/myctx-schema/sql/rules/01_access.tests/notes_only.sql) checks every table and function for what a token without file scopes gets.
-- `myctx_user` can change only the space, the import key and the archive date of a record directly. Everything else goes through functions that check the caller, the revision and the archive state, and write the version and the log.
+- `myctx_request` can change only the space, the import key and the archive date of a record directly. Everything else goes through functions that check the caller, the revision and the archive state, and write the version and the log.
 - No server role can delete a document, a file or a version for good. [The trash](#trash) says how that works. Circles can only be archived.
 - A transaction without a person or without scopes finds no documents, files, circles or connected accounts and cannot write. A few helper functions still answer, for example whether a username exists.
 - A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or connected account. Registering an assistant at sign-in is the exception, because that creates its ID.
-- At startup the server checks the roles and rights in the database and refuses to run if they are wrong. `myctx db check` does [the same check](../crates/myctx-schema/sql/check.sql). The server also [tries](../crates/myctx-database/src/self_check.rs) to read and write without a person.
+- At startup the server and worker require both the login and the active role to be `myctx_runtime`. They also [try](../crates/myctx-database/src/self_check.rs) to read and write as `myctx_request` without a person.
+- Startup and `myctx db check` [check the database roles and rights](../crates/myctx-schema/sql/check.sql). The server login must be able to switch to `myctx_request` but must have neither its rights by default nor permission to grant it.
 
-Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and connected accounts, including sensitive ones. Sensitive texts and the logins of connected accounts are [encrypted](operations/secrets.md#what-is-encrypted), so they also need the main key to read those. The database owner can read everything else too. Protect both passwords like the data itself.
+Anyone who has the `myctx_runtime` password can act as any enabled person and read all their documents, file records and connected accounts, including sensitive ones. Sensitive texts and the logins of connected accounts are [encrypted](operations/secrets.md#what-is-encrypted), so they also need the main key to read those. The database owner can read everything else too. Protect both passwords like the data itself.
 
 <a name="tables-without-row-rules"></a>
 
@@ -212,11 +217,11 @@ A server role that can reach these tables sees everyone's rows. The server filte
 
 | Tables | Reachable by |
 | --- | --- |
-| Browser sessions, sign-ins in progress, used logout tokens and upload sessions (`mcp`) | `myctx_mcp` |
-| Linked identities, invites, corrections to the approval log and the key that ties an approval to a token (`mcp`) | `myctx_mcp`: read only. Changes go through functions |
-| Sign-in log (`mcp.auth_audit_log`) | `myctx_mcp`: read and add only |
-| List of accounts, including disabled ones (`mcp.users_ro`) | `myctx_mcp`: read only |
-| Applied migrations (`public._sqlx_migrations`) | `myctx_mcp`: read version, checksum and result only |
+| Browser sessions, sign-ins in progress, used logout tokens and upload sessions (`mcp`) | `myctx_runtime` |
+| Linked identities, invites, corrections to the approval log and the key that ties an approval to a token (`mcp`) | `myctx_runtime`: read only. Changes go through functions |
+| Sign-in log (`mcp.auth_audit_log`) | `myctx_runtime`: read and add only |
+| List of accounts, including disabled ones (`mcp.users_ro`) | `myctx_runtime`: read only |
+| Applied migrations (`public._sqlx_migrations`) | `myctx_runtime`: read version, checksum and result only |
 | Accounts (`context.users`) | No server role. Functions and views only |
 
 File links, setup links, quotas, enrolment, both indexing queues and the claims of syncs have no grants at all. The server reaches them only through functions.
@@ -437,7 +442,7 @@ Only owners can delete, and only what they can see. An assistant can ask for it,
 | **Delete now** is refused if somebody restored it and deleted it again after you opened the page. | Function |
 | **Delete now** is refused if another owner can restore it too. Then it stays until its days are over. | Function |
 | How many days it stays is fixed when it is deleted. | Function. The number comes from the server's settings |
-| Only the database owner removes something for good. The daily [`myctx gc`](operations.md#background-jobs) does it, also after **Delete now**. | Grant |
+| The runtime login can purge overdue records through a checked function, including after **Delete now**. The [worker](operations.md#daily-clean-up) does this daily. | Function |
 | Afterwards one log entry stays, with the title, for the people who were its owners. | Row rule |
 
 Deleting a document does not delete its files. The console offers that.
@@ -780,7 +785,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 
 - A mail sync uses its own scopes. An assistant that starts one with `manage_connected_account` therefore needs the level Edit and the scopes for what the sync creates: `context:write`, and `vault:write` if the connected account saves attachments. The server asks for both before it starts, and the sync itself does not check them again.
 - Background work has no assistant, so assistant limits do not apply to it. The server labels it, and PostgreSQL trusts the label.
-- `myctx gc` is not part of the worker. It runs as the [database owner](#operator-commands).
+- `myctx gc` and the daily job use `myctx_runtime`. A live claim permits bounded purges, search maintenance and a complete list of stored addresses. The runtime login has `MAINTAIN` on application tables. The request role cannot do this work.
 
 <a name="operator-commands"></a>
 
@@ -791,7 +796,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | Access | What it allows | Row rules apply |
 | --- | --- | --- |
 | Database administrator (`postgres`) | Setting up the database. `myctx` commands for the database owner refuse it | No |
-| Database owner (`context`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment, blob maintenance and removing what is due in the trash. It can read every text, but sensitive ones only encrypted | No |
+| Database owner (`myctx_owner`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment, moves, verification, backups and maintenance recovery. It can read every text, but sensitive ones only encrypted | No |
 | Server login and the main key | `sync-connected-accounts` and `upsert-connected-account`: syncing, connecting or changing the mailboxes of any enabled person | Yes, as the owner of the connected account |
 | Encryption keys and the blob store | Creating keys and decrypting any file in an encrypted store, without the database. Moving stored files to a new key also needs the database owner | No database involved |
 

@@ -18,14 +18,14 @@ DECLARE
   app text;
 BEGIN
   PERFORM pg_temp.console(mom);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   file := context.add_record('file', 'mi_mom', 'scan.txt', p_mime => 'text/plain', p_checksum => pg_temp.blob('scan'));
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (file, dad, 'write');
   RESET ROLE;
   PERFORM context.log_change(file, 'UPDATE', '{tags}');
   PERFORM context.log_change(file, 'MISSING', '{}', (SELECT id FROM context.record_versions WHERE record_id = file));
 
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.same('an owner in the console', pg_temp.seen(), 'INSERT MISSING UPDATE');
   PERFORM pg_temp.console(dad);
   PERFORM pg_temp.same('somebody who may edit it', pg_temp.seen(), 'UPDATE');

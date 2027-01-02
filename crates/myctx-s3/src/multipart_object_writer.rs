@@ -156,7 +156,7 @@ impl Drop for MultipartObjectWriter {
 }
 
 async fn abort_and_log(client: &S3Client, key: &str, upload_id: &str) {
-    if let Err(err) = client.abort_multipart_upload(key, upload_id).await {
+    if let Err(err) = client.abort_unpublished_upload(key, upload_id).await {
         let error = format!("{:#}", anyhow::Error::from(err));
         tracing::warn!(key, upload_id, error, "failed to abort S3 multipart upload");
     }

@@ -35,7 +35,7 @@ DECLARE
     old_ticket uuid := gen_random_uuid();
     aid text;
 BEGIN
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     SET LOCAL myctx.actor='embedding-worker';
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
@@ -59,15 +59,15 @@ BEGIN
     UPDATE context.records SET tags='{}' WHERE id=personal;
     PERFORM pg_temp.take_jobs(ARRAY[personal]);
     INSERT INTO context.embedding_queue_state(profile,model,protected,extractors) VALUES ('default','v1',false,ARRAY[1]);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     INSERT INTO context.circle_members(circle,user_id,role) VALUES ('queue_link',other_id,'write');
     RESET ROLE;
     PERFORM pg_temp.take_jobs('{}');
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     INSERT INTO context.circle_members(circle,user_id,role) VALUES ('queue_team',other_id,'write');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     INSERT INTO context.record_members(record_id,user_id,role) VALUES (shared,other_id,'write');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
@@ -85,11 +85,11 @@ BEGIN
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
     UPDATE context.users SET enabled=true WHERE id=other_id;
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     INSERT INTO context.record_circles(record_id,circle,access) VALUES (shared,'queue_link','write');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     UPDATE context.circles SET archived_at=now() WHERE name='queue_link';
     UPDATE context.circles SET archived_at=NULL WHERE name='queue_link';
     RESET ROLE;
@@ -99,7 +99,7 @@ BEGIN
     END IF;
 
     -- Without files in the index of the space, a file and its pages make no work.
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     attachment := context.add_record('file','queue_owner','multi.pdf',p_mime=>'application/pdf',p_checksum=>pg_temp.blob('fixture'));
     PERFORM pg_temp.page(attachment,1,'page');
     RESET ROLE;
@@ -115,26 +115,26 @@ BEGIN
     PERFORM pg_temp.take_jobs(ARRAY[personal,shared,other_doc]);
     DELETE FROM context.embedding_queue_state;
     CREATE DOMAIN public.vector AS text; -- A backfill needs a type of this name.
-    SET LOCAL ROLE myctx_mcp;
+    SET LOCAL ROLE myctx_runtime;
     PERFORM mcp.claim_embedding_work('default','v1',true,true,'{1,2}');
     RESET ROLE;
     IF EXISTS (SELECT FROM context.embedding_work WHERE record_id=attachment) THEN RAISE EXCEPTION 'A backfill queued the trash'; END IF;
     DELETE FROM context.embedding_work;
     UPDATE context.records SET deleted_at=NULL,purge_at=NULL WHERE id=attachment;
     -- Nor what is sensitive.
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     PERFORM pg_temp.sensitive(other_doc);
     RESET ROLE;
     DELETE FROM context.embedding_work;
     DELETE FROM context.embedding_queue_state;
-    SET LOCAL ROLE myctx_mcp;
+    SET LOCAL ROLE myctx_runtime;
     PERFORM mcp.claim_embedding_work('default','v1',true,true,'{1,2}');
     RESET ROLE;
     IF NOT EXISTS (SELECT FROM context.embedding_work WHERE record_id=shared)
        OR EXISTS (SELECT FROM context.embedding_work WHERE record_id=other_doc) THEN
         RAISE EXCEPTION 'A backfill queued a sensitive text';
     END IF;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     PERFORM pg_temp.sensitive(other_doc,false);
     RESET ROLE;
     DELETE FROM context.embedding_work;
@@ -145,13 +145,13 @@ BEGIN
         VALUES ('default','v1',1024,true,'active'),('green','v2',1024,false,'indexing');
     IF EXISTS (SELECT FROM context.embedding_queue_state) THEN RAISE EXCEPTION 'Stale model state'; END IF;
     DELETE FROM context.record_pages;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     PERFORM pg_temp.save(attachment, p_body => 'A description');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[attachment],2);
     before_count := pg_stat_get_xact_tuples_inserted('context.embedding_work'::regclass)
                   + pg_stat_get_xact_tuples_updated('context.embedding_work'::regclass);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     INSERT INTO context.record_pages(version_id,record_id,extractor,page_no,body)
         SELECT pg_temp.current_version(attachment),attachment,1,n,'page '||n FROM generate_series(1,100) n;
     RESET ROLE;
@@ -166,7 +166,7 @@ BEGIN
     PERFORM pg_temp.take_jobs(ARRAY[attachment]);
 
     -- Precomputed names cannot expand the requesting agent's selection.
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     SET LOCAL myctx.scopes='context:read';
     SELECT id INTO STRICT aid FROM context.observe_agent(
         '{"client_id":"queue","issuer":"https://example.test","subject":"reader"}',
