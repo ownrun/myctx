@@ -19,7 +19,7 @@ pub struct Maintenance(PgPool);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, serde::Deserialize)]
 #[error("Unresolved deletion. Run myctx db maintenance status and reconcile")]
 pub struct UnresolvedDeletion {
-    requested: Option<jiff::Timestamp>,
+    requested: jiff::Timestamp,
 }
 
 #[nutype(validate(not_empty), derive(Clone, Debug, FromStr))]
@@ -162,8 +162,7 @@ impl Maintenance {
             .step("claim", None, json!({"operation":op.as_ref()}))
             .await?;
         if let Some(reason) = answer["busy"].as_str() {
-            // Older rules returned only the reason, without a time to distinguish requests.
-            if answer["blocked"] == true || reason.starts_with("Unresolved") {
+            if answer["blocked"] == true {
                 return Err(serde_json::from_value::<UnresolvedDeletion>(answer)?.into());
             }
             if matches!(op, Operation::Daily | Operation::Expiry) {
@@ -401,6 +400,69 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires disposable PostgreSQL 18"]
+    async fn a_backup_waits_for_a_poll_of_an_idle_schedule() -> Result<()> {
+        isolated(async |db| {
+            let runtime = Maintenance::new(PgPool::connect(&db.prepare().await?).await?);
+            let owner = Maintenance::new(PgPool::connect(&db.owner_url).await?);
+            runtime.run(Operation::Full, async { Ok(()) }).await?;
+            let mut poll = runtime.begin().await?;
+            let answer: Value = sqlx::query_scalar(
+                r#"SELECT mcp.maintenance_step('claim', NULL, '{"operation":"daily"}')"#,
+            )
+            .fetch_one(&mut *poll)
+            .await?;
+            assert_eq!(answer["busy"], "not due");
+            let mut backup = std::pin::pin!(owner.run(Operation::Backup, async { Ok(()) }));
+            tokio::select! {
+                result = &mut backup => anyhow::bail!("backup returned during the poll: {result:?}"),
+                blocked = until_blocked(&db.admin) => blocked?,
+            }
+            poll.commit().await?;
+            backup.await?;
+            runtime.0.close().await;
+            owner.0.close().await;
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18"]
+    async fn a_long_cleanup_stays_active_while_its_extension_is_uncommitted() -> Result<()> {
+        isolated(async |db| {
+            let runtime = Maintenance::new(PgPool::connect(&db.prepare().await?).await?);
+            runtime
+                .step("claim", None, json!({"operation":"daily"}))
+                .await?;
+            // Simulate the committed and uncommitted versions without waiting two minutes.
+            db.admin
+                .execute(
+                    "UPDATE mcp.maintenance SET expires = clock_timestamp() - interval '1 second'",
+                )
+                .await?;
+            let mut tx = db.admin.begin().await?;
+            tx.execute(
+                "UPDATE mcp.maintenance SET expires = clock_timestamp() + interval '4 minutes'",
+            )
+            .await?;
+            let status = runtime.status().await?;
+            assert_eq!(status["active"], true);
+            assert_eq!(
+                runtime.try_run(Operation::Expiry, async { Ok(()) }).await?,
+                None
+            );
+            tx.rollback().await?;
+            let expired = runtime.status().await?;
+            assert_eq!(expired["active"], false);
+            assert_eq!(expired["daily_due"], status["daily_due"]);
+            runtime.0.close().await;
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18"]
     async fn status_and_competing_claims_return_while_renewal_waits() -> Result<()> {
         isolated(async |db| {
             let runtime = Maintenance::new(PgPool::connect(&db.prepare().await?).await?);
@@ -477,13 +539,22 @@ mod tests {
             let (renew, expired) = tokio::join!(renew, expire);
             expired?;
             assert!(renew.is_err());
+            let mut resolving = db.admin.begin().await?;
+            resolving
+                .execute("SELECT FROM mcp.maintenance FOR UPDATE")
+                .await?;
             let blocked = runtime
                 .try_run(Operation::Daily, async { Ok(()) })
                 .await
                 .err()
                 .context("daily clean-up missed the unresolved deletion")?
                 .downcast::<UnresolvedDeletion>()?;
-            assert!(blocked.requested.is_some());
+            resolving.rollback().await?;
+            let status = runtime.status().await?;
+            assert_eq!(
+                blocked.requested,
+                serde_json::from_value::<jiff::Timestamp>(status["requested"].clone())?
+            );
             assert!(
                 owner
                     .run(Operation::Backup, async { Ok(()) })

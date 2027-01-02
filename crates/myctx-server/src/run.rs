@@ -249,12 +249,8 @@ impl Runtime {
                     match result {
                         Err(error) if repeated_deletion(&mut last_block, &error) => {}
                         Err(error) => tracing::error!(error = %format_args!("{error:#}"), "daily clean-up failed"),
-                        Ok(report) => {
-                            last_block = None;
-                            if report.is_some() {
-                                tracing::info!("daily clean-up finished");
-                            }
-                        }
+                        Ok(Some(_)) => tracing::info!("daily clean-up finished"),
+                        Ok(None) => {}
                     }
                     tokio::select! {
                         _=stop.changed()=>break,
