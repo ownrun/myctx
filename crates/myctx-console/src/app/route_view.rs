@@ -5,6 +5,7 @@ use myctx_types::{ConnectedAccountUuid, RecordUuid, SpaceName};
 
 use super::auth_views::FlashBanner;
 use super::state::{ActivePage, AppState, SignedInSession};
+use crate::api::ApiClientError;
 use crate::components::{CommandPalette, ShortcutsModal};
 use crate::pages::access::actions::ActionsView;
 use crate::pages::access::circles::{CirclesCoordinator, CirclesView};
@@ -32,6 +33,7 @@ pub(super) fn SignedInRouteView(
     allowed_spaces: Signal<Vec<SpaceName>>,
     can_import: Signal<bool>,
     on_signed_out: Callback<Option<String>>,
+    on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let circles_coordinator = CirclesCoordinator::new();
     let on_circles_mutated = Callback::new({
@@ -137,7 +139,6 @@ pub(super) fn SignedInRouteView(
         }
     });
     let app_on_flash = Callback::new(move |msg: FlashMessage| state.show_flash_message(msg));
-    let app_on_auth_err = Callback::new(move |err| state.handle_auth_error(err));
     let app_on_unsaved = Callback::new(move |dirty| state.set_editor_unsaved.set(dirty));
 
     view! {
@@ -163,7 +164,7 @@ pub(super) fn SignedInRouteView(
                         on_changed=on_records_changed
                         changed=records_changed.into()
                         on_flash=app_on_flash
-                        on_auth_err=app_on_auth_err
+                        on_auth_err
                     />
                 }
                 .into_any(),
@@ -219,7 +220,7 @@ pub(super) fn SignedInRouteView(
                             on_changed=on_records_changed
                             on_flash=app_on_flash
                             on_unsaved=move |dirty| app_on_unsaved.run(dirty)
-                            on_auth_err=app_on_auth_err
+                            on_auth_err
                         />
                     }
                     .into_any()
@@ -229,11 +230,11 @@ pub(super) fn SignedInRouteView(
                         api
                         on_changed=on_records_changed
                         on_flash=app_on_flash
-                        on_auth_err=app_on_auth_err
+                        on_auth_err
                     />
                 }.into_any(),
                 ActivePage::Shared => view! {
-                    <SharedView api with=shared_with me=session.target_space.clone() on_navigate on_auth_err=app_on_auth_err />
+                    <SharedView api with=shared_with me=session.target_space.clone() on_navigate on_auth_err />
                 }
                 .into_any(),
                 ActivePage::Actions => view! {
@@ -244,7 +245,7 @@ pub(super) fn SignedInRouteView(
                         on_changed=on_records_changed
                         on_navigate
                         on_flash=app_on_flash
-                        on_auth_err=app_on_auth_err
+                        on_auth_err
                     />
                 }
                 .into_any(),
@@ -255,7 +256,7 @@ pub(super) fn SignedInRouteView(
                         username=session.username.clone()
                         on_navigate
                         on_pending_count=Callback::new(move |count| state.set_open_question_count.set(count))
-                        on_auth_err=app_on_auth_err
+                        on_auth_err
                     />
                 }
                 .into_any(),
@@ -357,7 +358,7 @@ pub(super) fn SignedInRouteView(
                         set_theme=state.set_theme
                         on_unsaved=app_on_unsaved
                         on_flash=app_on_flash
-                        on_auth_err=move |err| state.handle_auth_error(err)
+                        on_auth_err
                     />
                 }
                 .into_any(),

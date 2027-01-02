@@ -20,7 +20,7 @@ use self::rail::{PrimaryRail, SettingsRail, make_rail_logout_callback};
 use self::route_view::{AppOverlays, SignedInRouteView};
 use self::state::{ActivePage, AppState, SignedInSession};
 pub use self::state::{AppOverlayState, ShellContext};
-use crate::api::ConsoleApi;
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::KnownPrefixes;
 use crate::pages::records::trash::TrashDays;
 use crate::routes::{ConsoleRoute, ListFilter, SettingsRoute, SettingsTab};
@@ -32,6 +32,8 @@ use crate::ui::{
 #[component]
 pub fn App() -> impl IntoView {
     let state = AppState::new();
+    // Made here, because an answer can arrive after its page is gone.
+    let on_auth_err = Callback::new(move |err| state.handle_auth_error(err));
 
     provide_context(AppOverlayState {
         search_open: state.overlay_open,
@@ -175,14 +177,18 @@ pub fn App() -> impl IntoView {
                         poll_interval: std::time::Duration::from_secs(300),
                     }),
                 };
-                view! { <SignedInWorkspace state=state session=session /> }.into_any()
+                view! { <SignedInWorkspace state=state session=session on_auth_err /> }.into_any()
             }
         }}
     }
 }
 
 #[component]
-fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView {
+fn SignedInWorkspace(
+    state: AppState,
+    session: SignedInSession,
+    on_auth_err: Callback<ApiClientError>,
+) -> impl IntoView {
     let on_signed_out = Callback::new({
         let connectors_enabled = session.connectors_enabled;
         let oidc_name = session.oidc_display_name.clone();
@@ -387,6 +393,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
                                     allowed_spaces=allowed_spaces
                                     can_import=can_import
                                     on_signed_out=on_signed_out
+                                    on_auth_err
                                 />
                             }
                         >

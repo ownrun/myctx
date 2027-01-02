@@ -37,7 +37,7 @@ pub fn SettingsView(
     set_theme: WriteSignal<ThemeMode>,
     on_unsaved: Callback<bool>,
     on_flash: Callback<FlashMessage>,
-    on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
+    on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let active_tab = Memo::new(move |_| route.get().tab);
     let defaults_store = StoredValue::new_local(connected_account_defaults);
@@ -73,7 +73,7 @@ pub fn SettingsView(
                         set_theme=set_theme
                         on_signed_out=on_signed_out
                         on_flash=on_flash
-                        on_auth_err=on_auth_err
+                        on_auth_err=move |err| { let _ = on_auth_err.try_run(err); }
                     />
                 }.into_any(),
                 SettingsTab::ConnectedAccounts => {
@@ -115,7 +115,7 @@ pub fn SettingsView(
                             on_connected_accounts_synced=on_connected_accounts_synced
                             on_unsaved=on_unsaved
                             on_flash=on_flash
-                            on_auth_err=on_auth_err
+                            on_auth_err=move |err| { let _ = on_auth_err.try_run(err); }
                         />
                     }.into_any()
                 }
@@ -129,7 +129,7 @@ pub fn SettingsView(
                         on_navigate=on_navigate
                         on_unsaved=on_unsaved
                         on_flash=on_flash
-                        on_auth_err=on_auth_err
+                        on_auth_err=move |err| { let _ = on_auth_err.try_run(err); }
                     />
                 }.into_any(),
             }}
