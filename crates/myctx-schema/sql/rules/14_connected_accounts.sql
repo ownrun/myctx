@@ -233,14 +233,26 @@ $$;
 GRANT EXECUTE ON FUNCTION ingest.release_sync(uuid, integer) TO myctx_runtime;
 
 -- What an assistant filled in for a new connected account. The person finishes it in the console.
-CREATE FUNCTION mcp.issue_setup_draft(
-  token_hash bytea, uid uuid, details jsonb
-) RETURNS timestamp with time zone
+CREATE FUNCTION context.issue_setup_draft(token_hash bytea, details jsonb) RETURNS timestamp with time zone
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
+    uid uuid := context.acting_person();
     issued timestamptz;
     until_at timestamptz;
 BEGIN
+    -- Issuance and the audit entry run as one request. The caller cannot choose an owner.
+    IF uid IS NULL OR NOT context.has_scope('context:write') OR NOT context.may_see_accounts()
+       OR NOT (context.is_console() OR context.is_assistant()) THEN
+        RAISE EXCEPTION 'Cannot create a setup link' USING ERRCODE = '42501';
+    END IF;
+    IF jsonb_typeof(details) IS DISTINCT FROM 'object' OR details->>'kind' = 'bitwarden'
+       OR (details ? 'connected_account_id' AND (
+           details - 'connected_account_id' <> '{}'::jsonb OR NOT EXISTS (
+             SELECT FROM ingest.connected_accounts c
+             WHERE c.id = (details->>'connected_account_id')::uuid AND c.owner_user_id = uid
+               AND c.kind <> 'bitwarden' AND context.may_use_account(c.id)))) THEN
+        RAISE EXCEPTION 'Cannot use these settings for a setup link' USING ERRCODE = '42501';
+    END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('myctx:drafts:'||uid,0));
     PERFORM pg_advisory_xact_lock(hashtextextended('myctx:drafts:capacity',0));
     issued := clock_timestamp();
@@ -256,7 +268,7 @@ BEGIN
     RETURN until_at;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.issue_setup_draft(bytea, uuid, jsonb) TO myctx_runtime;
+GRANT EXECUTE ON FUNCTION context.issue_setup_draft(bytea, jsonb) TO myctx_request;
 
 CREATE FUNCTION mcp.take_setup_draft(token_hash bytea, uid uuid) RETURNS jsonb
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$

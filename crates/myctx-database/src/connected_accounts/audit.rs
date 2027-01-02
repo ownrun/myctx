@@ -161,7 +161,7 @@ async fn insert_audit_row(
 
 /// Append a row to `ingest.audit_log` inside an existing PostgreSQL transaction so state
 /// mutations and security audit records commit or roll back atomically.
-async fn insert_audit_event_in_tx(
+pub(super) async fn insert_audit_event_in_tx(
     tx: &mut UserTx,
     event: &AuditEvent<'_>,
 ) -> Result<(), ServiceError> {
