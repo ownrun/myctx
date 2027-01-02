@@ -16,6 +16,8 @@ use crate::{ErrorCode, ServiceError};
 /// What the assistant learns about the change, beside the records.
 #[derive(Debug, Default)]
 pub(super) struct Outcome {
+    /// Direct shares raised from read to write.
+    pub(super) raised_to_write: Vec<RecordUuid>,
     /// Records that were like this already.
     pub(super) unchanged: Vec<RecordUuid>,
     /// Those of them where somebody keeps a higher role.
@@ -144,6 +146,7 @@ async fn change_access(
 ) -> Result<Outcome, ServiceError> {
     let changed = change_access_in_tx(tx, user, ids, &change).await?;
     Ok(Outcome {
+        raised_to_write: changed.raised_to_write,
         unchanged: changed.unchanged,
         kept: changed.kept,
         files_left_out: changed.files_left_out,

@@ -212,8 +212,12 @@ pub async fn the_console_asks_like_an_assistant(env: &TestServer) -> Result<()> 
         // Also into the own space of the person.
         ("move", json!({ "space": env.alice_space }), true),
         ("share", with_role(&family, "read"), true),
+        ("share", with_role(&family, "write"), false),
+        ("set_role", with_role(&family, "read"), false),
         ("set_role", with_role(&family, "write"), false),
         ("unshare", family.clone(), false),
+        ("share", with_role(&bob, "write"), false),
+        ("set_role", with_role(&bob, "read"), false),
         ("set_role", with_role(&bob, "write"), false),
         ("set_role", with_role(&bob, "owner"), true),
         ("set_role", with_role(&me, "write"), true),
@@ -540,6 +544,23 @@ pub async fn a_role_for_something_sensitive(env: &TestServer) -> Result<()> {
     let said = format!("Bob ({}) can read and change it.", env.bob_role);
     assert_eq!(raised["effects"], json!([said]), "{raised}");
     assert_eq!(alice.get_json("/api/questions").await?, json!([]));
+
+    // One new grant still stops the whole batch, including the role change.
+    alice.set_role([id], with_role(&bob, "read")).await?;
+    let other = add(env, RecordKind::Document, "Code").await?;
+    alice.set_sensitive(&other.to_string(), true).await?;
+    let body = named([id, other], with_role(&bob, "write"))?;
+    alice
+        .expect_err(
+            Method::POST,
+            RECORD_ACCESS,
+            Some(body),
+            StatusCode::CONFLICT,
+            "person_required",
+        )
+        .await?;
+    assert_eq!(role(env, id, &bob).await?.as_deref(), Some("read"));
+    assert_eq!(role(env, other, &bob).await?, None);
     Ok(())
 }
 

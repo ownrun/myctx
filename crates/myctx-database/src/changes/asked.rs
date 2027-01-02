@@ -179,6 +179,7 @@ pub async fn answer_request(
                     kept,
                     files_left_out,
                     purge_at,
+                    ..
                 } = &outcome;
                 finish(tx, id, unchanged, kept, files_left_out, *purge_at).await?;
                 Ok(true)

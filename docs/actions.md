@@ -81,17 +81,18 @@ What confirms an action depends on what can go wrong:
 
 | Action | Console | Assistant: ordinary | Assistant: sensitive | MCP | Server |
 | --- | --- | --- | --- | --- | --- |
-| Share with a person | Dialog for an owner or something sensitive | At once. One click for a new owner | One click | `manage_record_access: share` | `POST /api/content/records/access` |
+| Share with a person | Dialog for a new owner or a new share of something sensitive | At once. One click for a new owner | One click for a new share or a new owner | `manage_record_access: share` | `POST /api/content/records/access` |
 | Change what a person can do | Dialog to make an owner or step down | At once. One click for a new owner, or to step down | At once. One click for a new owner, or to step down | `manage_record_access: set_role` | `PUT /api/content/records/access` |
 | Stop sharing with a person | Dialog | At once | At once | `manage_record_access: unshare` | `DELETE /api/content/records/access` |
 | Give up your own access | Dialog | One click | One click | `manage_record_access: leave` | `POST /api/content/records/leave` |
-| Share with a circle | Dialog for something sensitive, or if it adds owners | At once. One click if it adds owners | One click | `manage_record_access: share` | `POST /api/content/records/access` |
+| Share with a circle | Dialog for a new share of something sensitive or if it adds owners | At once. One click if it adds owners | One click for a new share or if it adds owners | `manage_record_access: share` | `POST /api/content/records/access` |
 | Change what a circle can do | At once | At once | At once | `manage_record_access: set_role` | `PUT /api/content/records/access` |
 | Stop sharing with a circle | Dialog | At once. One click if the person does not own the record | At once. One click if the person does not own the record | `manage_record_access: unshare` | `DELETE /api/content/records/access` |
 | See which attached files are not shared | With the action | With the action, or after the click | With the action, or after the click | In the answer of `manage_record_access`, or in the result after a click | In the answers of the calls above |
 | Move to another space | Dialog if it is sensitive, adds owners or has files | At once. One click if it adds owners | One click | `manage_record_access: move` | `PUT /api/content/records/space` |
 
-Sharing gives at least the role that it names, in the console and over MCP. Who can do more already keeps that. To lower a role,
+Sharing gives at least the role that it names, in the console and over MCP. Who can do more already keeps that.
+Raising a direct share from read to write needs no click even for a sensitive record, unless it adds owners. To lower a role,
 change it with `set_role` or in the console. An assistant names up to 100 records in one call. If one of them cannot change, none
 does, and the error names all that cannot.
 
