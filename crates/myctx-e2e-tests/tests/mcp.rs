@@ -151,6 +151,31 @@ async fn nobody_else_gets_in(
     Ok(())
 }
 
+#[rstest]
+#[tokio::test]
+async fn an_agent_edits_two_pieces_of_the_revision_it_read(
+    #[future] stack: Result<Stack>,
+) -> Result<()> {
+    let _stack = stack.await?;
+    let agent = Agent::connect(ALICE, &[]).await?;
+    let id = save(&agent, "Packing", "Tent, stove, torch, map").await?;
+    let read = async || agent.call("get_record", json!({"id": id})).await;
+    let before = read().await?;
+    let change = json!({
+        "id": id, "expected_revision": before["revision"],
+        "old_texts": ["torch", "Tent, "], "new_texts": ["lamp", ""],
+        "reason": "Pack a lamp and leave the tent at home"
+    });
+    let saved = agent.call("save_record", change.clone()).await?;
+    assert_eq!(saved["version"], 2);
+    let repeated = agent.call_refused("save_record", change).await?;
+    assert_eq!(repeated, "VERSION_CONFLICT");
+    let after = read().await?;
+    assert_eq!(after["text"], "stove, lamp, map");
+    assert_eq!(after["revision"], saved["revision"]);
+    Ok(())
+}
+
 /// Save a private note. Returns its ID.
 async fn save(agent: &Agent, title: &str, body: &str) -> Result<Value> {
     let note = json!({"space": "alice", "title": title, "text": body, "reason": "test"});
