@@ -746,18 +746,18 @@ pub(crate) async fn set_circle_archived_in_tx(
     Ok(())
 }
 
-pub async fn set_circle_archived(
+/// Restore goes through `AssistantAction::RestoreCircle` because it can give people access.
+pub async fn archive_circle(
     Database { pools, .. }: &Database,
     caller: &Caller,
     name: CircleName,
-    archive: bool,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                set_circle_archived_in_tx(tx, &name, archive).await?;
+                set_circle_archived_in_tx(tx, &name, true).await?;
 
                 load_circle_detail(tx, &name, caller_user_id, detail_options).await
             })
