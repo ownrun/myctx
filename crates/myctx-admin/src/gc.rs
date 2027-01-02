@@ -11,8 +11,9 @@ use myctx_database::{
     maintenance::{Maintenance, Operation},
     options::{DatabaseLogin, DatabaseUrl},
 };
-use myctx_transfers::gc::{Report, clean};
+use myctx_transfers::gc::{IncompleteSweep, Report, clean};
 use myctx_types::StoreName;
+
 #[derive(Args)]
 pub struct GcArgs {
     /// Run one of the two steps, where no service reaches both the database and the stores
@@ -59,14 +60,22 @@ pub async fn cmd_gc(args: &GcArgs) -> Result<()> {
     let (url, contents) = read_settings(args).await?;
     let full =
         args.only.is_none() && args.contents.store.is_none() && args.contents.grace_hours.is_none();
-    let report = manual(
+    let pass = manual(
         &url,
         contents,
         args.only != Some(GcStep::Contents),
         full,
         args.contents.dry_run,
     )
-    .await?;
+    .await;
+    // An unconfirmed deletion requires reconciliation and has no settled report.
+    let (report, outcome) = match pass {
+        Ok(report) => (report, Ok(())),
+        Err(err) => {
+            let failed = err.downcast::<IncompleteSweep>()?;
+            (failed.report, Err(failed.cause))
+        }
+    };
     if let Some((r, v, c, b)) = report.trash {
         if args.contents.dry_run {
             println!(
@@ -79,7 +88,7 @@ pub async fn cmd_gc(args: &GcArgs) -> Result<()> {
     if let Some(files) = report.contents {
         show(&files)?;
     }
-    Ok(())
+    outcome
 }
 
 pub async fn cmd_gc_blobs(args: &GcBlobsArgs) -> Result<()> {
