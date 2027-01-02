@@ -14,7 +14,7 @@ use myctx_console_api::endpoints;
 use myctx_database::access::MemberOrder;
 use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::circles as circles_domain;
-use myctx_database::access::circles::{CircleDetail, CircleDetailOptions};
+use myctx_database::access::circles::{CircleDetail, CircleDetailOptions, CircleSettings};
 use myctx_database::{Caller, ErrorCode, ServiceError};
 use myctx_types::{AuditReason, CircleName, Sha256Hex, ShortDescription, Username};
 use serde::Deserialize;
@@ -281,29 +281,17 @@ async fn put_api_update_circle(
 ) -> ApiResult {
     let req = UpdateCircleRequest::try_from(parse_json(payload)?)?;
     let name = normalize_circle_name(&raw_name)?;
-    let description = req.description;
-    if description.is_none() && req.joint_ownership.is_none() {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "Provide `description` and/or `joint_ownership` to update circle settings.",
-        )
-        .into());
-    }
+    let settings = CircleSettings::new(req.description, req.joint_ownership)?;
     let reason = reason_or_default(req.reason.as_ref(), "Updated circle from web console");
     let caller = session.caller().with_reason(reason);
-    if req.joint_ownership == Some(true) {
-        let action = AssistantAction::JoinOwnership {
-            circle: name.clone(),
-            description,
-        };
+    if let Some(action) = settings.to_confirm(&name) {
         return change_circle(&state, &caller, &action, &name, req.seen, StatusCode::OK).await;
     }
     let circle = circles_domain::update_circle(
         &state.database,
         &caller,
         name,
-        description.map(ShortDescription::into_inner),
-        req.joint_ownership,
+        settings,
         CONSOLE_CIRCLE_DETAIL,
     )
     .await?;
