@@ -12,10 +12,12 @@ use myctx_types::{AuditReason, Sha256Hex};
 pub use self::asked::{Request, answer_request, ask_action, open_request};
 pub use self::run::{AccessChanged, Change};
 use crate::access::assistant_action::AssistantAction;
+use crate::access::circles::{CircleDetailOptions, circle_header, load_circle_detail};
 use crate::access::readers::ChangedRecord;
 use crate::access::requests::AskedAction;
 use crate::access::rights::{RecordChange, RecordsToChange};
 use crate::access::sharing::FileLeftOut;
+use crate::changes::perform::perform;
 use crate::changes::run::{Ran, run};
 use crate::records::sensitive::set_sensitive_in_tx;
 use crate::tx::UserTx;
@@ -52,6 +54,31 @@ async fn change(
     caller: &Caller,
     action: &AssistantAction,
 ) -> Result<AccessChanged, ServiceError> {
+    if let Some(name) = action.circle() {
+        let mut tx = database.pools.begin_write_tx(caller).await?;
+        let user = caller.user_id();
+        let left = match action {
+            AssistantAction::LeaveCircle { .. } => Some(circle_header(&mut tx, name).await?),
+            _ => None,
+        };
+        perform(
+            &mut tx,
+            user,
+            action,
+            Default::default(),
+            database.trash_days,
+        )
+        .await?;
+        let circle = match left {
+            Some(left) => left,
+            None => load_circle_detail(&mut tx, name, user, CircleDetailOptions::ASSISTANT).await?,
+        };
+        tx.commit().await?;
+        return Ok(AccessChanged {
+            circle: Some(Box::new(circle)),
+            ..AccessChanged::default()
+        });
+    }
     let (tx, ran) = begin(database, caller, action, None).await?;
     tx.commit().await?;
     Ok(ran.done)

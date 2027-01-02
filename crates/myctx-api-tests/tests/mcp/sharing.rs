@@ -2305,7 +2305,9 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
         "{change}"
     );
     let off = json!({ "action": "update", "circle": "parents", "joint_ownership": false });
-    assert_eq!(at_once(CIRCLE, off).await?["description"], "Ours");
+    let updated = at_once(CIRCLE, off).await?;
+    assert_eq!(updated["description"], "Ours");
+    assert_eq!(updated["joint_ownership"], false);
     click(CIRCLE, joint.clone()).await?;
     at_once(CIRCLE, json!({ "action": "create", "circle": "garage" })).await?;
     for args in [
@@ -2322,7 +2324,12 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
             .await?)
     };
     // It is on, so only the description changes.
-    at_once(CIRCLE, joint).await?;
+    let mut joint = joint;
+    joint["description"] = json!("Our documents");
+    let updated = at_once(CIRCLE, joint).await?;
+    assert_eq!(updated["description"], "Our documents");
+    assert_eq!(updated["joint_ownership"], true);
+    assert_eq!(updated["my_role"], "owner");
 
     for kind in [RecordKind::Document, RecordKind::File] {
         let id = add(env, kind, "Alarm").await?;

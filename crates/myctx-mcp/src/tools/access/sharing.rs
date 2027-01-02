@@ -1,5 +1,4 @@
 use myctx_database::access::assistant_action::{AssistantAction, ShareWith};
-use myctx_database::changes::{AssistantAnswer, change_or_ask};
 use myctx_database::{AuthUser, ServiceError};
 use myctx_types::{AclRole, AuditReason, AuthScope, CircleAccess, CircleName, SpaceName, Username};
 use rmcp::model::CallToolResult;
@@ -8,7 +7,7 @@ use crate::schema::access::sharing::{
     ChangeOutput, ManageRecordAccessAction, ManageRecordAccessInput,
 };
 use crate::schema::{normalize_member_role, parse_ids};
-use crate::tools::requests::{after_asking, request_result};
+use crate::tools::requests::{change, request_result};
 use crate::tools::{ToolDeps, invalid_input, json_success, reject_if, require_scopes};
 
 /// What the call asks for. The person allows the same if PostgreSQL leaves it to them.
@@ -104,8 +103,6 @@ pub(crate) async fn manage_record_access(
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
     let why = AuditReason::try_new(&input.reason)?;
     let action = access_action(&auth.db_role, &input)?;
-    match change_or_ask(&deps.database, &auth.caller, &action, &why).await? {
-        AssistantAnswer::Done(done) => json_success(&ChangeOutput::from(done)),
-        AssistantAnswer::Asked(asked) => Err(after_asking(deps, auth, &action, &asked)),
-    }
+    let done = change(deps, auth, &action, &why).await?;
+    json_success(&ChangeOutput::from(done))
 }

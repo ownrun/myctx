@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::access::agents::limits::{assistant_now, limit_changes, merged};
 use crate::access::assistant_action::{AssistantAction, ShareWith};
 use crate::access::circles::{
-    circle_has_sensitive, left_circle, lock_own_circle, lock_target, other_members,
+    CircleDetail, circle_has_sensitive, left_circle, lock_own_circle, lock_target, other_members,
     ownership_stays, person_label, records_that_leave, sensitive_in,
 };
 use crate::access::readers::{
@@ -103,8 +103,10 @@ fn like_this() -> ServiceError {
 }
 
 /// What a change did, in the words of the page for a click.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct AccessChanged {
+    /// Only when an assistant changed the circle itself without a click.
+    pub circle: Option<Box<CircleDetail>>,
     pub records: Vec<RequestedRecord>,
     /// Who can do more or less now, and what followed. Empty if that stays as it was.
     pub effects: Vec<String>,
@@ -288,6 +290,7 @@ pub(super) async fn run(
         _ => moved(&before, &after),
     };
     let mut done = AccessChanged {
+        circle: None,
         records,
         effects: differences(&before, &after),
         kept: outcome.kept.clone(),

@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::requests::{AskedAction, RequestAnswer, RequestStatus, request_answer};
-use myctx_database::changes::ask_action;
+use myctx_database::changes::{AccessChanged, AssistantAnswer, ask_action, change_or_ask};
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use myctx_types::{AgentId, AuditReason, QuestionUuid, RecordKind};
 use rmcp::model::CallToolResult;
@@ -12,6 +12,19 @@ use crate::schema::parse_uuid;
 use crate::tools::{
     ToolDeps, approval_url, assistants_url, console_url, json_success, require_read,
 };
+
+/// Return what changed, or tell the assistant how the person can allow it.
+pub(super) async fn change(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    action: &AssistantAction,
+    why: &AuditReason,
+) -> Result<AccessChanged, ServiceError> {
+    match change_or_ask(&deps.database, &auth.caller, action, why).await? {
+        AssistantAnswer::Done(done) => Ok(done),
+        AssistantAnswer::Asked(asked) => Err(after_asking(deps, auth, action, &asked)),
+    }
+}
 
 /// If only the person may do it, ask them to let the server make the change.
 pub(super) async fn or_ask(
@@ -43,7 +56,7 @@ pub(super) async fn ask_person(
 }
 
 /// What the assistant does next. That is always an error, so that nobody takes the link for the result.
-pub(super) fn after_asking(
+fn after_asking(
     deps: &ToolDeps,
     auth: &AuthUser,
     action: &AssistantAction,
