@@ -6,7 +6,8 @@ use std::time::Duration;
 use anyhow::Result;
 use myctx_console_api::access::DocumentMemberView;
 use myctx_console_api::records::{
-    ChangeRecordsRequest, ContentDocumentDetailResponse, MailView, UpdateContentDocumentRequest,
+    ChangeRecordsRequest, ContentDocumentDetailResponse, ContentDocumentVersionsResponse, MailView,
+    UpdateContentDocumentRequest,
 };
 use myctx_console_tests::fixtures::{
     ALICE_USER_UUID, access_changed, api_error, api_error_with_code, asks_first, changed,
@@ -1047,5 +1048,142 @@ async fn a_very_long_text_can_be_read_and_edited_to_its_end() -> Result<()> {
     let editor = page.get_by_label("Document Markdown body");
     editor.wait_for().await?;
     assert!(editor.input_value().await?.ends_with("The very last line."));
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_document_loads_again_and_its_whole_text_is_copied() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let id = RecordUuid::parse("01950000-0000-7000-8000-00000000f601")?;
+    page.add_init_script(
+        r#"
+        window.__copiedText = '';
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: async (text) => { window.__copiedText = text; } },
+        });
+        "#,
+    )
+    .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    let fails = |pattern: String| {
+        page.route(pattern, |_| async {
+            RouteAction::json_status(500, api_error("Not now."))
+        })
+    };
+    let first = format!("**/api/content/records/{id}?*");
+    let rest = format!("**/api/content/records/{id}?*text_offset=*");
+
+    fails(first.clone()).await?;
+    page.goto(&env.url(&format!("/?document={id}"))).await?;
+    page.get_by_text("Not now.").wait_for().await?;
+    let mut doc = document_detail(id, "alice", "Recipe", "Mix the flour")?;
+    doc.text_truncated = true;
+    doc.next_text_offset = Some(13);
+    page.route_json(first, doc).await?;
+    page.get_by_role("button", Some(NameMatch::exact("Retry")))
+        .click()
+        .await?;
+    page.get_by_text("Mix the flour").wait_for().await?;
+
+    fails(rest.clone()).await?;
+    let copy = page.get_by_role("button", Some(NameMatch::exact("Copy document body")));
+    copy.click().await?;
+    page.get_by_text("Failed loading full body to copy: Not now.")
+        .wait_for()
+        .await?;
+    page.route_json(
+        rest,
+        document_detail(id, "alice", "Recipe", " and the water.")?,
+    )
+    .await?;
+    copy.click().await?;
+    page.wait_for_function(
+        "() => window.__copiedText === 'Mix the flour and the water.'",
+        Duration::from_millis(25),
+        None,
+    )
+    .await?;
+    page.locator(".reader-prose")
+        .get_by_text("Mix the flour and the water.")
+        .wait_for()
+        .await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_dropped_file_and_the_keys_open_the_parts_of_a_document() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let id = RecordUuid::parse("01950000-0000-7000-8000-00000000f602")?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    page.route_json(
+        format!("**/api/content/records/{id}*"),
+        document_detail(id, "alice", "Recipe", "Mix the flour.")?,
+    )
+    .await?;
+    page.route_json(
+        format!("**/api/content/records/{id}/relations*"),
+        empty_relations_response(id),
+    )
+    .await?;
+    page.route_json(
+        format!("**/api/content/records/{id}/versions"),
+        ContentDocumentVersionsResponse {
+            record_id: id,
+            current_version: 1,
+            revision: 1,
+            hidden_earlier_versions: false,
+            who_can_open: "Only you can open it.".to_string(),
+            versions: Vec::new(),
+        },
+    )
+    .await?;
+    page.goto(&env.url(&format!("/?document={id}"))).await?;
+    let text = page.locator(".reader-prose").get_by_text("Mix the flour.");
+    text.wait_for().await?;
+
+    let drag = |event: &str| {
+        let script = format!(
+            "(() => {{
+                const data = new DataTransfer();
+                data.items.add(new File(['x'], 'scan.pdf'));
+                document.querySelector('.reader-split').dispatchEvent(new DragEvent('{event}', {{
+                    bubbles: true, cancelable: true, dataTransfer: data,
+                }}));
+                return true;
+            }})()"
+        );
+        let page = &page;
+        async move { page.eval_json(&script).await }
+    };
+    let banner = page.get_by_text("Drop file to attach");
+    drag("dragenter").await?;
+    banner.wait_for().await?;
+    drag("dragleave").await?;
+    banner.wait_for_detached().await?;
+    drag("drop").await?;
+    page.get_by_text("Drop file here to upload.")
+        .wait_for()
+        .await?;
+    let back = page.get_by_role("button", Some(NameMatch::exact("Back to document")));
+    back.click().await?;
+    text.wait_for().await?;
+
+    page.keyboard().press("3").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Link document")))
+        .wait_for()
+        .await?;
+    page.keyboard().press("2").await?;
+    page.get_by_text("At v1. No earlier versions.")
+        .wait_for()
+        .await?;
+    page.keyboard().press("1").await?;
+    text.wait_for().await?;
     page.close().await
 }
