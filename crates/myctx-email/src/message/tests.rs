@@ -15,14 +15,30 @@ fn text_has_no_nul_bytes() -> anyhow::Result<()> {
 }
 
 #[rstest]
-#[case("plain")]
-#[case("html")]
-fn text_stops_before_a_split_character(#[case] kind: &str) -> anyhow::Result<()> {
-    let prefix = "a".repeat(MAX_PARSE_PART_BYTES - 2);
-    let raw = format!("Content-Type: text/{kind}; charset=utf-8\r\n\r\n{prefix}b\u{e9}z");
-    let text = read(&raw)?.text();
-    assert_eq!(text.len(), MAX_PARSE_PART_BYTES - 1);
-    assert!(text.ends_with('b'));
+#[case::plain("Content-Type: text/plain; charset=utf-8\r\n\r\n", "", "")]
+#[case::html(
+    "Content-Type: multipart/alternative; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\n \r\n--B\r\nContent-Type: text/html; charset=utf-8\r\n\r\n",
+    "<b>",
+    "</b>\r\n--B--\r\n"
+)]
+fn text_stops_before_a_split_character(
+    #[case] headers: &str,
+    #[case] markup: &str,
+    #[case] end: &str,
+) -> anyhow::Result<()> {
+    let prefix = "a".repeat(MAX_PARSE_PART_BYTES - markup.len() - 2);
+    let raw = format!("{headers}{markup}{prefix}b\u{e9}z{end}");
+    assert_eq!(read(&raw)?.text(), format!("{prefix}b"));
+    Ok(())
+}
+
+#[test]
+fn each_text_part_has_its_own_limit() -> anyhow::Result<()> {
+    let full = "a".repeat(MAX_PARSE_PART_BYTES);
+    let raw = format!(
+        "Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\n{full}\r\n--B\r\n\r\n{full}b\r\n--B--\r\n"
+    );
+    assert_eq!(read(&raw)?.text(), format!("{full}\n\n{full}"));
     Ok(())
 }
 
