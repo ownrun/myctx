@@ -443,6 +443,9 @@ async fn only_the_ticked_mails_go_to_the_trash_after_a_click() -> Result<()> {
     let send = button(&page, "Move to trash");
     send.wait_for().await?;
     page.get_by_text("Home mail").wait_for().await?;
+    page.get_by_text("Gmail drafts cannot be moved here")
+        .wait_for()
+        .await?;
     page.get_by_text("The sale ended last week.")
         .wait_for()
         .await?;
