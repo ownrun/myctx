@@ -16,6 +16,7 @@ The text of a [sensitive](../sharing.md#sensitive) record and the logins of conn
 | Texts of sensitive notes and descriptions of sensitive files, all versions | Encrypted |
 | Text inside sensitive files | Not saved in the database |
 | Passwords and tokens of [connected accounts](../operations.md#enable-imap-or-paperless-ngx) | Encrypted |
+| A mail waiting for a click to send | The sender, recipients, subject, text, exact message and references to the original are encrypted together. The reason and IDs are readable. Answering removes the message from the request. Earlier backups can still contain it |
 | The list of a [password manager](../using.md#password-manager), and a request that waits for the phone | Encrypted. Pending phone requests are stored in an `UNLOGGED` table and omitted from logical `pg_dump` backups (disk or volume snapshots still include them). The number of items is readable in the log of the connected accounts, and the IDs of the items that an assistant asked for in the log of the account. A secret that an assistant gets is not saved |
 | Titles, tags, prefixes, dates, reasons for changes and notes on links, also of sensitive records | **Readable** in the database and its backups |
 | Texts of ordinary notes and files | **Readable** in the database and its backups |

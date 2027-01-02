@@ -14,6 +14,7 @@ pub mod imports;
 pub mod logins;
 pub mod mail_changes;
 pub mod mail_deletions;
+pub mod mail_sends;
 pub mod originals;
 pub mod passwords;
 pub mod record;

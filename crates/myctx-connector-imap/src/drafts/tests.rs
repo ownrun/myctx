@@ -444,7 +444,7 @@ fn an_id_that_it_cannot_use(#[case] id: &str) -> Result<()> {
         "{names:?}"
     );
     assert!(ready.raw.is_ascii());
-    let long = format!("<{}@example.com>", "a".repeat(MAX_ID_BYTES));
+    let long = format!("<{}@example.com>", "a".repeat(crate::compose::MAX_ID_BYTES));
     let ready = answer(&format!("From: bob@example.com\r\nMessage-ID: {long}"))?;
     assert!(!header_names(&ready.raw)?.contains(&"In-Reply-To".to_owned()));
     Ok(())

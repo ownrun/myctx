@@ -492,7 +492,7 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
         let sql = format!(
             "SELECT jsonb_build_array(
                (SELECT jsonb_agg(to_jsonb(p) - 'assistant_access' - 'changes_explained_at'
-                     - 'requests_since' - 'account_changes_explained_at' - 'login_refused') FROM ingest.{connected_account}s p),
+                     - 'requests_since' - 'account_changes_explained_at' - 'login_refused' - 'mail_setup_id') FROM ingest.{connected_account}s p),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, part, place, updated_at)) FROM ingest.sync_places),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, external_key)) FROM ingest.email_triage),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, action, details) ORDER BY id) FROM ingest.audit_log),
@@ -569,6 +569,13 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
         assert_eq!(keys.copy_proved(), env.keys.copy_proved());
         assert_eq!(stored("connected_account").await?, before);
         opens("connected_account").await?;
+        let sending_disabled: bool = sqlx::query_scalar(
+            "SELECT mail_setup_id IS NULL FROM ingest.connected_accounts WHERE id = $1",
+        )
+        .bind(ConnectedAccountUuid::parse(&mailbox)?.as_uuid())
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+        assert!(sending_disabled);
     }
     // An upgrade restarts the server. Its old connections still know the types that are gone.
     sqlx::query(

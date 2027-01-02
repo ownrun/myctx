@@ -500,6 +500,8 @@ pub enum MailAction {
     Unarchive,
     /// Move to the mailbox trash after the person chose the mails.
     Delete,
+    /// Send the exact message that the person approved.
+    Send,
     /// Save a new mail that nobody has sent.
     Draft,
 }
@@ -509,7 +511,7 @@ impl MailAction {
     pub fn asks_first(self) -> bool {
         match self {
             Self::Archive | Self::Unarchive | Self::Draft => false,
-            Self::Delete => true,
+            Self::Delete | Self::Send => true,
         }
     }
 }

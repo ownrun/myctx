@@ -28,7 +28,9 @@ CREATE TABLE ingest.connected_accounts (
   -- When the person saw that assistants may upload files and ask to move items to the trash.
   account_changes_explained_at timestamptz DEFAULT now(),
   -- Only a change of login lets the worker try again. A person can still ask for a sync.
-  login_refused boolean DEFAULT false NOT NULL
+  login_refused boolean DEFAULT false NOT NULL,
+  -- Only after the owner set up sending. A new setup has a new ID.
+  mail_setup_id uuid CHECK (mail_setup_id IS null OR kind = 'imap')
 );
 CREATE INDEX idx_ingest_connected_accounts_due ON ingest.connected_accounts (next_sync_at NULLS FIRST) WHERE enabled;
 CREATE UNIQUE INDEX uq_ingest_connected_accounts_owner_name ON ingest.connected_accounts (owner_user_id, lower(name));

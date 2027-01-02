@@ -151,6 +151,7 @@ async fn lock(tx: &mut UserTx, action: &AssistantAction) -> Result<(), ServiceEr
         | AssistantAction::LeaveCircle { .. }
         | AssistantAction::SetAssistantAccess { .. }
         | AssistantAction::UseAccount { .. }
+        | AssistantAction::SendMail { .. }
         | AssistantAction::DeleteMail { .. }
         | AssistantAction::DeleteConnectedFile { .. }
         | AssistantAction::ShowPassword(_) => return Ok(()),
@@ -531,7 +532,9 @@ pub(super) async fn run(
             );
             format!("Let {name} use {account}")
         }
-        AssistantAction::DeleteMail { .. } | AssistantAction::DeleteConnectedFile { .. } => {
+        AssistantAction::DeleteMail { .. }
+        | AssistantAction::SendMail { .. }
+        | AssistantAction::DeleteConnectedFile { .. } => {
             return Err(ServiceError::person_required());
         }
         // The console adds which one, because this cannot read what the items are called.
@@ -575,6 +578,7 @@ pub(super) async fn run(
         | AssistantAction::LeaveCircle { .. }
         | AssistantAction::SetAssistantAccess { .. }
         | AssistantAction::UseAccount { .. }
+        | AssistantAction::SendMail { .. }
         | AssistantAction::DeleteMail { .. }
         | AssistantAction::DeleteConnectedFile { .. }
         | AssistantAction::ShowPassword(_) => {}
@@ -676,6 +680,7 @@ fn reason(action: &AssistantAction, sensitive: bool, new_owner: bool) -> &'stati
         AssistantAction::ShowPassword(_) => {
             "It needs you, because an assistant never gets a secret without you."
         }
+        AssistantAction::SendMail { .. } => "Only you can send this mail.",
         AssistantAction::Delete { .. }
         | AssistantAction::DeleteMail { .. }
         | AssistantAction::DeleteConnectedFile { .. } => {

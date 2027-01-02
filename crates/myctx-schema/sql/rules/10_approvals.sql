@@ -62,7 +62,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id AND a.access_revision = q.access_revision)
     AND (q.item_list IS NULL OR EXISTS (
       SELECT FROM ingest.connected_accounts c WHERE c.id = (q.action ->> 'connected_account_id')::uuid
-        AND c.owner_user_id = q.user_id AND c.enabled AND q.account_revision >= c.requests_since))
+        AND c.owner_user_id = q.user_id AND c.enabled AND q.account_revision >= c.requests_since
+        AND (q.action ->> 'do' <> 'send_mail' OR c.mail_setup_id = (q.action ->> 'setup_id')::uuid)))
     AND (q.action ->> 'do' NOT IN ('mark_ordinary', 'delete') OR NOT EXISTS (
       SELECT FROM unnest(q.records, q.revisions) x (id, revision) WHERE NOT EXISTS (
         SELECT FROM context.records r JOIN context.record_members m ON m.record_id = r.id
@@ -346,20 +347,21 @@ BEGIN
   END IF;
   -- What the assistant may never ask for, whoever it is: more than its scopes, level and selection allow with something
   -- ordinary. IF ends at the first THEN outside of parentheses.
-  IF what IN ('delete_mail', 'delete_connected_file') THEN
+  IF what IN ('delete_mail', 'delete_connected_file', 'send_mail') THEN
     IF p_list IS NULL OR p_id IS NULL OR context.my_level('document') < 3
       OR NOT context.may_use_account((p_action ->> 'connected_account_id')::uuid) THEN
-      RAISE EXCEPTION 'This assistant cannot ask to move items to the trash' USING ERRCODE = '42501';
+      RAISE EXCEPTION 'This assistant cannot ask for this account change' USING ERRCODE = '42501';
     END IF;
     PERFORM FROM ingest.connected_accounts c WHERE c.id = (p_action ->> 'connected_account_id')::uuid
       AND c.enabled AND c.account_changes_explained_at IS NOT NULL
-      AND CASE WHEN what = 'delete_mail' THEN c.kind = 'imap' AND c.changes_explained_at IS NOT NULL
+      AND CASE WHEN what IN ('delete_mail', 'send_mail') THEN c.kind = 'imap' AND c.changes_explained_at IS NOT NULL
         ELSE c.kind = 'paperless' END
+      AND (what <> 'send_mail' OR c.mail_setup_id = (p_action ->> 'setup_id')::uuid)
       AND p_revision BETWEEN c.requests_since AND c.updated_at
     FOR NO KEY UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'connected account changed' USING ERRCODE = 'P0002'; END IF;
   END IF;
-  IF (CASE WHEN what IN ('delete_mail', 'delete_connected_file') THEN false
+  IF (CASE WHEN what IN ('delete_mail', 'delete_connected_file', 'send_mail') THEN false
       WHEN what = 'show_password' THEN NOT context.may_use_account((p_action ->> 'connected_account_id')::uuid)
       -- Not for one that is set to Deny, and it needs no question for one that it can use.
       WHEN what = 'use_account' THEN context.my_account_access((p_action ->> 'connected_account_id')::uuid) IS DISTINCT FROM 'ask'
@@ -391,7 +393,8 @@ BEGIN
   END IF;
   SELECT q.* INTO request FROM context.action_requests q
     WHERE q.user_id = uid AND q.agent_id = agent.agent_id AND context.request_open(q)
-      AND context._same_request(context.request_action(q), p_action);
+      -- No message details in a send action. Two messages must never share one approval.
+      AND what <> 'send_mail' AND context._same_request(context.request_action(q), p_action);
   IF NOT FOUND THEN
     IF context._too_many_wait(agent.agent_id) THEN
       RETURN QUERY SELECT 'rate_limited', NULL::timestamptz, NULL::uuid;
@@ -455,6 +458,7 @@ BEGIN
     SELECT unnest(q.records) FROM context.action_requests q
     WHERE q.id = p_request AND q.user_id = uid AND q.action ->> 'do' = 'mark_ordinary')) ORDER BY r.id FOR UPDATE;
   UPDATE context.action_requests q SET
+    item_list = CASE WHEN q.action ->> 'do' <> 'send_mail' THEN q.item_list END,
     done_at = CASE WHEN p_allow THEN clock_timestamp() END,
     denied_at = CASE WHEN NOT p_allow THEN clock_timestamp() END,
     answer_until = clock_timestamp() + interval '1 day'
@@ -525,6 +529,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       WHERE context.my_record_access(k.id) >= 1 ORDER BY k.position)
   FROM context.action_requests q
   WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id() AND q.item_list IS NULL
+    AND q.action ->> 'do' <> 'send_mail'
     AND q.agent_id = nullif(current_setting('myctx.agent_id', true), '') AND q.answer_until > clock_timestamp()
     AND (context.has_scope('context:read') OR context.has_scope('vault:read') AND q.circle IS NULL)
     AND NOT EXISTS (SELECT FROM context.records r WHERE r.id = ANY(q.records)

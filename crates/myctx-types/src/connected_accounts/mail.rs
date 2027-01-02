@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::ZeroizeOnDrop;
 
 use crate::connected_accounts::{ImapFolder, ImapTlsMode, SyncMode};
+use crate::content::RecordText;
 
 /// Mail programs read what follows as encoded text, and would show something else than we do.
 const ENCODED: &str = "=?";
@@ -73,6 +74,22 @@ impl MailSubject {
             && !s.contains(ENCODED);
         allowed.then_some(()).ok_or(MailSubjectError)
     }
+}
+
+/// All the addresses of a new mail, also after resolving the addresses of an answer.
+pub const MAX_MAIL_ADDRESSES: usize = 50;
+
+/// What the owner reads before sending one mail. Only for the owner and the encrypted question.
+/// No Debug because it names the recipients and the subject.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MailPreview {
+    pub from: MailAddress,
+    pub to: Vec<MailAddress>,
+    pub cc: Vec<MailAddress>,
+    pub subject: Option<MailSubject>,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    pub text: RecordText,
 }
 
 /// The settings of one mailbox, without its login. They are saved as JSON, so the names of the fields must stay.

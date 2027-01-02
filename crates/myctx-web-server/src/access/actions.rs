@@ -40,6 +40,7 @@ async fn get_actions(
                     | CallAction::UnarchiveMail
                     | CallAction::DraftMail
                     | CallAction::DeleteMail
+                    | CallAction::SendMail
             )
         })
         .map(|one| one.id)

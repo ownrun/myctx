@@ -195,6 +195,13 @@ non_nil_uuid_type! {
 }
 
 non_nil_uuid_type! {
+    /// One version of the outgoing settings that the owner chose for a mailbox.
+    pub struct MailSetupUuid,
+    error = MailSetupUuidError,
+    field = "mail_setup_id"
+}
+
+non_nil_uuid_type! {
     /// One mail that myctx moved, or wanted to move (`ingest.mail_changes.id`).
     pub struct MailChangeUuid,
     error = MailChangeUuidError,

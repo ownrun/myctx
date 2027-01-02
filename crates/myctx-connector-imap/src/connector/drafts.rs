@@ -5,9 +5,10 @@ use myctx_email::Headers;
 use myctx_types::MailAddress;
 use tokio::time::Instant;
 
+use crate::compose::WrittenMail;
 use crate::connector::thread::thread_message;
 use crate::connector::{MailConnector, folder_of, open, parse_apart, unreadable};
-use crate::drafts::{DraftPlace, ReadyMail, SavedDraft, WrittenMail, write};
+use crate::drafts::{DraftPlace, ReadyMail, SavedDraft, write};
 
 pub struct PreparedDraft {
     /// [`Preview::saved_keys`](myctx_connector_api::Preview::saved_keys) of the mail that it answers.
