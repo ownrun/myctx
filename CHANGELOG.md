@@ -547,6 +547,12 @@ New are the tools `manage_assistant`, `search_passwords` and `get_password`, the
 - **New errors:** a change that only the person can allow fails with `PERSON_REQUIRED`, a link and a `request_id`. After the person answered, the same call with `request_id` returns the result and changes nothing. Without a `request_id`, the person does it on the linked page, and the call is not repeated. After a denial the error is `REQUEST_DENIED`, and with too many open links `TOO_MANY_REQUESTS`. For something archived it is `RECORD_ARCHIVED` instead of `DOCUMENT_ARCHIVED`. For an account that is not [set to **Allow**](docs/permissions.md#use-connected-accounts) for the assistant it is `ACCOUNT_NOT_ALLOWED`, and `manage_assistant` can ask for one that is set to **Ask**, with `use_account`. `orient` lists all accounts with their setting in `access`. `search` has a group with the state `not_allowed` for such an account, and `search_passwords` names it in `not_searched`.
 - `get_password` takes `account_id`, `item_id` and `key` from `search_passwords`, and a `reason`. After the person allowed it, the same call with `request_id` returns the secret, but only once.
 
+### Rust callers of `myctx-types`
+
+For document writes, replace `Tag::normalize_list` with `Tag::normalize_document_tags`. If you need your own limit on submitted tags, check the count before calling `Tag::merge_list`, which counts only distinct names after normalization.
+
+The list `INLINE_PREVIEW_MIMES` and the function `default_extension_for_mime` are private now. Use `is_inline_preview_allowed` to check a type and `sanitize_filename("", mime)` for a fallback attachment name.
+
 ## v0.2.0
 
 Documents and files are now managed the same way. A file has its own readers and can be on several documents, anything can be marked as sensitive, assistants ask once for a whole task, and what you delete goes to a trash first. See [decision 0019](docs/decisions/0019-standalone-files.md).

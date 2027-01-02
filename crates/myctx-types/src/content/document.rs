@@ -267,16 +267,9 @@ impl Tag {
     pub const MAX_CHARS: usize = 64;
     pub const MAX_PER_DOCUMENT: usize = 50;
 
-    /// Normalize document tags using the same limit for all writers.
-    pub fn normalize_document_tags(tags: &[String]) -> Result<Vec<String>, ValidationError> {
-        Self::normalize_list(tags, Self::MAX_PER_DOCUMENT)
-    }
-
     /// Count submitted entries before discarding blank and duplicate tags.
-    pub fn normalize_list(
-        tags: &[String],
-        max_count: usize,
-    ) -> Result<Vec<String>, ValidationError> {
+    pub fn normalize_document_tags(tags: &[String]) -> Result<Vec<String>, ValidationError> {
+        let max_count = Self::MAX_PER_DOCUMENT;
         if tags.len() > max_count {
             return Err(ValidationError::TooManyTags { max_count });
         }
@@ -572,4 +565,45 @@ impl_json_schema_delegate! {
     LinkRelation => String,
     ShortDescription => String,
     AuditReason => String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_document_limit_counts_blank_and_repeated_tags() -> anyhow::Result<()> {
+        assert!(Tag::normalize_document_tags(&[])?.is_empty());
+        let mut tags = vec![" Work ".into(), "work".into(), " ".into(), "HOME".into()];
+        tags.resize(Tag::MAX_PER_DOCUMENT, String::new());
+        assert_eq!(Tag::normalize_document_tags(&tags)?, ["home", "work"]);
+
+        tags.push("work".into());
+        assert_eq!(
+            Tag::normalize_document_tags(&tags),
+            Err(ValidationError::TooManyTags {
+                max_count: Tag::MAX_PER_DOCUMENT
+            })
+        );
+        assert_eq!(
+            Tag::normalize_document_tags(&["bad\ntag".into()]),
+            Err(ValidationError::Tag(TagError::ControlCharacters))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn merging_counts_only_distinct_normalized_tags() -> anyhow::Result<()> {
+        let tags = [" Work ", "work", " ", "HOME"];
+        assert_eq!(Tag::merge_list(tags, 2)?, ["home", "work"]);
+        assert_eq!(
+            Tag::merge_list(tags, 1),
+            Err(ValidationError::TooManyTags { max_count: 1 })
+        );
+        assert_eq!(
+            Tag::merge_list(["home", "bad\ntag"], 1),
+            Err(ValidationError::Tag(TagError::ControlCharacters))
+        );
+        Ok(())
+    }
 }
