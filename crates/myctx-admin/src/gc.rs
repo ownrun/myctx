@@ -160,10 +160,7 @@ async fn open_stores(args: &GcBlobsArgs) -> Result<(DatabaseUrl, OpenedGc)> {
     let store = args
         .store
         .as_ref()
-        .map(|raw| {
-            StoreName::parse_strict(raw)
-                .map_err(|e| anyhow::anyhow!("invalid --store {raw:?}: {e}"))
-        })
+        .map(|raw| StoreName::parse_strict(raw).context("invalid --store"))
         .transpose()?;
     let grace_period = args
         .grace_hours

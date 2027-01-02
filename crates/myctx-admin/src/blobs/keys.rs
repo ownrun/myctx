@@ -141,8 +141,7 @@ struct KeysRewrapTarget {
 pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
     // Only text for config.toml goes to stdout.
     let mut notes = std::io::stderr();
-    let store_name = StoreName::parse_strict(&args.store)
-        .map_err(|e| anyhow::anyhow!("invalid --store {:?}: {e}", args.store))?;
+    let store_name = StoreName::parse_strict(&args.store).context("invalid --store")?;
     match args.action {
         KeysAction::Init {
             identity,

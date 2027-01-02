@@ -383,10 +383,8 @@ pub async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
         !args.no_verify,
         "--no-verify is no longer supported. Each copy must be read back before changing its address"
     );
-    let from_store = StoreName::parse_strict(&args.from)
-        .map_err(|e| anyhow::anyhow!("invalid --from {:?}: {e}", args.from))?;
-    let to_store = StoreName::parse_strict(&args.to)
-        .map_err(|e| anyhow::anyhow!("invalid --to {:?}: {e}", args.to))?;
+    let from_store = StoreName::parse_strict(&args.from).context("invalid --from")?;
+    let to_store = StoreName::parse_strict(&args.to).context("invalid --to")?;
     let url = resolve_owner_database_url()?;
 
     let verify_opt = if args.verify {

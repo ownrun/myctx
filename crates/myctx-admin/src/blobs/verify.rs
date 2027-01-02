@@ -320,8 +320,7 @@ pub async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
     let db_url = resolve_owner_database_url()?;
 
     if let Some(ref raw_store) = args.target.store {
-        let store_name = StoreName::parse_strict(raw_store)
-            .map_err(|e| anyhow::anyhow!("invalid --store {raw_store:?}: {e}"))?;
+        let store_name = StoreName::parse_strict(raw_store).context("invalid --store")?;
         let (mut bundle, original) = Config::load_encrypted_store_with_database(&store_name, true)?;
         check_store_database(&db_url, original.as_ref()).await?;
         let identities = bundle.identities.take().with_context(|| {
