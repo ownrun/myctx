@@ -854,6 +854,52 @@ async fn a_save_does_not_hold_a_job_while_it_waits_for_the_quota() -> Result<()>
     .await
 }
 
+// Whoever replaces a piece of a text waits for the approval after this lock. Other saves must not wait for that.
+#[tokio::test]
+async fn a_lock_to_edit_holds_the_record_but_not_the_quota() -> Result<()> {
+    const SAVE: &str = "SELECT context.save_record(id, revision, NULL, NULL, p_body => 'New')
+         FROM context.records WHERE title = $1";
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_request", ana).await?;
+        tx.execute("SELECT context.add_record('document', 'ana', t) FROM unnest('{Garage,Other}'::text[]) t")
+            .await?;
+        tx.commit().await?;
+
+        let mut edit = begin_role_tx(&db.admin, "myctx_request", ana).await?;
+        edit.execute(
+            "SELECT context.lock_to_edit(id, revision) FROM context.records WHERE title = 'Garage'",
+        )
+        .await?;
+        // The version comes before the approval in the order of locks, so it must be locked already.
+        let version = db
+            .admin
+            .execute(
+                "SELECT FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+                 WHERE r.title = 'Garage' FOR NO KEY UPDATE OF v NOWAIT",
+            )
+            .await;
+        assert!(
+            matches!(&version, Err(sqlx::Error::Database(err)) if err.code().as_deref() == Some("55P03")),
+            "{version:?}"
+        );
+        let mut other = begin_role_tx(&db.admin, "myctx_request", ana).await?;
+        other.execute("SET LOCAL lock_timeout = '2s'").await?;
+        sqlx::query(SAVE).bind("Other").execute(&mut *other).await?;
+        other.commit().await?;
+        let mut same = begin_role_tx(&db.admin, "myctx_request", ana).await?;
+        same.execute("SET LOCAL lock_timeout = '100ms'").await?;
+        let refused = sqlx::query(SAVE).bind("Garage").execute(&mut *same).await;
+        assert!(
+            matches!(&refused, Err(sqlx::Error::Database(err)) if err.code().as_deref() == Some("55P03")),
+            "{refused:?}"
+        );
+        Ok(())
+    })
+    .await
+}
+
 // The policies let a move that waited see the circle as it was before the wait.
 #[tokio::test]
 async fn a_document_cannot_move_to_a_circle_that_was_just_archived() -> Result<()> {

@@ -153,6 +153,7 @@ BEGIN
       format('SELECT context.add_record(''file'', ''n_mom'', ''new.txt'', p_mime => ''text/plain'', p_checksum => %L)', sha)),
     ('context.save_record(uuid,integer,timestamp with time zone,timestamp with time zone,text,text,text[],text,text[],bytea)',
       format('SELECT context.save_record(%L, 1, NULL, NULL, ''other.txt'')', file)),
+    ('context.lock_to_edit(uuid,integer)', format('SELECT context.lock_to_edit(%L, 1)', file)),
     ('context.replace_file(uuid,integer,text,text,text,text,uuid)',
       format('SELECT context.replace_file(%L, 1, ''text/plain'', %L)', file, sha)),
     ('context.restore_version(uuid,integer,uuid)',

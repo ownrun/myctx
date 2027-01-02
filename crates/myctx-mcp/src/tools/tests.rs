@@ -263,6 +263,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             prefix: None,
             title: Some("Note".to_string()),
             text: None,
+            edits: None,
             tags: None,
             search_aliases: None,
             external_key: None,

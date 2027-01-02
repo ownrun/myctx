@@ -8,8 +8,9 @@
 //!   what happens outside of MCP. Only two have no noun: `orient` has the summary of the session, and `search` looks in
 //!   several places.
 //! - The old name of a tool, action or input goes to `old_names.rs`, so that a call with it is refused and says the new one.
-//! - A schema is flat, with primitive fields and inline enums. It describes results and safe defaults. If a limit is a
-//!   setting, no text has its value. A tool that needs a setting is only there when it is set.
+//! - A schema is flat, with primitive fields and inline enums. Only `edits` of `save_record` is a list of objects, because
+//!   each old piece must stay with its new one. A schema describes results and safe defaults. If a limit is a setting, no
+//!   text has its value. A tool that needs a setting is only there when it is set.
 //! - Documents and files are equal, and an attachment is only a link. An action takes one flat list of `ids`, and all of
 //!   them change or none.
 //! - `expected_revision` is required to save a record by ID, to replace a file and to go back to a version. No other

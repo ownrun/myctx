@@ -39,7 +39,11 @@ pub fn without_noise(text: String) -> String {
     if !text.contains(is_invisible) {
         return text;
     }
-    text.split_inclusive('\n').map(line_without_noise).collect()
+    // Line by line into one buffer, because a text can be long. It only gets shorter, so the buffer never grows.
+    let mut quiet = String::with_capacity(text.len());
+    text.split_inclusive('\n')
+        .for_each(|line| quiet.extend(line_without_noise(line)));
+    quiet
 }
 
 /// Takes out the noise, and puts U+FFFD in the place of each other character that hides something.
@@ -47,21 +51,34 @@ pub fn mark_hidden(text: &str) -> String {
     if !text.contains(is_invisible) {
         return text.to_owned();
     }
-    text.split_inclusive('\n')
-        .flat_map(|line| Line::new(&line_without_noise(line)).marked())
-        .collect()
+    let mut marked = String::with_capacity(text.len());
+    text.split_inclusive('\n').for_each(|line| {
+        if line.contains(is_invisible) {
+            marked.extend(marked_line(line));
+        } else {
+            marked.push_str(line);
+        }
+    });
+    marked
 }
 
 /// The first character that [`mark_hidden`] would change, and its place in the text, counted from 1.
 pub fn first_hidden(text: &str) -> Option<(usize, char)> {
-    if !text.contains(is_invisible) {
-        return None;
-    }
-    let marked = mark_hidden(text);
-    let mut shown = marked.chars();
-    (1..)
-        .zip(text.chars())
-        .find(|(_, ch)| shown.next() != Some(*ch))
+    // A line never changes what the next one may have, so only one of them is copied at a time.
+    let mut before = 0;
+    text.split_inclusive('\n').find_map(|line| {
+        if line.contains(is_invisible) {
+            let mut shown = marked_line(line).into_iter();
+            let hidden = (before + 1..)
+                .zip(line.chars())
+                .find(|(_, ch)| shown.next() != Some(*ch));
+            if hidden.is_some() {
+                return hidden;
+            }
+        }
+        before += line.chars().count();
+        None
+    })
 }
 
 /// Whether nobody sees the character itself. It can still have a use, such as one that joins two emoji.
@@ -75,26 +92,28 @@ pub fn is_invisible(ch: char) -> bool {
     }
 }
 
-fn line_without_noise(line: &str) -> String {
+fn marked_line(line: &str) -> Vec<char> {
+    Line::new(&line_without_noise(line).collect::<String>()).marked()
+}
+
+fn line_without_noise(line: &str) -> impl Iterator<Item = char> {
     let right_to_left = line.contains(is_right_to_left);
     let mut before = None;
-    line.chars()
-        .filter(|&ch| {
-            let noise = match ch {
-                '\u{AD}' | '\u{2060}' | '\u{FEFF}' => true,
-                '\u{200B}' => !before.is_some_and(writes_without_spaces),
-                '\u{200C}' | '\u{200D}' => before.is_none_or(char::is_whitespace),
-                '\u{200E}' | '\u{202A}' | '\u{202C}' | '\u{2066}' | '\u{2068}' | '\u{2069}' => {
-                    !right_to_left
-                }
-                _ => false,
-            };
-            if !noise {
-                before = Some(ch);
+    line.chars().filter(move |&ch| {
+        let noise = match ch {
+            '\u{AD}' | '\u{2060}' | '\u{FEFF}' => true,
+            '\u{200B}' => !before.is_some_and(writes_without_spaces),
+            '\u{200C}' | '\u{200D}' => before.is_none_or(char::is_whitespace),
+            '\u{200E}' | '\u{202A}' | '\u{202C}' | '\u{2066}' | '\u{2068}' | '\u{2069}' => {
+                !right_to_left
             }
-            !noise
-        })
-        .collect()
+            _ => false,
+        };
+        if !noise {
+            before = Some(ch);
+        }
+        !noise
+    })
 }
 
 struct Line {
@@ -565,6 +584,28 @@ mod tests {
     ))]
     fn a_long_line_is_read_only_once(#[case] text: String) {
         assert_eq!(mark_hidden(&text).chars().count(), text.chars().count());
+    }
+
+    // As long as a big export. Each line has noise, a character with a use, and nothing to mark.
+    #[test]
+    fn a_long_text_is_cleaned_line_by_line() {
+        const LINES: usize = 400_000;
+        let text =
+            "| Bro\u{AD}t | \u{E01}\u{200B}\u{E02} | \u{2764}\u{FE0F} | 3.20 |\n".repeat(LINES);
+        let expected =
+            "| Brot | \u{E01}\u{200B}\u{E02} | \u{2764}\u{FE0F} | 3.20 |\n".repeat(LINES);
+        assert!(text.len() > 15_000_000);
+        let most = text.len();
+        assert!(mark_hidden(&text) == expected);
+        let quiet = without_noise(text);
+        assert!(quiet == expected);
+        assert!(quiet.capacity() <= most, "the buffer grew");
+        assert_eq!(first_hidden(&quiet), None);
+        let hidden = format!("{quiet}ab\u{202E}c\n");
+        assert_eq!(
+            first_hidden(&hidden),
+            Some((quiet.chars().count() + 3, '\u{202E}'))
+        );
     }
 
     const PIECES: &[&str] = &[

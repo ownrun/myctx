@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
+use myctx_config::ExternalScope;
 use myctx_database::Database;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, assert_no_store_headers, json_arr, json_str,
@@ -160,6 +161,370 @@ pub async fn a_long_text(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+fn replace(id: RecordUuid, revision: i32, old: &str, new: &str) -> Value {
+    json!({ "id": id, "expected_revision": revision, "edits": [{ "old_text": old, "new_text": new }], "reason": "test" })
+}
+
+/// Two assistants change different parts of the version that both have read. The second one has to read again.
+async fn only_one_wins(env: &TestServer, jwt: &str, edits: [Value; 2]) -> Result<()> {
+    let [first, second] = edits;
+    let results = tokio::try_join!(
+        env.call_tool(jwt, "save_record", first),
+        env.call_tool(jwt, "save_record", second),
+    )?;
+    let (won, lost) = match (results.0, results.1) {
+        ((false, won, _), (true, lost, _)) | ((true, lost, _), (false, won, _)) => (won, lost),
+        both => anyhow::bail!("not exactly one was saved: {both:?}"),
+    };
+    assert_eq!(won["outcome"], "updated", "{won}");
+    assert_eq!(lost["error"]["code"], "VERSION_CONFLICT", "{lost}");
+    Ok(())
+}
+
+/// An assistant adds a row to a long table without sending all of it.
+pub async fn a_part_of_a_long_text(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let rows = |numbers: std::ops::Range<u32>| -> String {
+        numbers
+            .map(|n| format!("| {n} | K\u{e4}se \u{5bb6} | {} |  \r\n", n * 7))
+            .collect()
+    };
+    let text = format!("| No | What | Price |\n|---|---|---|\n{}", rows(0..3_000));
+    assert!(text.chars().count() > 70_000);
+    let create = json!({ "title": "Prices", "text": text, "reason": "test" });
+    let saved = env.tool_ok(&jwt, "save_record", create).await?;
+    let id: RecordUuid = json_str(&saved, "id")?.parse()?;
+    let path = format!("/api/content/records/{id}");
+    // The console shows a long text in parts.
+    let stored = async || -> Result<String> {
+        let stored =
+            sqlx::query_scalar("SELECT body::text FROM context.record_texts WHERE record_id = $1");
+        Ok(stored
+            .bind(id.as_uuid())
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?)
+    };
+    let before = alice.get_json(&path).await?;
+
+    // Nothing of a refused call is saved, also not the title.
+    let last = "| 2999 | K\u{e4}se \u{5bb6} | 20993 |  \r\n";
+    let with = |field: &str, value: Value| {
+        let mut save = replace(id, 1, last, "new");
+        save["title"] = json!("Other name");
+        save[field] = value;
+        save
+    };
+    let edit = |old: &str, new: &str| {
+        let edits = [("| 1 |", "| - |"), (old, new)];
+        with(
+            "edits",
+            edits
+                .map(|(old, new)| json!({ "old_text": old, "new_text": new }))
+                .into(),
+        )
+    };
+    let many = with(
+        "edits",
+        json!(vec![json!({ "old_text": last, "new_text": "new" }); 51]),
+    );
+    let mut by_key = with("external_key", json!("prices"));
+    by_key["id"].take();
+    by_key["expected_revision"].take();
+    let refused = [
+        (
+            edit("| 3000 |", "new"),
+            "`old_text` of edit 2 is not in the current",
+        ),
+        (edit("K\u{e4}se", "new"), "more than once"),
+        (edit("| 1 | K", "new"), "Edits 1 and 2"),
+        (edit("", "new"), "`old_text` of edit 2 is empty"),
+        (edit(last, "a\0b"), "`new_text` of edit 2"),
+        (
+            edit(last, "a\u{202e}b"),
+            "`new_text` of edit 2 has the character U+202E",
+        ),
+        (many, "1 to 50 `edits`, not 51"),
+        (with("edits", json!([])), "1 to 50 `edits`, not 0"),
+        (with("text", json!("All")), "not both"),
+        (by_key, "existing `id`"),
+        (
+            with("expected_revision", Value::Null),
+            "`expected_revision` is required",
+        ),
+        (with("title", json!("n".repeat(1024))), ""),
+    ];
+    for (save, why) in refused {
+        let refused = env
+            .tool_err(&jwt, "save_record", save, "INVALID_INPUT")
+            .await?;
+        assert!(
+            json_str(&refused["error"], "message")?.contains(why),
+            "{refused}"
+        );
+    }
+    let bob = env.bob_jwt()?;
+    let edit = with("expected_revision", json!(1));
+    env.tool_err(&bob, "save_record", edit.clone(), "NOT_FOUND")
+        .await?;
+    share(&alice, id, &env.bob_role, "read").await?;
+    env.tool_err(&bob, "save_record", edit, "WRITE_ACCESS_DENIED")
+        .await?;
+    let newer = with("expected_revision", json!(2));
+    env.tool_err(&jwt, "save_record", newer, "VERSION_CONFLICT")
+        .await?;
+    let same = env
+        .tool_ok(&jwt, "save_record", replace(id, 1, last, last))
+        .await?;
+    assert_eq!(
+        (&same["outcome"], &same["version"], &same["revision"]),
+        (&json!("unchanged"), &json!(1), &json!(1))
+    );
+    let after = alice.get_json(&path).await?;
+    assert_eq!(
+        (&after["title"], &after["version"], &after["revision"]),
+        (&before["title"], &before["version"], &before["revision"])
+    );
+    assert!(stored().await? == text, "a refused call changed the text");
+
+    // Everything else stays as it was, byte for byte.
+    let row = "| 3000 | lighthouse | 1 |\n";
+    let mut add = replace(id, 1, last, &format!("{last}{row}"));
+    add["tags"] = json!(["shop"]);
+    let saved = env.tool_ok(&jwt, "save_record", add).await?;
+    assert_eq!(
+        (&saved["outcome"], &saved["version"], &saved["tags"]),
+        (&json!("updated"), &json!(2), &json!(["shop"]))
+    );
+    assert!(
+        stored().await? == format!("{text}{row}"),
+        "more than the row changed"
+    );
+    let found = env
+        .search_records(&jwt, json!({ "query": "lighthouse" }))
+        .await?;
+    assert_eq!(json_arr(&found, "records")?[0]["id"], json!(id));
+    // An edit at the old revision must fail even if the piece is there.
+    let stale = env
+        .tool_err(
+            &jwt,
+            "save_record",
+            replace(id, 1, row, ""),
+            "VERSION_CONFLICT",
+        )
+        .await?;
+    assert_eq!(stale["error"]["details"]["expected_revision"], 1);
+    assert_eq!(stale["error"]["details"]["current_revision"], 2);
+    let remove = replace(id, 2, row, "");
+    env.tool_ok(&jwt, "save_record", remove).await?;
+    assert!(stored().await? == text, "more than the row went away");
+
+    // Several edits make one version.
+    let mut several = replace(id, 3, last, "");
+    several["edits"] = json!([
+        { "old_text": last, "new_text": "" },
+        { "old_text": "| No |", "new_text": "| Number |" },
+    ]);
+    let saved = env.tool_ok(&jwt, "save_record", several).await?;
+    assert_eq!(
+        (&saved["version"], &saved["revision"]),
+        (&json!(4), &json!(4))
+    );
+    let expected = text.replacen("| No |", "| Number |", 1).replace(last, "");
+    assert!(stored().await? == expected, "not exactly the two edits");
+
+    let edits = ["| 1 |", "| 2 |"].map(|old| replace(id, 4, old, "| - |"));
+    only_one_wins(env, &jwt, edits).await?;
+    assert_eq!(alice.get_json(&path).await?["revision"], 5);
+
+    // The text of a file is its description, and it needs only the right to write files.
+    let file = add_file(env, "lease.pdf", "application/pdf", false).await?;
+    let files_only =
+        env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read vault:read vault:write")?;
+    let describe = json!({
+        "id": file, "expected_revision": 1, "text": "Signed by\u{a0}Alice", "reason": "test"
+    });
+    env.tool_ok(&files_only, "save_record", describe).await?;
+    env.tool_ok(
+        &files_only,
+        "save_record",
+        replace(file, 2, "by Alice", "by both"),
+    )
+    .await?;
+    let shown = alice
+        .get_json(&format!("/api/content/records/{file}?text_of=description"))
+        .await?;
+    // Some models get a special space as an ordinary one. It stays as it was.
+    assert_eq!(shown["text"], "Signed by\u{a0}both");
+
+    // Below the level Edit it needs an approval, also if it can read the text.
+    set_level(&alice, "read").await?;
+    let edit = replace(file, 3, "both", "all");
+    env.tool_err(&jwt, "save_record", edit.clone(), "APPROVAL_REQUIRED")
+        .await?;
+    let ask = json!({ "edit_ids": [file], "reason": "test" });
+    let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    env.tool_ok(&jwt, "save_record", edit).await?;
+    Ok(())
+}
+
+/// What an assistant hears about a piece of a sensitive text says something about that text. So it needs an approval to
+/// edit, and each answer is logged as a read.
+pub async fn a_part_of_a_sensitive_text(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let note = json!({
+        "title": "Bank login", "text": "PIN marigold, old PIN snapdragon", "sensitive": true, "reason": "test"
+    });
+    let saved = env.tool_ok(&jwt, "save_record", note).await?;
+    let id: RecordUuid = json_str(&saved, "id")?.parse()?;
+    let reads = async || -> Result<usize> {
+        let reads = alice
+            .get_json(&format!("/api/content/records/{id}/reads"))
+            .await?;
+        let by_assistants = reads.as_array().context("reads")?.iter();
+        Ok(by_assistants
+            .filter(|read| read["reader"]["agent"].is_string())
+            .count())
+    };
+    let refuse = async |save: Value, code: &str| -> Result<Value> {
+        let refused = env.tool_err(&jwt, "save_record", save, code).await?;
+        let said = refused.to_string();
+        assert!(
+            ["marigold", "snapdragon", "tulip"]
+                .iter()
+                .all(|word| !said.contains(word)),
+            "{refused}"
+        );
+        Ok(refused)
+    };
+
+    // A wrong input is refused before anybody has to allow something.
+    for wrong in ["", "\u{ad}", "\u{200b}PIN"] {
+        refuse(replace(id, 1, wrong, "tulip"), "INVALID_INPUT").await?;
+    }
+    // A piece that is there and one that is not get the same answer until the person allows an edit.
+    for list in ["read_ids", "edit_ids"] {
+        let there = refuse(replace(id, 1, "marigold", "tulip"), "APPROVAL_REQUIRED").await?;
+        let missing = refuse(replace(id, 1, "tulip", "marigold"), "APPROVAL_REQUIRED").await?;
+        assert_eq!(there, missing);
+        assert_eq!(reads().await?, 0);
+        let mut ask = json!({ "reason": "renew the card" });
+        ask[list] = json!([id]);
+        let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+        alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    }
+
+    // Another revision says nothing about the text, so nobody read it.
+    refuse(replace(id, 7, "marigold", "tulip"), "VERSION_CONFLICT").await?;
+    assert_eq!(reads().await?, 0);
+    // The last ones fail after the piece was found.
+    let mut long_title = replace(id, 1, "marigold", "tulip");
+    long_title["title"] = json!("n".repeat(1024));
+    let mut aliases = replace(id, 1, "marigold", "tulip");
+    aliases["search_aliases"] = json!(["money"]);
+    let mut missing = replace(id, 1, "tulip", "marigold");
+    missing["title"] = json!("Other name");
+    let refused = [missing, replace(id, 1, "PIN", "tulip"), long_title, aliases];
+    for (save, logged) in refused.into_iter().zip(1..) {
+        refuse(save, "INVALID_INPUT").await?;
+        assert_eq!(reads().await?, logged);
+    }
+    // This one fails after the text was saved, so the save is taken back too.
+    let other = json!({ "title": "Other", "external_key": "bank", "reason": "test" });
+    env.tool_ok(&jwt, "save_record", other).await?;
+    let mut key = replace(id, 1, "marigold", "tulip");
+    key["external_key"] = json!("bank");
+    refuse(key, "EXTERNAL_KEY_CONFLICT").await?;
+    assert_eq!(reads().await?, 5);
+    let path = format!("/api/content/records/{id}");
+    let shown = alice.get_json(&path).await?;
+    assert_eq!(
+        (&shown["text"], &shown["title"], &shown["revision"]),
+        (
+            &json!("PIN marigold, old PIN snapdragon"),
+            &json!("Bank login"),
+            &json!(1)
+        )
+    );
+
+    let saved = env
+        .tool_ok(&jwt, "save_record", replace(id, 1, "marigold", "tulip"))
+        .await?;
+    assert_eq!(saved["earlier_versions_kept"], true, "{saved}");
+    assert!(!saved.to_string().contains("tulip"), "{saved}");
+    assert_eq!(reads().await?, 6);
+    let same = env
+        .tool_ok(&jwt, "save_record", replace(id, 2, "tulip", "tulip"))
+        .await?;
+    assert_eq!(same["outcome"], "unchanged", "{same}");
+    assert_eq!(reads().await?, 7);
+    let shown = alice.get_json(&path).await?;
+    assert_eq!(
+        (&shown["text"], &shown["version"]),
+        (&json!("PIN tulip, old PIN snapdragon"), &json!(2))
+    );
+
+    // Below the level Edit, only the approval lets the assistant lock the record.
+    set_level(&alice, "find").await?;
+    let edits = ["tulip", "snapdragon"].map(|old| replace(id, 2, old, "gone"));
+    only_one_wins(env, &jwt, edits).await?;
+    assert_eq!(alice.get_json(&path).await?["version"], 3);
+    assert_eq!(reads().await?, 8);
+
+    // Ending the approval takes effect even for another edit by the same assistant.
+    let agents = alice.get_json("/api/agents").await?;
+    let grant = format!("/api/agents/{}/approvals/{id}", json_str(&agents[0], "id")?);
+    alice.delete_json(&grant, None, StatusCode::OK).await?;
+    let ended = refuse(replace(id, 3, "PIN", "tulip"), "APPROVAL_REQUIRED").await?;
+    assert_eq!(ended["error"]["details"]["level"], "edit");
+    assert_eq!(reads().await?, 8);
+    assert_eq!(alice.get_json(&path).await?["revision"], 3);
+    for word in ["marigold", "snapdragon", "tulip"] {
+        assert_eq!(tables_with(env, word).await?, [""; 0], "{word}");
+    }
+    Ok(())
+}
+
+/// File scopes alone suffice. A partial edit opens only the description and seals the result again.
+pub async fn a_part_of_a_sensitive_file_description(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let id = add_file(env, "notes.txt", "text/plain", true).await?;
+    let path = format!("/api/content/records/{id}");
+    let initial = json!({"expected_revision": 1, "text": "Bring marigolds"});
+    alice
+        .req_status(Method::PATCH, &path, Some(initial), StatusCode::OK)
+        .await?;
+
+    let mut config = (*env.config).clone();
+    config.auth.external_as.required_scopes = vec![ExternalScope::try_new("vault:read")?];
+    let config = Arc::new(config);
+    let jwt = env.mint_jwt_with_scopes("rauthy-sub-alice", "vault:read vault:write")?;
+    let call =
+        async |tool: &str, args: Value| env.tool_on_replica(config.clone(), &jwt, tool, args).await;
+    let edit = replace(id, 2, "marigolds", "daffodils");
+    let denied = call("save_record", edit.clone()).await?;
+    assert_eq!(denied["error"]["code"], "APPROVAL_REQUIRED");
+    let ask = json!({"edit_ids": [id], "reason": "Update the list"});
+    let asked = call("create_approval_link", ask).await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+
+    let saved = call("save_record", edit).await?;
+    assert_eq!(saved["revision"], 3);
+    assert!(!saved.to_string().contains("daffodils"));
+    let read = call("get_record", json!({"id": id, "text_of": "description"})).await?;
+    assert_eq!(read["text"], "Bring daffodils");
+    let intact: bool = sqlx::query_scalar(
+        "SELECT count(*) = 3 AND count(DISTINCT checksum) = 1 AND bool_and(body = '' AND sealed IS NOT NULL)
+         FROM context.record_versions WHERE record_id = $1",
+    )
+    .bind(id.as_uuid())
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert!(intact, "expected three sealed versions of the same file");
+    assert_eq!(tables_with(env, "daffodils").await?, [""; 0]);
+    Ok(())
+}
+
 /// Who may change an ordinary document and an ordinary file, and how each refusal is told.
 pub async fn who_may_save(env: &TestServer) -> Result<()> {
     let (alice, bob) = (env.alice_web().await?, env.bob_jwt()?);
@@ -188,6 +553,11 @@ pub async fn who_may_save(env: &TestServer) -> Result<()> {
         let refused = save(&weak, 1, "INSUFFICIENT_SCOPE").await?;
         let needed = &refused["error"]["details"]["required_scopes"];
         assert!(json_arr(&json!({ "s": needed }), "s")?.contains(&json!(missing)));
+        let edit = replace(id, 1, "absent", "new");
+        let refused_edit = env
+            .tool_err(&weak, "save_record", edit, "INSUFFICIENT_SCOPE")
+            .await?;
+        assert_eq!(&refused_edit["error"]["details"]["required_scopes"], needed);
         save(&bob, 9, "VERSION_CONFLICT").await?;
 
         let saved = env.tool_ok(&bob, "save_record", new_title(id, 1)).await?;

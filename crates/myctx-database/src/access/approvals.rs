@@ -208,7 +208,8 @@ impl SealedApprovedRecord {
 }
 
 /// Read a record with an approval that is in force, and log it. It needs a transaction that can write, and locks the
-/// approval, so call it after a save. With an approval, a version that is not there is `NOT_FOUND`.
+/// approval, so call it after a save or `context.lock_to_edit`. With an approval, a version that is not there is
+/// `NOT_FOUND`.
 pub(crate) async fn read_approved(
     tx: &mut UserTx,
     id: RecordUuid,

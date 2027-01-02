@@ -188,6 +188,7 @@ A credit card has several secrets, and each needs this. If the password manager 
 | --- | --- | --- | --- |
 | `reason` | Yes | text | Why. |
 | `clear_fields` | - | list of `starts_on`, `ends_on`, `external_key`, `prefix` | Update only. |
+| `edits` | - | list of `old_text` and `new_text` | With `id` and `expected_revision`, instead of `text`. Each `old_text` must occur exactly once in the current text. An empty `new_text` deletes it. |
 | `ends_on` | - | text | As `starts_on`, such as when a passport expires. |
 | `expected_revision` | - | number | Needed with `id`: the revision that was read. If somebody changed the record since, the call is refused. |
 | `external_key` | - | text | Your upsert slug, while it is in `space`. |
@@ -198,8 +199,18 @@ A credit card has several secrets, and each needs this. If the password manager 
 | `space` | - | text | Create only (default personal). |
 | `starts_on` | - | text | `YYYY-MM-DD` or RFC 3339. |
 | `tags` | - | list of texts | Lowercase. |
-| `text` | - | text | All of the Markdown, not only a part. For a file, its description or what it says. |
+| `text` | - | text | Replaces all Markdown. For a file, its description or what it says. |
 | `title` | - | text | Title or file name. Needed without `id`. |
+
+To change parts of a text, read it with `get_record` first. For a file, read `text_of: "description"`. The file itself stays as it is.
+Send 1 to 50 edits. For example, `"edits": [{"old_text": "Tea 2", "new_text": "Tea 4"}, {"old_text": "Milk 3", "new_text": ""}]` changes the price of tea and removes the milk entry.
+
+All pieces refer to the text before the save. They cannot overlap. Copy the spaces, case, punctuation and line breaks.
+The server also recognizes special spaces as spaces, separate accents as part of a letter, and pieces copied without soft hyphens or zero-width spaces.
+A missing or ambiguous piece gives `INVALID_INPUT`. Send a longer piece if it occurs twice. On `VERSION_CONFLICT`, read the record again.
+As in every save, invisible characters without a use are taken out of the whole text.
+Those with a use stay next to a replaced piece, such as a word break in Thai.
+A change makes one version. A refusal saves none of the changes, including other fields. An approved read [still counts](permissions.md#audit-logs).
 
 **Rights:** `context:write`. For a file, `vault:write` is enough.
 
