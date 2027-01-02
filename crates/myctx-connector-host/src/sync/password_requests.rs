@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::accounts::ConnectedAccountRecord;
 use crate::error::ConnectedAccountError;
 use crate::sync::ConnectedAccountSyncEngine;
+use crate::sync::mail_deletions::AskedMailDelete;
 use crate::sync::passwords::{ListedSecret, SavedPasswordList};
 
 /// What the console shows while the phone asks.
@@ -65,6 +66,7 @@ const ITEM_CHANGED: &str =
 pub enum OpenRequest {
     Change(Request),
     Secret(Request, Box<ListedSecret>),
+    DeleteMail(Request, Box<AskedMailDelete>),
     /// It is about a secret that an assistant cannot get any more, so the person can only deny it.
     SecretGone(Request),
 }
@@ -79,6 +81,17 @@ pub async fn open_request(
     let Some(mut request) = changes::open_request(database, caller, id).await? else {
         return Ok(None);
     };
+    if matches!(request.action, AssistantAction::DeleteMail { .. }) {
+        let list = match sync {
+            Some(sync) => sync.mail_delete_view(caller, id).await?,
+            None => None,
+        };
+        request.change = None;
+        return Ok(Some(match list {
+            Some(list) => OpenRequest::DeleteMail(request, Box::new(list)),
+            None => OpenRequest::Change(request),
+        }));
+    }
     let AssistantAction::ShowPassword(asked) = &request.action else {
         return Ok(Some(OpenRequest::Change(request)));
     };

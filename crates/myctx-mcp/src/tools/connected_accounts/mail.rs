@@ -1,24 +1,29 @@
-use myctx_connector_host::sync::{DraftFor, NewDraft, ThreadMail, ThreadOutcome, account_of_item};
+use myctx_connector_host::sync::{
+    ChangedMail, DraftFor, MailDelete, MailDeleteResult, NewDraft, ThreadMail, ThreadOutcome,
+    account_of_item,
+};
 use myctx_connector_host::{
     ConnectedAccountError, Connections, EmailFeedHit, EmailThreadMember, Preview,
 };
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use myctx_types::{
-    ConnectedAccountItem, ConnectorKind, MailAddress, MailSubject, RecordText, SpaceName,
+    AuditReason, ConnectedAccountItem, ConnectorKind, MailAddress, MailSubject, MoveAction,
+    RecordText, SpaceName,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
 use crate::schema::connected_accounts::{
     EmailAttachmentSummary, EmailSearchThreadMember, GetThreadOutput, MailHit, MailItem,
-    ManageMailInput, ManageMailOutput, ManageMailResult, SaveMailDraftInput, SaveMailDraftOutput,
-    ThreadMessage, ThreadMessageWithoutText,
+    MailResult, ManageMailInput, ManageMailOutput, ManageMailResult, SaveMailDraftInput,
+    SaveMailDraftOutput, ThreadMessage, ThreadMessageWithoutText,
 };
 use crate::schema::parse_opt_uuid;
 use crate::tools::connected_accounts::access::{WRITE, for_reason, may_use};
 use crate::tools::connected_accounts::errors::{service_error, text_of_one};
 use crate::tools::connected_accounts::items::parse_items;
 use crate::tools::connected_accounts::setup::{CheckedAddress, Entered};
+use crate::tools::requests::{after_asking, denied, no_request, waits};
 use crate::tools::{ToolDeps, invalid_input, json_success, reject_if};
 
 pub(super) const SECRET: &str = "password";
@@ -31,26 +36,72 @@ pub(crate) async fn manage_mail(
     input: ManageMailInput,
 ) -> Result<CallToolResult, ServiceError> {
     let (enabled, closed) = may_use(deps, auth, &WRITE).await?;
+    let sync = &enabled.sync;
+    if let Some(id) = parse_opt_uuid(input.request_id.as_deref(), "request_id")? {
+        reject_if(
+            input.action != MoveAction::Delete,
+            "Only `delete` has a `request_id`.",
+        )?;
+        return match sync
+            .mail_delete_result(&auth.caller, id)
+            .await
+            .map_err(service_error)?
+            .ok_or_else(no_request)?
+        {
+            MailDeleteResult::Pending(end) => Err(waits(deps, id, end)),
+            MailDeleteResult::Denied(end) => Err(denied(deps, auth, end)),
+            MailDeleteResult::Done(results) => mail_results(results),
+        };
+    }
     let items = parse_items(input.items)?;
     closed.check_items(&items)?;
+    let time = deps.options.slow_search_time;
+    if input.action == MoveAction::Delete {
+        let why = AuditReason::try_new(input.reason)?;
+        return Err(
+            match sync
+                .ask_mail_delete(auth, &items, &why, time)
+                .await
+                .map_err(service_error)?
+            {
+                MailDelete::Asked(asked) => after_asking(deps, auth, &[], &asked),
+                MailDelete::Manual(mails) => ServiceError::tool_with_details(
+                    ErrorCode::ConnectedAccountFailed,
+                    "This mail server does not name a single trash folder or cannot move mails to it safely. Nothing moved. Give the person the list to use in their mail program.",
+                    json!({ "mails": mails }),
+                ),
+            },
+        );
+    }
     let auth = for_reason(auth, input.reason)?;
-    let changed = enabled
-        .sync
-        .change_mails(&auth, input.action, &items, deps.options.slow_search_time)
+    let changed = sync
+        .change_mails(&auth, input.action, &items, time)
         .await
         .map_err(service_error)?;
-    json_success(&ManageMailOutput {
-        results: items
-            .into_iter()
-            .zip(changed)
-            .map(|(item, one)| ManageMailResult {
+    mail_results(items.into_iter().zip(changed.into_iter().map(Some)))
+}
+
+fn mail_results(
+    results: impl IntoIterator<Item = (ConnectedAccountItem, Option<ChangedMail>)>,
+) -> Result<CallToolResult, ServiceError> {
+    let results = results
+        .into_iter()
+        .map(|(item, one)| match one {
+            Some(one) => ManageMailResult {
                 item,
-                result: one.state,
+                result: MailResult::Changed(one.state),
                 new_item: one.new_item,
                 error: one.error.map(text_of_one),
-            })
-            .collect(),
-    })
+            },
+            None => ManageMailResult {
+                item,
+                result: MailResult::Kept,
+                new_item: None,
+                error: None,
+            },
+        })
+        .collect();
+    json_success(&ManageMailOutput { results })
 }
 
 pub(crate) async fn save_mail_draft(
