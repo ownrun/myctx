@@ -167,6 +167,47 @@ recipients = ["{recipient}"]
     Ok(())
 }
 
+/// Somebody may paste a secret in place of a name or an ID.
+#[rstest]
+#[case::keys("keys --store DEMO-key drain-uploads --all-gens", "--store")]
+#[case::migrate_from("migrate-blobs --from DEMO-key --to local", "--from")]
+#[case::migrate_to("migrate-blobs --from local --to DEMO-key", "--to")]
+#[case::recover_blob(
+    "recover-blob --store local --blob-id DEMO-key --output out",
+    "--blob-id"
+)]
+#[case::recover_store(
+    "recover-blob --store DEMO-key --blob-id 0190f000-0000-7000-8000-000000000001 --output out",
+    "--store"
+)]
+#[case::recover_store_id(
+    "recover-blob --gen-file key --identity key --input in --store-id DEMO-key --blob-id 0190f000-0000-7000-8000-000000000001 --output out",
+    "--store-id"
+)]
+#[case::verify("verify-blobs --store DEMO-key", "--store")]
+#[case::gc("gc --store DEMO-key", "--store")]
+#[case::gc_blobs("gc-blobs --store DEMO-key", "--store")]
+fn an_invalid_argument_is_named_but_not_shown(
+    #[case] command: &str,
+    #[case] argument: &str,
+) -> Result<()> {
+    let dir = TestTempDir::new("cli-invalid-argument")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env(
+            "MYCTX_DATABASE_URL",
+            "postgresql://myctx_owner@127.0.0.1:1/context",
+        )
+        .current_dir(dir.path())
+        .args(command.split(' '))
+        .output()?;
+    let shown = format!("{output:?}");
+    assert!(!output.status.success(), "{shown}");
+    assert!(shown.contains(&format!("invalid {argument}")), "{shown}");
+    assert!(!shown.contains("DEMO"), "{shown}");
+    Ok(())
+}
+
 /// Somebody may take `MYCTX_DATABASE_URL_FILE` for the address itself.
 #[test]
 fn an_address_in_place_of_its_file_is_not_shown() -> Result<()> {
