@@ -13,11 +13,13 @@ mod cli_loaders;
 mod defaults;
 mod duration;
 mod embeddings;
+mod entered;
 mod files;
 mod limits;
 mod old_variables;
 mod prereqs;
 mod quotas;
+mod reading;
 pub mod search;
 mod secret_file;
 mod secrets;
@@ -31,8 +33,8 @@ use std::io::Read as _;
 
 use anyhow::{Context, Result};
 pub use auth::{
-    AuthConfig, ClientAuthMethod, DEFAULT_OIDC_PROVIDER_ID, ExternalAsConfig, OidcProviderConfig,
-    ProviderRegistrationMode, SessionsConfig,
+    AuthConfig, ClientAuthMethod, DEFAULT_OIDC_PROVIDER_ID, ExternalAsConfig, ExternalScope,
+    OidcProviderConfig, ProviderRegistrationMode, SessionsConfig,
 };
 pub use duration::parse_config_duration;
 pub use embeddings::EmbeddingsConfig;
@@ -51,12 +53,13 @@ use myctx_net_guard::Host;
 use myctx_types::StoreName;
 pub use myctx_types::{DbRole, Username};
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
+use reading::parse_toml;
 pub use secret_file::read_secret_file;
 pub use secrets::{
     RuntimeSecrets, load_main_key, load_store_identities, missing_main_key_file, refuse_old_name,
 };
 use serde::Deserialize;
-use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::de::IgnoredAny;
 pub use server::{DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig};
 
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
@@ -284,27 +287,6 @@ pub enum ConfigReadError {
         #[source]
         source: std::io::Error,
     },
-}
-
-/// The error says where it is and leaves out the line, which can have a secret. `serde` can still repeat a single wrong
-/// value, so a secret in the field of another setting is shown.
-fn parse_toml<T: DeserializeOwned>(text: &str) -> Result<T> {
-    toml::from_str(text).map_err(|mut err| {
-        let place = err
-            .span()
-            .and_then(|span| text.get(..span.start))
-            .map(|before| {
-                let line = before.split('\n').count();
-                let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
-                format!("line {line}, column {column}")
-            });
-        err.set_input(None);
-        let err = anyhow::Error::new(err);
-        match place {
-            Some(place) => err.context(place),
-            None => err,
-        }
-    })
 }
 
 impl Config {

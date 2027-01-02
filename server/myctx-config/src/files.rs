@@ -13,7 +13,8 @@ use myctx_blobs::{LCB2_MAX_PLAINTEXT_BYTES, lcb2_ciphertext_len};
 use myctx_types::{
     GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
 };
-use serde::Deserialize;
+use nutype::nutype;
+use serde::{Deserialize, Deserializer};
 use url::Url;
 
 use crate::defaults::{
@@ -21,15 +22,16 @@ use crate::defaults::{
     default_max_capabilities, default_max_concurrent_transfers, default_max_direct_upload_bytes,
     default_max_inline_image_bytes, default_max_open_uploads_per_user,
     default_max_proxied_chunks_per_part, default_multipart_chunks_per_part,
-    default_multipart_session_ttl, default_s3_provider_max_object_bytes,
-    default_s3_provider_max_part_bytes, default_true, default_upload_cutoff_bytes,
-    default_upload_ttl,
+    default_multipart_session_ttl, default_upload_cutoff_bytes, default_upload_ttl,
 };
-use crate::duration::parse_config_duration;
+use crate::entered::{
+    AddressRefused, no_login, no_query_or_fragment, none_if_empty, url, web_address,
+    without_slashes_at_the_end,
+};
 use crate::limits::{
     BlobBytes, ChunksPerPart, ConcurrentTransfers, DirectUploadBytes, DownloadTtl,
-    MultipartSessionTtl, OpenLinks, OpenUploads, ProviderPartBytes, S3ConnectTimeout,
-    S3RequestTimeout, UploadCutoff, UploadTtl, unwrap_in_const,
+    MultipartSessionTtl, NumberOutsideLimit, OpenLinks, OpenUploads, ProviderPartBytes,
+    S3ConnectTimeout, S3RequestTimeout, UploadCutoff, UploadTtl, unwrap_in_const,
 };
 use crate::secrets::SecretSetting;
 
@@ -239,83 +241,174 @@ impl StoreConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawGenerationConfig {
-    id: u32,
-    commitment: String,
+    #[serde(deserialize_with = "generation_id")]
+    id: GenerationId,
+    commitment: GenerationCommitment,
+}
+
+/// Let GenerationId check the number, but report the limit in the same words as other settings.
+fn generation_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<GenerationId, D::Error> {
+    let entered = u32::deserialize(deserializer)?;
+    GenerationId::try_from(entered).map_err(|_zero| {
+        serde::de::Error::custom(NumberOutsideLimit::TooSmall {
+            min: GenerationId::FIRST.get().into(),
+            entered: entered.into(),
+        })
+    })
+}
+
+fn active_generation<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<GenerationId>, D::Error> {
+    generation_id(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawStoreEncryptionConfig {
     mode: EncryptionMode,
-    #[serde(default)]
-    store_id: Option<String>,
+    #[serde(default, deserialize_with = "none_if_empty")]
+    store_id: Option<StoreId>,
     #[serde(default)]
     recipient_policy: RecipientPolicy,
-    #[serde(default)]
-    active_gen: Option<u32>,
+    #[serde(default, deserialize_with = "active_generation")]
+    active_gen: Option<GenerationId>,
     #[serde(default)]
     min_next_gen: Option<u32>,
     #[serde(default)]
     generations: Vec<RawGenerationConfig>,
     #[serde(default)]
-    recipients: Vec<String>,
+    recipients: Vec<AgeRecipient>,
 }
 
-/// The limits are checked later, with the name of the store. An error in here loses its line and
-/// the name of the setting, because serde reads a table with a `type` twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StoreKind {
+    Local,
+    S3,
+}
+
+/// A folder. It can be relative, except for an encrypted store.
+#[nutype(
+    validate(with = some_folder, error = NoFolder),
+    derive(Debug, Clone, Deserialize)
+)]
+struct BlobDir(PathBuf);
+
+#[derive(Debug, thiserror::Error)]
+#[error("must be the path of a folder.")]
+struct NoFolder;
+
+fn some_folder(path: &Path) -> Result<(), NoFolder> {
+    if path.as_os_str().is_empty() {
+        Err(NoFolder)
+    } else {
+        Ok(())
+    }
+}
+
+/// Without the slashes at the end, so that two stores in the same place are equal.
+#[nutype(
+    sanitize(with = without_slashes_at_the_end),
+    validate(with = an_endpoint, error = AddressRefused),
+    derive(Debug, Clone, AsRef, Deserialize)
+)]
+struct S3Endpoint(#[serde(deserialize_with = "url")] Url);
+
+fn an_endpoint(url: &Url) -> Result<(), AddressRefused> {
+    web_address(url)?;
+    no_login(url)?;
+    no_query_or_fragment(url)
+}
+
+/// A store as it stands in the file, with the settings of both kinds. An enum with a tag would make `serde` read the
+/// table twice, and an error would lose its line and the name of the setting. Everybody else gets a [`StoreConfig`].
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawS3StoreConfig {
-    endpoint: String,
+struct RawStoreConfig {
+    #[serde(rename = "type")]
+    kind: StoreKind,
+    encryption: Option<RawStoreEncryptionConfig>,
+    blob_dir: Option<BlobDir>,
+    endpoint: Option<S3Endpoint>,
     access_key_id: Option<SecretSetting>,
     secret_access_key: Option<SecretSetting>,
     session_token: Option<SecretSetting>,
-    region: String,
-    bucket: String,
-    #[serde(default)]
-    prefix: Option<String>,
-    #[serde(default = "default_true")]
-    path_style: bool,
-    #[serde(default)]
-    allow_insecure_http: bool,
-    #[serde(default)]
-    upload_cutoff_bytes: Option<u64>,
-    #[serde(default)]
-    chunks_per_part: Option<u32>,
-    #[serde(default = "default_s3_provider_max_part_bytes")]
-    provider_max_part_bytes: u64,
-    #[serde(default = "default_s3_provider_max_object_bytes")]
-    provider_max_object_bytes: u64,
-    #[serde(default)]
-    sse: S3SseMode,
-    #[serde(default)]
-    request_timeout: Option<String>,
-    #[serde(default)]
-    connect_timeout: Option<String>,
-    encryption: RawStoreEncryptionConfig,
+    region: Option<S3Region>,
+    bucket: Option<S3Bucket>,
+    prefix: Option<S3Prefix>,
+    path_style: Option<bool>,
+    allow_insecure_http: Option<bool>,
+    upload_cutoff_bytes: Option<UploadCutoff>,
+    chunks_per_part: Option<ChunksPerPart>,
+    provider_max_part_bytes: Option<ProviderPartBytes>,
+    provider_max_object_bytes: Option<u64>,
+    sse: Option<S3SseMode>,
+    request_timeout: Option<S3RequestTimeout>,
+    connect_timeout: Option<S3ConnectTimeout>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum RawStoreConfig {
-    Local {
-        #[serde(default)]
-        blob_dir: Option<PathBuf>,
-        #[serde(default)]
-        encryption: Option<RawStoreEncryptionConfig>,
-    },
-    S3(Box<RawS3StoreConfig>),
+impl RawStoreConfig {
+    fn refuse_settings_of_the_other_kind(&self, label: &str) -> Result<()> {
+        let of_s3 = [
+            ("endpoint", self.endpoint.is_some()),
+            ("access_key_id", self.access_key_id.is_some()),
+            ("secret_access_key", self.secret_access_key.is_some()),
+            ("session_token", self.session_token.is_some()),
+            ("region", self.region.is_some()),
+            ("bucket", self.bucket.is_some()),
+            ("prefix", self.prefix.is_some()),
+            ("path_style", self.path_style.is_some()),
+            ("allow_insecure_http", self.allow_insecure_http.is_some()),
+            ("upload_cutoff_bytes", self.upload_cutoff_bytes.is_some()),
+            ("chunks_per_part", self.chunks_per_part.is_some()),
+            (
+                "provider_max_part_bytes",
+                self.provider_max_part_bytes.is_some(),
+            ),
+            (
+                "provider_max_object_bytes",
+                self.provider_max_object_bytes.is_some(),
+            ),
+            ("sse", self.sse.is_some()),
+            ("request_timeout", self.request_timeout.is_some()),
+            ("connect_timeout", self.connect_timeout.is_some()),
+        ];
+        let of_local = [("blob_dir", self.blob_dir.is_some())];
+        let (others, kind, other) = match self.kind {
+            StoreKind::Local => (of_s3.as_slice(), "local", "s3"),
+            StoreKind::S3 => (of_local.as_slice(), "s3", "local"),
+        };
+        others
+            .iter()
+            .filter(|(_, is_set)| *is_set)
+            .try_for_each(|(setting, _)| {
+                anyhow::bail!("{label}.{setting} is only for a store with type = \"{other}\", and this one has type = \"{kind}\"")
+            })
+    }
+}
+
+/// Compare store names after StoreName has trimmed whitespace and folded case.
+fn stores_by_name<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<StoreName, RawStoreConfig>>, D::Error> {
+    crate::entered::by_name(
+        deserializer,
+        "a table of stores",
+        "two stores have the same name after trimming whitespace and ignoring case",
+    )
+    .map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawFilesConfig {
     #[serde(default)]
-    blob_dir: Option<PathBuf>,
+    blob_dir: Option<BlobDir>,
     #[serde(default)]
-    default_store: Option<String>,
-    #[serde(default)]
-    stores: Option<BTreeMap<String, RawStoreConfig>>,
+    default_store: Option<StoreName>,
+    #[serde(default, deserialize_with = "stores_by_name")]
+    stores: Option<BTreeMap<StoreName, RawStoreConfig>>,
     /// No longer used. Accepted so that an existing file still loads.
     #[serde(default)]
     inline_threshold_bytes: u64,
@@ -351,17 +444,11 @@ pub struct RawFilesConfig {
 
 impl RawFilesConfig {
     pub(crate) fn has_secret(&self) -> bool {
-        self.stores
-            .iter()
-            .flat_map(BTreeMap::values)
-            .any(|store| match store {
-                RawStoreConfig::Local { .. } => false,
-                RawStoreConfig::S3(s3) => {
-                    s3.access_key_id.is_some()
-                        || s3.secret_access_key.is_some()
-                        || s3.session_token.is_some()
-                }
-            })
+        self.stores.iter().flat_map(BTreeMap::values).any(|store| {
+            store.access_key_id.is_some()
+                || store.secret_access_key.is_some()
+                || store.session_token.is_some()
+        })
     }
 }
 
@@ -526,50 +613,6 @@ pub struct LocalStoreQualifyConfig {
     pub store_name: StoreName,
     pub blob_dir: PathBuf,
     pub is_encrypted: bool,
-}
-
-fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -> Result<Url> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        anyhow::bail!("{label}.endpoint must not be empty");
-    }
-    let parsed = Url::parse(trimmed).with_context(|| format!("invalid {label}.endpoint URL"))?;
-    match parsed.scheme() {
-        "https" => {}
-        "http" if allow_insecure_http => {}
-        "http" => {
-            anyhow::bail!(
-                "{label}.endpoint uses insecure http://; set allow_insecure_http = true ONLY for private LAN/loopback deployments"
-            );
-        }
-        _ => {
-            anyhow::bail!(
-                "{label}.endpoint must use https:// (or http:// with allow_insecure_http = true)"
-            );
-        }
-    }
-    let Some(host) = parsed.host_str() else {
-        anyhow::bail!("{label}.endpoint is missing host");
-    };
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-    {
-        anyhow::bail!("{label}.endpoint must not contain userinfo, query, or fragment");
-    }
-    let scheme = parsed.scheme();
-    let path = parsed.path().trim_end_matches('/');
-    let authority = match parsed.port() {
-        Some(port) => format!("{scheme}://{host}:{port}"),
-        None => format!("{scheme}://{host}"),
-    };
-    let canonical = if path.is_empty() {
-        authority
-    } else {
-        format!("{authority}{path}")
-    };
-    Url::parse(&canonical).with_context(|| format!("invalid {label}.endpoint URL"))
 }
 
 fn prefixes_overlap(a: &S3Prefix, b: &S3Prefix) -> bool {
@@ -744,28 +787,18 @@ fn validate_store_encryption(
         );
     }
 
-    let mut recipients = Vec::with_capacity(raw.recipients.len());
     let mut seen_recipients = HashSet::with_capacity(raw.recipients.len());
-    let mut has_pq = false;
-    let mut has_classical = false;
     (1..)
-        .zip(raw.recipients)
-        .try_for_each(|(entry, raw_recipient)| {
-            let parsed = AgeRecipient::try_new(&raw_recipient)
-                .with_context(|| format!("invalid {label}.encryption.recipients, entry {entry}"))?;
-            if !seen_recipients.insert(parsed.as_str().to_string()) {
-                anyhow::bail!(
-                    "{label}.encryption.recipients, entry {entry}, repeats an earlier one"
-                );
-            }
-            if parsed.is_post_quantum() {
-                has_pq = true;
-            } else {
-                has_classical = true;
-            }
-            recipients.push(parsed);
-            anyhow::Ok(())
+        .zip(&raw.recipients)
+        .try_for_each(|(entry, recipient)| {
+            anyhow::ensure!(
+                seen_recipients.insert(recipient.as_str()),
+                "{label}.encryption.recipients, entry {entry}, repeats an earlier one"
+            );
+            Ok(())
         })?;
+    let has_pq = raw.recipients.iter().any(AgeRecipient::is_post_quantum);
+    let has_classical = !raw.recipients.iter().all(AgeRecipient::is_post_quantum);
 
     if has_pq && has_classical {
         anyhow::bail!(
@@ -778,54 +811,25 @@ fn validate_store_encryption(
         );
     }
 
-    let store_id = match raw.store_id {
-        Some(raw_id) => {
-            let trimmed = raw_id.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(
-                    StoreId::parse(trimmed)
-                        .with_context(|| format!("invalid {label}.encryption.store_id"))?,
-                )
-            }
-        }
-        None => None,
-    };
-
     let mut generations = Vec::with_capacity(raw.generations.len());
     let mut seen_gen_ids = HashSet::with_capacity(raw.generations.len());
     let mut max_gen_id: Option<u32> = None;
     raw.generations.into_iter().try_for_each(|g| {
-        let id = GenerationId::try_from(g.id).ok().with_context(|| {
-            format!("{label}.encryption.generations[].id must be at least 1, not 0")
-        })?;
-        if !seen_gen_ids.insert(id) {
+        if !seen_gen_ids.insert(g.id) {
             anyhow::bail!(
                 "duplicate generation id {} in {label}.encryption.generations",
                 g.id
             );
         }
-        let commitment = GenerationCommitment::try_new(&g.commitment).with_context(|| {
-            format!(
-                "invalid commitment for generation {} in {label}.encryption.generations",
-                g.id
-            )
-        })?;
-        max_gen_id = Some(max_gen_id.map_or(g.id, |m| m.max(g.id)));
-        generations.push(PinnedGeneration { id, commitment });
+        max_gen_id = max_gen_id.max(Some(g.id.get()));
+        generations.push(PinnedGeneration {
+            id: g.id,
+            commitment: g.commitment,
+        });
         anyhow::Ok(())
     })?;
 
-    let active_gen = raw
-        .active_gen
-        .map(|entered| {
-            GenerationId::try_from(entered)
-                .ok()
-                .with_context(|| format!("{label}.encryption.active_gen must be at least 1, not 0"))
-        })
-        .transpose()?;
-    if let Some(active_gen) = active_gen
+    if let Some(active_gen) = raw.active_gen
         && !generations.is_empty()
         && !seen_gen_ids.contains(&active_gen)
     {
@@ -843,7 +847,7 @@ fn validate_store_encryption(
     }
 
     if mode == FilesValidationMode::Strict {
-        if store_id.is_none() {
+        if raw.store_id.is_none() {
             anyhow::bail!(
                 "missing {label}.encryption.store_id (run `myctx keys --store <name> init` first)"
             );
@@ -853,7 +857,7 @@ fn validate_store_encryption(
                 "{label}.encryption.generations must contain at least one pinned generation"
             );
         }
-        if active_gen.is_none() {
+        if raw.active_gen.is_none() {
             anyhow::bail!("missing {label}.encryption.active_gen");
         }
         if raw.min_next_gen.is_none() {
@@ -864,12 +868,12 @@ fn validate_store_encryption(
     // There is only one mode, so nobody has to know it.
     let EncryptionMode::Encrypted = raw.mode;
     Ok(StoreEncryptionConfig {
-        store_id,
+        store_id: raw.store_id,
         recipient_policy: raw.recipient_policy,
-        active_gen,
+        active_gen: raw.active_gen,
         min_next_gen: raw.min_next_gen,
         generations,
-        recipients,
+        recipients: raw.recipients,
     })
 }
 
@@ -902,10 +906,9 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
         None => {
             let local_name = StoreName::try_new(DEFAULT_LOCAL_STORE_NAME)
                 .context("internal error: invalid default local store name")?;
-            let blob_dir = raw.blob_dir.unwrap_or_else(default_blob_dir);
-            if blob_dir.as_os_str().is_empty() {
-                anyhow::bail!("files.blob_dir must not be empty");
-            }
+            let blob_dir = raw
+                .blob_dir
+                .map_or_else(default_blob_dir, BlobDir::into_inner);
             stores.insert(
                 local_name,
                 StoreConfig::LocalPlaintext(LocalPlaintextConfig { blob_dir }),
@@ -921,18 +924,12 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                 anyhow::bail!("[files.stores] must configure at least one store");
             }
             let mut local_plaintext_count = 0usize;
-            raw_stores.into_iter().try_for_each(|(raw_name, raw_store)| {
-                let name = StoreName::try_new(&raw_name)
-                    .with_context(|| format!("invalid store name in [files.stores.{raw_name}]"))?;
-                if stores.contains_key(&name) {
-                    anyhow::bail!("duplicate store name after normalization: [files.stores.{name}]");
-                }
+            raw_stores.into_iter().try_for_each(|(name, raw_store)| {
                 let label = format!("files.stores.{name}");
-                match raw_store {
-                    RawStoreConfig::Local {
-                        blob_dir,
-                        encryption: None,
-                    } => {
+                raw_store.refuse_settings_of_the_other_kind(&label)?;
+                let blob_dir = raw_store.blob_dir.map(BlobDir::into_inner);
+                match (raw_store.kind, raw_store.encryption) {
+                    (StoreKind::Local, None) => {
                         local_plaintext_count += 1;
                         if local_plaintext_count > 1 {
                             anyhow::bail!(
@@ -940,21 +937,12 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             );
                         }
                         let blob_dir = blob_dir.unwrap_or_else(default_blob_dir);
-                        if blob_dir.as_os_str().is_empty() {
-                            anyhow::bail!("{label}.blob_dir must not be empty");
-                        }
                         stores.insert(name, StoreConfig::LocalPlaintext(LocalPlaintextConfig { blob_dir }));
                     }
-                    RawStoreConfig::Local {
-                        blob_dir,
-                        encryption: Some(raw_encryption),
-                    } => {
+                    (StoreKind::Local, Some(raw_encryption)) => {
                         let Some(blob_dir) = blob_dir else {
                             anyhow::bail!("{label}.blob_dir is required for encrypted local stores");
                         };
-                        if blob_dir.as_os_str().is_empty() {
-                            anyhow::bail!("{label}.blob_dir must not be empty");
-                        }
                         if !blob_dir.is_absolute() {
                             anyhow::bail!(
                                 "{label}.blob_dir must be an absolute path for encrypted local stores"
@@ -970,99 +958,63 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             })),
                         );
                     }
-                    RawStoreConfig::S3(raw_s3) => {
-                        let RawS3StoreConfig {
-                            endpoint,
-                            access_key_id,
-                            secret_access_key,
-                            session_token,
-                            region,
-                            bucket,
-                            prefix,
-                            path_style,
-                            allow_insecure_http,
-                            upload_cutoff_bytes,
-                            chunks_per_part,
-                            provider_max_part_bytes,
-                            provider_max_object_bytes,
-                            sse,
-                            request_timeout,
-                            connect_timeout,
-                            encryption,
-                        } = *raw_s3;
-                        let canonical_endpoint =
-                            canonicalize_s3_endpoint(&endpoint, allow_insecure_http, &label)?;
-                        let region = S3Region::try_new(&region)
-                            .with_context(|| format!("invalid {label}.region"))?;
-                        let bucket = S3Bucket::try_new(&bucket)
-                            .with_context(|| format!("invalid {label}.bucket"))?;
-                        let prefix = match prefix {
-                            Some(p) => S3Prefix::try_new(&p)
-                                .with_context(|| format!("invalid {label}.prefix"))?,
-                            None => S3Prefix::default(),
-                        };
-                        let invalid = |setting: &str| format!("invalid {label}.{setting}");
+                    (StoreKind::S3, encryption) => {
+                        let missing = |setting: &str| format!("{label}.{setting} is missing");
                         let secret = |setting: &str, entered: Option<SecretSetting>| {
                             entered
                                 .map(SecretSetting::into_text)
                                 .transpose()
-                                .with_context(|| invalid(setting))
+                                .with_context(|| format!("invalid {label}.{setting}"))
                         };
                         let needed = |setting: &str, entered| {
-                            secret(setting, entered)?
-                                .with_context(|| format!("{label}.{setting} is missing"))
+                            secret(setting, entered)?.with_context(|| missing(setting))
                         };
+                        let endpoint = raw_store
+                            .endpoint
+                            .with_context(|| missing("endpoint"))?
+                            .into_inner();
+                        let allow_insecure_http = raw_store.allow_insecure_http.unwrap_or(false);
+                        anyhow::ensure!(
+                            endpoint.scheme() == "https" || allow_insecure_http,
+                            "{label}.endpoint must use https://. Set allow_insecure_http = true only for a server in your own network"
+                        );
                         let credentials = S3Credentials {
                             access_key_id: S3AccessKeyId::new(needed(
                                 "access_key_id",
-                                access_key_id,
+                                raw_store.access_key_id,
                             )?),
                             secret_access_key: S3SecretAccessKey::new(needed(
                                 "secret_access_key",
-                                secret_access_key,
+                                raw_store.secret_access_key,
                             )?),
-                            session_token: secret("session_token", session_token)?
+                            session_token: secret("session_token", raw_store.session_token)?
                                 .map(S3SessionToken::new),
                         };
-                        let request_timeout = request_timeout
-                            .map_or(Ok(DEFAULT_S3_REQUEST_TIMEOUT), |entered| -> Result<_> {
-                                Ok(S3RequestTimeout::try_new(parse_config_duration(&entered)?)?)
-                            })
-                            .with_context(|| invalid("request_timeout"))?;
-                        let connect_timeout = connect_timeout
-                            .map_or(Ok(DEFAULT_S3_CONNECT_TIMEOUT), |entered| -> Result<_> {
-                                Ok(S3ConnectTimeout::try_new(parse_config_duration(&entered)?)?)
-                            })
-                            .with_context(|| invalid("connect_timeout"))?;
-                        let upload_cutoff_bytes = upload_cutoff_bytes
-                            .map(UploadCutoff::try_new)
-                            .transpose()
-                            .with_context(|| invalid("upload_cutoff_bytes"))?;
-                        let provider_max_part_bytes =
-                            ProviderPartBytes::try_new(provider_max_part_bytes)
-                                .with_context(|| invalid("provider_max_part_bytes"))?;
-                        let chunks_per_part = chunks_per_part
-                            .map(ChunksPerPart::try_new)
-                            .transpose()
-                            .with_context(|| invalid("chunks_per_part"))?;
-
-                        let encryption = validate_store_encryption(encryption, &label, mode)?;
+                        let encryption = encryption.with_context(|| missing("encryption"))?;
                         let s3 = S3StoreConfig {
-                            endpoint: canonical_endpoint,
+                            endpoint,
                             credentials,
-                            region,
-                            bucket,
-                            prefix,
-                            path_style,
+                            region: raw_store.region.with_context(|| missing("region"))?,
+                            bucket: raw_store.bucket.with_context(|| missing("bucket"))?,
+                            prefix: raw_store.prefix.unwrap_or_default(),
+                            path_style: raw_store.path_style.unwrap_or(true),
                             allow_insecure_http,
-                            upload_cutoff_bytes,
-                            chunks_per_part,
-                            provider_max_part_bytes,
-                            provider_max_object_bytes,
-                            sse,
-                            request_timeout,
-                            connect_timeout,
-                            encryption,
+                            upload_cutoff_bytes: raw_store.upload_cutoff_bytes,
+                            chunks_per_part: raw_store.chunks_per_part,
+                            provider_max_part_bytes: raw_store
+                                .provider_max_part_bytes
+                                .unwrap_or(DEFAULT_S3_PROVIDER_MAX_PART_BYTES),
+                            provider_max_object_bytes: raw_store
+                                .provider_max_object_bytes
+                                .unwrap_or(DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES),
+                            sse: raw_store.sse.unwrap_or_default(),
+                            request_timeout: raw_store
+                                .request_timeout
+                                .unwrap_or(DEFAULT_S3_REQUEST_TIMEOUT),
+                            connect_timeout: raw_store
+                                .connect_timeout
+                                .unwrap_or(DEFAULT_S3_CONNECT_TIMEOUT),
+                            encryption: validate_store_encryption(encryption, &label, mode)?,
                         };
 
                         let k_provider_max = s3.provider_max_chunks_per_part();
@@ -1072,7 +1024,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             );
                         }
                         // The provider takes at least that many, as checked above.
-                        if let Some(k) = chunks_per_part.map(ChunksPerPart::into_inner)
+                        if let Some(k) = s3.chunks_per_part.map(ChunksPerPart::into_inner)
                             && k > max_proxied_chunks_per_part
                         {
                             anyhow::bail!(
@@ -1100,12 +1052,12 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
     validate_store_namespaces(&stores)?;
 
     let default_store = match raw.default_store {
-        Some(raw_default) => {
-            let parsed = StoreName::try_new(&raw_default).context("invalid files.default_store")?;
-            if !stores.contains_key(&parsed) {
-                anyhow::bail!("files.default_store is not the name of a store in [files.stores]");
-            }
-            parsed
+        Some(name) => {
+            anyhow::ensure!(
+                stores.contains_key(&name),
+                "files.default_store is not the name of a store in [files.stores]"
+            );
+            name
         }
         None => {
             let local_name = StoreName::try_new(DEFAULT_LOCAL_STORE_NAME)
@@ -1166,19 +1118,17 @@ mod tests {
         [
             ("AGE-SECRET-KEY-PQ-1DEMO", "private age key"),
             ("age1pq1demo", "not a valid public age key"),
-            (public.as_str(), "repeats an earlier one"),
         ]
         .into_iter()
         .try_for_each(|(second, expected)| {
-            let raw = toml::from_str(&format!(
-                "mode = \"encrypted\"\nrecipients = [\"{public}\", \"{second}\"]"
-            ))?;
-            let error = validate_store_encryption(raw, "demo", FilesValidationMode::Strict)
-                .err()
-                .context("a wrong public key was accepted")?;
+            let error = crate::parse_toml::<RawStoreEncryptionConfig>(&format!(
+                "mode = \"encrypted\"\nrecipients = [\"{public}\",\n  \"{second}\"]"
+            ))
+            .err()
+            .context("a wrong public key was accepted")?;
             let error = format!("{error:#}");
             assert!(
-                error.contains("demo.encryption.recipients, entry 2"),
+                error.contains("line 3, column 3: recipients, entry 2"),
                 "{error}"
             );
             assert!(
@@ -1187,5 +1137,23 @@ mod tests {
             );
             anyhow::Ok(())
         })
+    }
+
+    #[test]
+    fn a_public_key_cannot_be_listed_twice() -> Result<()> {
+        let public = test_pq_age_recipient(7)?;
+        let raw = crate::parse_toml(&format!(
+            "mode = \"encrypted\"\nrecipients = [\"{public}\", \"{public}\"]"
+        ))?;
+        let error = validate_store_encryption(raw, "demo", FilesValidationMode::Strict)
+            .err()
+            .context("a repeated key was accepted")?;
+        let shown = format!("{error:#}");
+        assert!(
+            shown.contains("recipients, entry 2, repeats an earlier one"),
+            "{shown}"
+        );
+        assert!(!shown.contains(&public), "{shown}");
+        Ok(())
     }
 }

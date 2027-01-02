@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
+use myctx_config::ExternalScope;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, header_str, json_arr, json_str, shown,
 };
@@ -797,7 +798,7 @@ pub async fn pages_for_the_person(env: &TestServer) -> Result<()> {
     } = sensitive_records(env).await?;
     // By default a sign-in needs `context:read`. This server also takes one for files, and has no connected accounts.
     let mut config = (*env.config).clone();
-    config.auth.external_as.required_scopes = vec!["vault:read".into()];
+    config.auth.external_as.required_scopes = vec![ExternalScope::try_new("vault:read")?];
     let config = Arc::new(config);
     let files = alice_with(env, "files", "vault:read")?;
     let orient = async || {

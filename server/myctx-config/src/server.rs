@@ -1,9 +1,8 @@
-use std::collections::HashSet;
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result};
 use myctx_secret::SecretText;
-use myctx_types::is_loopback_url;
+use nutype::nutype;
 use serde::Deserialize;
 use url::Url;
 
@@ -12,6 +11,10 @@ use crate::defaults::{
     default_db_max_connections, default_db_statement_timeout, default_file_request_timeout,
     default_mcp_max_concurrent, default_mcp_max_request_body_bytes, default_mcp_request_timeout,
     default_trash_days,
+};
+use crate::entered::{
+    AddressRefused, https_or_this_machine, no_login, no_path, no_query_or_fragment, url,
+    web_address, without_repeats, without_slashes_at_the_end,
 };
 use crate::limits::{ConcurrentRequests, PoolConnections, RequestTimeout, StatementTimeout};
 use crate::secrets::SecretSetting;
@@ -30,6 +33,44 @@ pub const DEFAULT_ALLOWED_ORIGINS: &[&str] = &[
     "https://antigravity.google",
 ];
 
+/// The address that people open and that assistants connect to.
+#[nutype(
+    sanitize(with = without_slashes_at_the_end),
+    validate(with = a_host_of_its_own, error = AddressRefused),
+    derive(Debug, Clone, AsRef, Deserialize)
+)]
+pub struct PublicBaseUrl(#[serde(deserialize_with = "url")] Url);
+
+/// The console calls `/api/` at the root of the host, so it cannot work below a path.
+fn a_host_of_its_own(url: &Url) -> Result<(), AddressRefused> {
+    web_address(url)?;
+    no_login(url)?;
+    no_path(url).map_err(|_has_a_path| AddressRefused::BelowAPath)?;
+    no_query_or_fragment(url)?;
+    https_or_this_machine(url)
+}
+
+/// What a browser sends as `Origin`.
+#[nutype(
+    validate(with = an_origin, error = AddressRefused),
+    derive(Debug, Clone, PartialEq, Eq, AsRef, Deserialize)
+)]
+pub struct BrowserOrigin(#[serde(deserialize_with = "url")] Url);
+
+/// A login has no effect, because it is not part of an origin.
+fn an_origin(url: &Url) -> Result<(), AddressRefused> {
+    web_address(url)?;
+    no_path(url)?;
+    no_query_or_fragment(url)
+}
+
+impl BrowserOrigin {
+    /// Without the port that is usual for the scheme.
+    fn canonical(&self) -> String {
+        self.as_ref().origin().ascii_serialization()
+    }
+}
+
 /// Base browser origin list mode for `[server.origins]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,7 +86,7 @@ pub struct ServerOriginsConfig {
     #[serde(default)]
     pub base: OriginsBase,
     #[serde(default)]
-    pub additional: Vec<String>,
+    pub additional: Vec<BrowserOrigin>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -54,7 +95,7 @@ pub struct RawServerConfig {
     db_url: Option<SecretSetting>,
     #[serde(default = "default_bind_addr")]
     bind_addr: SocketAddr,
-    public_base_url: String,
+    public_base_url: PublicBaseUrl,
     #[serde(default)]
     public_tool_list: bool,
     #[serde(default)]
@@ -91,7 +132,7 @@ pub struct ServerConfig {
     /// database owner have an address of their own and do without this one.
     pub db_url: Option<SecretText>,
     pub bind_addr: SocketAddr,
-    pub public_base_url: Url,
+    pub public_base_url: PublicBaseUrl,
     /// Answer MCP `initialize` and `tools/list` without a token. Tool calls still require one.
     pub public_tool_list: bool,
     pub origins: ServerOriginsConfig,
@@ -112,16 +153,16 @@ pub struct ServerConfig {
 impl ServerConfig {
     /// Canonical base URL without trailing slash (e.g. `https://ctx.example.com`).
     pub fn public_base_url_trimmed(&self) -> &str {
-        self.public_base_url.as_str().trim_end_matches('/')
+        self.public_base_url.as_ref().as_str().trim_end_matches('/')
     }
 
     /// Host header value for `rmcp`'s `with_allowed_hosts` (e.g. `ctx.example.com` or `127.0.0.1:8090`).
     pub fn public_host(&self) -> Result<String> {
-        let host = self
-            .public_base_url
+        let url = self.public_base_url.as_ref();
+        let host = url
             .host_str()
             .context("server.public_base_url missing host")?;
-        Ok(match self.public_base_url.port() {
+        Ok(match url.port() {
             Some(port) => format!("{host}:{port}"),
             None => host.to_string(),
         })
@@ -149,44 +190,16 @@ impl ServerConfig {
 }
 
 pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
-    let public_url = Url::parse(&raw.public_base_url).context("invalid server.public_base_url")?;
-    if !matches!(public_url.scheme(), "https" | "http") || public_url.host_str().is_none() {
-        anyhow::bail!("server.public_base_url must be http(s) with a host");
-    }
-    if public_url.scheme() == "http" && !is_loopback_url(&public_url) {
-        anyhow::bail!("server.public_base_url must use https:// for non-loopback hosts");
-    }
-    if !public_url.username().is_empty()
-        || public_url.password().is_some()
-        || public_url.query().is_some()
-        || public_url.fragment().is_some()
-    {
-        anyhow::bail!("server.public_base_url must not have a login, a query or a fragment");
-    }
-    let mut public_base_url = public_url;
-    let trimmed_path = public_base_url.path().trim_end_matches('/').to_string();
-    public_base_url.set_path(&trimmed_path);
-
-    let mut allowed_origins = Vec::new();
-    let mut seen_origins = HashSet::new();
-    if raw.origins.base == OriginsBase::Bundled {
-        DEFAULT_ALLOWED_ORIGINS.iter().try_for_each(|origin| {
-            let canonical = canonicalize_origin(origin)?;
-            if seen_origins.insert(canonical.clone()) {
-                allowed_origins.push(canonical);
-            }
-            anyhow::Ok(())
-        })?;
-    }
-    let mut additional = raw.origins.additional.iter().enumerate();
-    additional.try_for_each(|(index, origin)| {
-        let canonical = canonicalize_origin(origin)
-            .with_context(|| format!("server.origins.additional, entry {}", index + 1))?;
-        if seen_origins.insert(canonical.clone()) {
-            allowed_origins.push(canonical);
-        }
-        anyhow::Ok(())
-    })?;
+    let bundled = match raw.origins.base {
+        OriginsBase::Bundled => DEFAULT_ALLOWED_ORIGINS,
+        OriginsBase::None => &[],
+    };
+    let allowed_origins = without_repeats(
+        bundled
+            .iter()
+            .map(|origin| (*origin).to_owned())
+            .chain(raw.origins.additional.iter().map(BrowserOrigin::canonical)),
+    );
 
     let db_url = raw
         .db_url
@@ -197,7 +210,7 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
     Ok(ServerConfig {
         db_url,
         bind_addr: raw.bind_addr,
-        public_base_url,
+        public_base_url: raw.public_base_url,
         public_tool_list: raw.public_tool_list,
         origins: raw.origins,
         allowed_origins,
@@ -210,25 +223,6 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
         mcp_request_timeout: raw.mcp_request_timeout,
         file_request_timeout: raw.file_request_timeout,
         trash_days: raw.trash_days,
-    })
-}
-
-fn canonicalize_origin(raw: &str) -> Result<String> {
-    let parsed = Url::parse(raw).context("invalid origin")?;
-    if !matches!(parsed.scheme(), "https" | "http") {
-        anyhow::bail!("origin must use http or https scheme");
-    }
-    if parsed.path() != "/" && !parsed.path().is_empty() {
-        anyhow::bail!("origin must not include a path");
-    }
-    if parsed.query().is_some() || parsed.fragment().is_some() {
-        anyhow::bail!("origin must not include query or fragment");
-    }
-    let host = parsed.host_str().context("origin missing host")?;
-    let scheme = parsed.scheme();
-    Ok(match parsed.port() {
-        Some(port) => format!("{scheme}://{host}:{port}"),
-        None => format!("{scheme}://{host}"),
     })
 }
 

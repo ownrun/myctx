@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Username;
 
@@ -30,7 +30,18 @@ pub struct QuotasConfig {
     pub period: QuotaPeriod,
     pub server: QuotaLimits,
     pub per_user: QuotaLimits,
+    #[serde(deserialize_with = "users_by_name")]
     pub users: BTreeMap<Username, QuotaLimits>,
+}
+
+fn users_by_name<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<Username, QuotaLimits>, D::Error> {
+    crate::entered::by_name(
+        deserializer,
+        "a table of users",
+        "two users have the same name after trimming whitespace",
+    )
 }
 
 impl QuotasConfig {
@@ -48,8 +59,9 @@ mod tests {
 
     #[test]
     fn zero_is_a_limit_and_typos_are_errors() -> anyhow::Result<()> {
-        let q: QuotasConfig =
-            toml::from_str("period='day'\n[per_user]\ndocuments=3\n[users.alice]\nfile_bytes=0")?;
+        let q: QuotasConfig = crate::parse_toml(
+            "period='day'\n[per_user]\ndocuments=3\n[users.alice]\nfile_bytes=0",
+        )?;
         let alice = q.users.values().next().map(|limits| limits.file_bytes);
         assert_eq!(alice, Some(Some(0)));
         assert_eq!(q.period, QuotaPeriod::Day);
@@ -61,7 +73,7 @@ mod tests {
         ]
         .into_iter()
         .for_each(|invalid| {
-            assert!(toml::from_str::<QuotasConfig>(invalid).is_err());
+            assert!(crate::parse_toml::<QuotasConfig>(invalid).is_err());
         });
         Ok(())
     }

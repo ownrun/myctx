@@ -3,6 +3,8 @@ use myctx_web_server::options::{
     ConnectedAccountDefaults, ExternalAsOptions, HttpOptions, SignInProvider,
 };
 
+use super::texts;
+
 pub fn http_options(config: &Config) -> HttpOptions {
     let Config { server, auth, .. } = config;
     HttpOptions {
@@ -17,15 +19,15 @@ pub fn http_options(config: &Config) -> HttpOptions {
             .iter()
             .map(|provider| SignInProvider {
                 id: provider.id.clone(),
-                display_name: provider.display_name.clone(),
+                display_name: provider.display_name.as_ref().to_owned(),
                 issuer: provider.issuer.clone(),
                 registration: provider.registration,
             })
             .collect(),
         external_as: ExternalAsOptions {
             issuer: auth.external_as.issuer.clone(),
-            scopes_supported: auth.external_as.scopes_supported.clone(),
-            required_scopes: auth.external_as.required_scopes.clone(),
+            scopes_supported: texts(&auth.external_as.scopes_supported),
+            required_scopes: texts(&auth.external_as.required_scopes),
         },
         session_absolute_ttl: auth.sessions.absolute_ttl.into_inner(),
         fresh_auth_ttl: auth.sessions.fresh_auth_ttl.into_inner(),
