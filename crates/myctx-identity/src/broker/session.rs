@@ -315,9 +315,11 @@ impl OAuthState {
 
         // Debounced 5-minute sliding extension (NEVER touches authenticated_at or eligibility_checked_at).
         if now.duration_since(session.last_seen_at) >= SESSION_SLIDING_DEBOUNCE {
-            let idle_ttl =
-                SignedDuration::try_from(self.sessions.idle_ttl).unwrap_or(SignedDuration::MAX);
-            if let Err(err) = touch_web_session(&self.pools, session.id, now, now + idle_ttl).await
+            let idle_expires_at = now.checked_add(self.sessions.idle_ttl).map_err(|err| {
+                tracing::error!(error = %err, "cannot calculate the idle session expiry");
+                ConsoleSessionError::Unavailable
+            })?;
+            if let Err(err) = touch_web_session(&self.pools, session.id, now, idle_expires_at).await
             {
                 tracing::warn!(
                     error = %format!("{:#}", anyhow::Error::from(err)),
