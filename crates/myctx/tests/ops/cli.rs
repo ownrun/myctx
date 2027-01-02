@@ -207,6 +207,19 @@ async fn override_selects_the_login_but_cannot_move_the_stores() -> Result<()> {
             &gc,
             Some("myctx_runtime"),
         )?;
+        let waiting = ["worker", "--wait-for-db-secs", "1"];
+        cli_with(
+            db,
+            &[
+                settings,
+                (
+                    "MYCTX_DATABASE_URL",
+                    "postgresql://myctx_runtime@127.0.0.1:1/context",
+                ),
+            ],
+            &waiting,
+            Some("timed out waiting for database startup"),
+        )?;
         db.with_sibling(async |other| {
             let wrong = ("MYCTX_DATABASE_URL", other.owner_url.as_str());
             let message = cli_with(db, &[settings, wrong], &gc, Some("different databases"))?;
@@ -220,7 +233,7 @@ async fn override_selects_the_login_but_cannot_move_the_stores() -> Result<()> {
             cli_with(
                 db,
                 &[settings, wrong],
-                &["worker"],
+                &waiting,
                 Some("different databases"),
             )?;
             Ok(())

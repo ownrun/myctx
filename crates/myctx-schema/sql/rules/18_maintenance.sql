@@ -11,6 +11,9 @@ DECLARE
   paused_job boolean;
   result jsonb := '{}';
   target text;
+  deleted_blob uuid;
+  store text;
+  upload mcp.blob_uploads;
 BEGIN
   SELECT * INTO STRICT m FROM mcp.maintenance WHERE singleton FOR UPDATE;
   at_time := clock_timestamp();
@@ -70,6 +73,28 @@ BEGIN
     FOR target IN SELECT jsonb_array_elements_text(args->'keys') LOOP
       IF NOT m.targets ? target THEN RAISE EXCEPTION 'Unknown pending target'; END IF;
       IF action = 'resolve' THEN
+        deleted_blob := (args->>'deleted_blob')::uuid;
+        IF deleted_blob IS NOT NULL THEN
+          store := m.targets->target->>'store';
+          IF store IS NULL OR EXISTS (
+            SELECT FROM context.blobs WHERE uri = 'store:' || store || '/v1/' || deleted_blob::text
+          ) THEN
+            RAISE EXCEPTION 'A live object may be missing. Restore and verify it before reconciliation';
+          END IF;
+          -- GC protects unfinished uploads. Only expiry may settle its own unpublished
+          -- abort_requested object after the provider confirms DeleteObject finished.
+          SELECT * INTO upload FROM mcp.blob_uploads WHERE blob_id = deleted_blob FOR UPDATE;
+          IF FOUND AND upload.status NOT IN ('published', 'aborted') THEN
+            IF m.operation <> 'expiry' OR upload.status <> 'abort_requested'
+               OR upload.store_name IS DISTINCT FROM store OR upload.s3_key IS DISTINCT FROM target
+               OR upload.store_id IS DISTINCT FROM (m.targets->target->>'store_id')::uuid
+               OR mcp.check_file_published(upload.file_id) THEN
+              RAISE EXCEPTION 'Cannot settle a published or unrelated upload';
+            END IF;
+            UPDATE mcp.blob_uploads SET status = 'aborted', encrypted_dek = NULL, updated_at = clock_timestamp()
+            WHERE id = upload.id;
+          END IF;
+        END IF;
         INSERT INTO mcp.maintenance_decisions(request_id, target, evidence)
           VALUES (m.request_id, target, args->>'evidence');
       END IF;
@@ -113,6 +138,9 @@ BEGIN
   ELSIF action = 'check' THEN
     RETURN result;
   ELSIF action = 'clean' AND m.operation IN ('daily','full','partial') THEN
+    -- This transaction holds the claim row for the entire statement. Cover its
+    -- five minute timeout, then return to the ordinary lease before committing.
+    UPDATE mcp.maintenance SET expires = at_time + interval '6 minutes';
     RETURN result;
   ELSE
     RAISE EXCEPTION 'Invalid maintenance step';
@@ -126,6 +154,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   PERFORM mcp.maintenance_step('clean', token, '{}');
   RETURN QUERY SELECT * FROM context.purge_trash(100);
+  PERFORM mcp.maintenance_step('renew', token, '{}');
 END;
 $$;
 
@@ -140,6 +169,7 @@ BEGIN
   ELSE
     PERFORM context.rebuild_vocabulary();
   END IF;
+  PERFORM mcp.maintenance_step('renew', token, '{}');
 END;
 $$;
 
@@ -156,6 +186,9 @@ BEGIN
     UNION ALL
     SELECT NULL::text, u.store_name::text, u.store_id, u.blob_id FROM mcp.blob_uploads u
     WHERE u.status NOT IN ('published', 'aborted');
+  IF token IS NOT NULL THEN
+    PERFORM mcp.maintenance_step('renew', token, '{}');
+  END IF;
 END;
 $$;
 

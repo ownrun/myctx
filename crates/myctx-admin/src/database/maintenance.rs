@@ -55,6 +55,19 @@ pub enum Outcome {
 
 pub(super) async fn run(cmd: Command) -> Result<()> {
     let url = resolve_owner_database_url()?;
+    if matches!(cmd, Command::Pair | Command::Backup { .. }) {
+        // SQLx honors PGHOSTADDR even for a URL with a host. Never let a default
+        // redirect just one of the claim and the dump to a different server.
+        anyhow::ensure!(
+            env::var_os("PGHOSTADDR").is_none(),
+            "unset PGHOSTADDR for backups"
+        );
+        let address = endpoint(&url)?;
+        anyhow::ensure!(
+            address.port().is_some() || env::var_os("PGPORT").is_none_or(|v| v == "5432"),
+            "unset PGPORT or specify the port in the backup URL"
+        );
+    }
     let pool = connect_same_version(&url).await?;
     let db = Maintenance::new(pool.clone());
     let output = match cmd {
@@ -102,6 +115,7 @@ pub(super) async fn run(cmd: Command) -> Result<()> {
                 detail["store_id"] == json!(ids.get(&store)),
                 "store identity changed since dispatch"
             );
+            let mut deleted_blob = None;
             let proof = match cfg {
                 StoreConfig::S3Encrypted(s3) => {
                     anyhow::ensure!(
@@ -120,12 +134,11 @@ pub(super) async fn run(cmd: Command) -> Result<()> {
                         "store destination changed"
                     );
                     let used = live.contains(&BlobRef::StoreV1 { store, blob_id: id });
-                    anyhow::ensure!(
-                        !(used
-                            && detail["upload_id"].is_null()
-                            && matches!(result, Outcome::Finished)),
-                        "a live object may be missing. Restore and verify it before reconciliation"
-                    );
+                    // An abort_requested upload also appears in live_copies. PostgreSQL
+                    // checks the upload and published references under the request lock.
+                    if detail["upload_id"].is_null() && matches!(result, Outcome::Finished) {
+                        deleted_blob = Some(id.as_uuid());
+                    }
                     format!("{result:?}, referenced={used}. {evidence}")
                 }
                 StoreConfig::LocalPlaintext(local) => {
@@ -160,7 +173,7 @@ pub(super) async fn run(cmd: Command) -> Result<()> {
             step(
                 &pool,
                 "resolve",
-                json!({"id":request_id,"keys":[target],"evidence":proof}),
+                json!({"id":request_id,"keys":[target],"evidence":proof,"deleted_blob":deleted_blob}),
             )
             .await?;
             serde_json::to_string_pretty(&db.status().await?)?
@@ -252,6 +265,12 @@ fn restore_local(root: &Path, detail: &Value, address: &BlobRef, used: bool) -> 
             fs::File::open(path.parent().context("missing parent")?)?.sync_all()?;
         }
     }
+    // No sweep visits .gc files. Unlink the temporary name only after the live
+    // copy is durable. A retry after an interrupted unlink is safe.
+    if moved.try_exists()? {
+        fs::remove_file(moved)?;
+        fs::File::open(root.join(".tmp"))?.sync_all()?;
+    }
     Ok(())
 }
 
@@ -281,6 +300,17 @@ fn endpoint(url: &DatabaseUrl) -> Result<url::Url> {
         parsed
             .set_password(None)
             .map_err(|()| anyhow::anyhow!("invalid owner address"))?;
+    }
+    // DatabaseUrl normalizes away libpq's system root setting for SQLx.
+    // Reconstruct it for libpq without replacing a configured CA bundle.
+    if parsed
+        .query_pairs()
+        .any(|(k, v)| k == "sslmode" && v == "verify-full")
+        && !parsed.query_pairs().any(|(k, _)| k == "sslrootcert")
+    {
+        parsed
+            .query_pairs_mut()
+            .append_pair("sslrootcert", "system");
     }
     Ok(parsed)
 }
@@ -408,6 +438,7 @@ async fn backup(
         "refusing a dump that could omit rows. Check table ownership and row policies"
     );
     let mut pg = child("pg_dump");
+    pg.env("PGUSER", "myctx_owner").env("PGPORT", "5432");
     let address = endpoint(url)?;
     let raw = url::Url::parse(url.as_ref().expose())?;
     if let Some(password) = raw.password() {
@@ -489,6 +520,31 @@ mod tests {
     }
 
     #[test]
+    fn dump_uses_system_or_explicit_ca_roots() -> Result<()> {
+        ["", "&sslrootcert=system", "&sslrootcert=/etc/ca.pem"]
+            .into_iter()
+            .try_for_each(|suffix| {
+                let raw = format!(
+                    "postgresql://myctx_owner@db.example/context?sslmode=verify-full{suffix}"
+                );
+                let url = DatabaseUrl::try_new(raw.into())?;
+                let certs = endpoint(&url)?
+                    .query_pairs()
+                    .filter_map(|(k, v)| (k == "sslrootcert").then(|| v.into_owned()))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    certs,
+                    [if suffix.contains("/etc") {
+                        "/etc/ca.pem"
+                    } else {
+                        "system"
+                    }]
+                );
+                anyhow::Ok(())
+            })
+    }
+
+    #[test]
     fn restore_a_displaced_copy_only_after_checking_its_name_and_bytes() -> Result<()> {
         use sha2::{Digest as _, Sha256};
         let dir = tempfile::tempdir()?;
@@ -507,6 +563,12 @@ mod tests {
         assert!(!path.exists());
         fs::write(&moved, b"live")?;
         restore_local(dir.path(), &detail, &address, true)?;
+        assert_eq!(fs::read(&path)?, b"live");
+        assert!(!moved.exists());
+        restore_local(dir.path(), &detail, &address, true)?;
+        fs::write(&moved, b"unused")?;
+        restore_local(dir.path(), &detail, &address, false)?;
+        assert!(!moved.exists());
         assert_eq!(fs::read(&path)?, b"live");
         Ok(())
     }

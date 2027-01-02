@@ -14,6 +14,8 @@ Use [backup.sh](../../self-hosting/restic/backup.sh) with `pg_dump`, `restic`, `
 
 Set the following in the backup job. Use an explicit owner connection with host, database and login, for example `postgresql://myctx_owner:PASSWORD@db.example.org/context?sslmode=verify-full`. With peer authentication run as the owner account and use `postgresql:///context?host=/run/postgresql`. The job passes any password to the dump process through its environment.
 
+Unset `PGHOSTADDR` and `PGPORT` for the job. Put a nonstandard port in the URL. Pairing and capture reject an inherited host address or a nonstandard default port that could redirect only one connection. With `sslmode=verify-full`, the dump uses system roots unless the URL names a CA file with `sslrootcert`.
+
 ```sh
 export MYCTX_CONFIG=/etc/myctx/config.toml
 export MYCTX_DATABASE_URL_FILE=/etc/myctx-backup/owner_url
@@ -108,7 +110,9 @@ restic restore latest --tag myctx-complete --target ./restored
 
 Use the dump and stores from that same snapshot. For an older backup with only the `myctx` and `automated` tags, check that the job succeeded and restore by its exact snapshot ID. Never fall back to an unfiltered `latest`.
 
-Always restore as `myctx_owner`, never as `postgres`. A backup can contain code that runs during the restore. `postgres` only loads `pg_trgm` for that login, which one of the search functions needs.
+**Use the release that wrote the backup.** For a backup from before the role rename, use that release's restore guide, for example [v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/backup-and-restore.md#restore-a-backup). Restore as `context` in an isolated cluster with the old roles. For a rollback in the existing cluster follow [the steps below](#go-back-to-a-backup).
+
+For a backup with the new roles, restore as `myctx_owner`, never as `postgres`. A backup can contain code that runs during the restore. `postgres` only loads `pg_trgm` for that login, which one of the search functions needs.
 
 <a name="restore-docker-compose"></a>
 
@@ -247,25 +251,13 @@ Use this when [undoing an upgrade](../operations.md#undo-an-upgrade) needs the b
      -c 'CREATE DATABASE context'
    ```
 
-3. Install the old version, or set `MYCTX_IMAGE` to it, and restore the `config.toml` and the other setup files that it used. For v0.1.10 that includes the [key for secret fields](secrets.md#back-up-the-key), and there is no `worker` and no `gc`.
-4. Prepare the empty database. `db roles-sql` of v0.1.10 and earlier creates only the roles, so the other commands are needed too. For semantic search, also run [`enable-vector.sql`](../../self-hosting/docker/enable-vector.sql) as `postgres`.
+3. If the target release uses `context` as owner, [reverse the rename](../decisions/0026-clean-up-in-the-worker.md#63-roll-back-the-rename) before preparing the empty database. Do this only when every database using these cluster roles can go back together. Otherwise restore in an isolated cluster. Restore the matching login settings and peer mappings.
+4. Install the target version, or set `MYCTX_IMAGE` to it. Restore its settings and keys. Use that version's setup and restore instructions.
 
-   ```sh
-   # Docker Compose:
-   docker compose run --rm -T myctx db roles-sql |
-     docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1
-   docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1 \
-     -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm' -c 'CREATE EXTENSION IF NOT EXISTS unaccent' \
-     -c 'ALTER DATABASE context OWNER TO myctx_owner'
+   - For [v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/backup-and-restore.md#restore-a-backup), run its `db setup-sql` and restore as `context`. For [older releases](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/backup-and-restore.md#go-back-to-a-backup), follow the steps for `db roles-sql`, extensions and ownership there.
+   - For a release with `myctx_owner`, start at step 1 for [Compose](#restore-docker-compose) or a [host](#restore-host-postgresql) with the empty database. Restore as `myctx_owner`.
 
-   # Host:
-   /usr/local/bin/myctx db roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
-   sudo -u postgres psql -d context -v ON_ERROR_STOP=1 \
-     -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm' -c 'CREATE EXTENSION IF NOT EXISTS unaccent' \
-     -c 'ALTER DATABASE context OWNER TO myctx_owner'
-   ```
-
-5. Continue at step 2 of the restore for [Compose](#restore-docker-compose) or a [host](#restore-host-postgresql). In step 3, the setup files are done already. The file stores depend on the clean-up:
+5. Before starting clients, check the stores and run the matching release's `db check` and `doctor`.
 
    - Neither `myctx gc` nor `myctx gc-blobs` has run since the backup: leave the stores alone. The uploaded files are still in place.
    - One of them has run, for example the daily worker job: it may have deleted files that the backup needs. Copy those that are missing from the backup of the stores, and delete nothing there. For S3, restore the deleted objects from the mirror or the versions of the bucket.

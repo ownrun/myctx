@@ -128,17 +128,18 @@ impl S3EncryptedGcStore {
 }
 
 fn refused(error: &S3Error) -> bool {
-    matches!(
-        error,
-        S3Error::Signing(_)
-            | S3Error::WriteXml(_)
-            | S3Error::PreconditionFailed { .. }
-            | S3Error::HttpStatus {
-                status: 400..=499,
-                code: Some(_),
-                ..
-            }
-    )
+    error.definitely_not_executed()
+        || matches!(
+            error,
+            S3Error::Signing(_)
+                | S3Error::WriteXml(_)
+                | S3Error::PreconditionFailed { .. }
+                | S3Error::HttpStatus {
+                    status: 400..=499,
+                    code: Some(_),
+                    ..
+                }
+        )
 }
 
 impl BlobStoreGc for S3EncryptedGcStore {

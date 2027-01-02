@@ -9,7 +9,7 @@ use myctx_config::stores;
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_database::auth::users::EnabledUser;
 use myctx_database::db::DbPools;
-use myctx_database::options::{DatabaseLogin, DatabaseUrl, PoolOptions};
+use myctx_database::options::{DatabaseLogin, DatabaseUrl, DestinationMismatch, PoolOptions};
 use myctx_database::{Database, connected_accounts};
 use myctx_identity::OAuthState;
 use myctx_sealing::Keys;
@@ -38,7 +38,8 @@ where
     let attempt = async {
         loop {
             match check().await {
-                Ok(value) => return value,
+                Ok(value) => return Ok(value),
+                Err(error) if error.is::<DestinationMismatch>() => return Err(error),
                 Err(error) => {
                     let text = format!("{error:#}");
                     if last_error
@@ -56,7 +57,7 @@ where
     tokio::time::timeout(limit, attempt)
         .await
         .map_err(|elapsed| last_error.unwrap_or_else(|| elapsed.into()))
-        .context("timed out waiting for database startup")
+        .context("timed out waiting for database startup")?
 }
 
 pub(crate) struct ConnectedDatabase {
@@ -78,15 +79,20 @@ pub(crate) async fn connect_database(
     } else {
         "server.db_url"
     };
-    if let Some(url) = address {
-        url.check_destination(&options.url, DatabaseLogin::Runtime)
-            .await
-            .context(
-                "checking MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE against server.db_url",
-            )?;
-        options.url = url;
-    }
-    wait_for_database(wait, || open_database(&options, main_key, source)).await
+    let configured = address.map(|url| std::mem::replace(&mut options.url, url));
+    wait_for_database(wait, || async {
+        if let Some(original) = &configured {
+            options
+                .url
+                .check_destination(original, DatabaseLogin::Runtime)
+                .await
+                .context(
+                    "checking MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE against server.db_url",
+                )?;
+        }
+        open_database(&options, main_key, source).await
+    })
+    .await
 }
 
 async fn open_database(
@@ -467,6 +473,11 @@ mod tests {
         attempts.set(0);
         wait_for_database(Duration::from_secs(30), connect).await?;
         assert_eq!(attempts.get(), 2);
+        let refused = wait_for_database(Duration::from_secs(3), || async {
+            Err::<(), _>(anyhow::Error::new(DestinationMismatch::Database))
+        })
+        .await;
+        assert!(refused.is_err_and(|err| err.is::<DestinationMismatch>()));
         Ok(())
     }
 }

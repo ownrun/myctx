@@ -51,4 +51,43 @@ BEGIN
   PERFORM mcp.maintenance_step('finish', t, '{"success":true}');
   ASSERT (SELECT due = last_success + interval '24 hours' AND ticket IS NULL FROM mcp.maintenance);
 END $$;
+-- A lost DeleteObject reply leaves the expiry row in abort_requested. It
+-- protects the object from GC, but the owner can settle this exact deletion.
+INSERT INTO context.users (username) VALUES ('alice');
+DO $$
+DECLARE
+  t uuid; r uuid;
+  sid uuid := uuidv7();
+  bid uuid := uuidv7();
+  decision jsonb;
+BEGIN
+  INSERT INTO mcp.blob_uploads (
+    user_id, actor, space, store_name, store_id, blob_id, s3_key, s3_upload_id,
+    chunks_per_part, gen_id, gen_commitment, encrypted_dek, filename, reason,
+    total_size_bytes, part_size_bytes, total_parts, status, expires_at
+  ) VALUES (
+    context.resolve_user_id('alice'), 'console', 'alice', 'store', sid, bid, 'key', 'upload',
+    5, 1, repeat('a', 64), decode(repeat('00', 72), 'hex'), 'a.pdf', 'test',
+    3, 5242880, 1, 'open', now() - interval '1 hour'
+  );
+  t := (mcp.maintenance_step('claim', NULL, '{"operation":"expiry"}')->>'ticket')::uuid;
+  r := (mcp.maintenance_step('dispatch', t, jsonb_build_object(
+    'key', jsonb_build_object('store', 'store', 'store_id', sid)
+  ))->>'id')::uuid;
+  PERFORM mcp.maintenance_step('finish', t, '{"success":false}');
+  PERFORM mcp.maintenance_step('pause', NULL, '{}');
+  decision := jsonb_build_object('id', r, 'keys', jsonb_build_array('key'), 'deleted_blob', bid, 'evidence', 'confirmed');
+  BEGIN
+    PERFORM mcp.maintenance_step('resolve', NULL, decision);
+    RAISE EXCEPTION 'resolved an open upload';
+  EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM LIKE 'Cannot settle%';
+  END;
+  UPDATE mcp.blob_uploads SET status = 'abort_requested' WHERE blob_id = bid;
+  ASSERT EXISTS (SELECT FROM mcp.live_copies(NULL) WHERE blob_id = bid);
+  PERFORM mcp.maintenance_step('resolve', NULL, decision);
+  ASSERT NOT EXISTS (SELECT FROM mcp.live_copies(NULL) WHERE blob_id = bid);
+  ASSERT (SELECT status = 'aborted' AND encrypted_dek IS NULL FROM mcp.blob_uploads WHERE blob_id = bid);
+  PERFORM mcp.maintenance_step('resume', NULL, '{}');
+  ASSERT mcp.maintenance_step('claim', NULL, '{"operation":"backup"}') ? 'ticket';
+END $$;
 ROLLBACK;

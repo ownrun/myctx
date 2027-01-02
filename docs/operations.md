@@ -247,7 +247,8 @@ Going back to v0.1.9 or earlier only works from [the backup](operations/backup-a
 1. Find the last migration that `myctx db status` showed as applied before the upgrade. If the upgrade added none, continue at step 4.
 2. As the database owner, run `myctx db revert --to VERSION --dry-run` with the new version, because the old one cannot undo newer migrations. Without `--to`, only the newest migration is reverted.
 3. Repeat it with `--yes` instead of `--dry-run`.
-4. Install the old version and restore the `config.toml`, the Compose file or systemd units and the other setup files that it used. Older versions do not know newer settings.
-5. Run `myctx db migrate` with the old version. It loads its own access rules. Until then only the database owner has access.
+4. If the old version uses `context`, `myctx_mcp` and `myctx_user`, [reverse the role rename](decisions/0026-clean-up-in-the-worker.md#63-roll-back-the-rename) now, while the new SQL scripts are available. Coordinate all databases on the cluster. Restore the old authentication rules and credentials.
+5. Install the old version and restore its `config.toml`, Compose file or systemd units and other settings.
+6. Run `myctx db migrate` and `myctx db check` as the old version's owner. Run `myctx doctor` as its runtime login before restarting.
 
 If a migration cannot be undone, go back to the backup from before the upgrade.

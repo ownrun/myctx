@@ -30,11 +30,15 @@ pub enum DatabaseLogin {
 }
 
 impl DatabaseLogin {
-    pub async fn check(self, conn: &mut PgConnection) -> sqlx::Result<()> {
-        let expected = match self {
+    fn name(self) -> &'static str {
+        match self {
             Self::Owner => "myctx_owner",
             Self::Runtime => "myctx_runtime",
-        };
+        }
+    }
+
+    pub async fn check(self, conn: &mut PgConnection) -> sqlx::Result<()> {
+        let expected = self.name();
         // No casts, functions or operators before the login is known.
         let (login, role): (String, String) = sqlx::query_as("SELECT session_user, current_user")
             .fetch_one(conn)
@@ -46,6 +50,15 @@ impl DatabaseLogin {
         }
         Ok(())
     }
+}
+
+/// A completed comparison refused the override. Waiting for startup cannot fix it.
+#[derive(Debug, thiserror::Error)]
+pub enum DestinationMismatch {
+    #[error("the two addresses reach different databases")]
+    Database,
+    #[error("the selected database login must be {0}")]
+    Login(&'static str),
 }
 
 impl DatabaseUrl {
@@ -68,8 +81,13 @@ impl DatabaseUrl {
                 .map_err(|_secret| {
                     anyhow::anyhow!("cannot compare the two PostgreSQL connections")
                 })?;
-            anyhow::ensure!(same, "the two addresses reach different databases");
-            login.check(&mut selected).await?;
+            anyhow::ensure!(same, DestinationMismatch::Database);
+            match login.check(&mut selected).await {
+                Err(sqlx::Error::Protocol(_)) => {
+                    return Err(DestinationMismatch::Login(login.name()).into());
+                }
+                result => result?,
+            }
             Ok(())
         };
         tokio::time::timeout(Duration::from_secs(10), compare)

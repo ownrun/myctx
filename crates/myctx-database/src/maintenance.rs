@@ -111,6 +111,30 @@ impl Maintenance {
         Ok(tokio::time::timeout(Duration::from_secs(45), future).await??)
     }
 
+    // A purge, refresh or reference scan holds the claim row and renews it
+    // inside that transaction. Retry only lock contention, never a stale ticket.
+    async fn renew(&self, id: Uuid) -> Result<()> {
+        let retry = async {
+            loop {
+                match self.step("renew", Some(id), json!({})).await {
+                    Ok(_) => return Ok(()),
+                    Err(err)
+                        if err
+                            .downcast_ref::<sqlx::Error>()
+                            .and_then(sqlx::Error::as_database_error)
+                            .and_then(|e| e.code())
+                            .as_deref()
+                            == Some("55P03") =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(360), retry).await?
+    }
+
     pub async fn status(&self) -> Result<Value> {
         self.step("status", None, json!({})).await
     }
@@ -142,9 +166,7 @@ impl Maintenance {
         let renew = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
-                self.step("renew", Some(id), json!({}))
-                    .await
-                    .context("maintenance renewal failed")?;
+                self.renew(id).await.context("maintenance renewal failed")?;
             }
         };
         let result = tokio::select! {
@@ -320,6 +342,33 @@ mod tests {
             second.run(Operation::Full, async { Ok(()) }).await?;
             assert!(second.status().await?["last_success"].is_string());
             second.0.close().await;
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18"]
+    async fn renewal_waits_for_a_cleanup_transaction() -> Result<()> {
+        isolated(async |db| {
+            let runtime = Maintenance::new(PgPool::connect(&db.prepare().await?).await?);
+            runtime
+                .run(Operation::Full, async {
+                    let mut tx = runtime.begin().await?;
+                    lock(&mut tx).await?;
+                    let release = async {
+                        until_blocked(&db.admin).await?;
+                        // The runtime lock timeout is two seconds.
+                        tokio::time::sleep(Duration::from_millis(2200)).await;
+                        tx.commit().await?;
+                        anyhow::Ok(())
+                    };
+                    let (renewed, released) = tokio::join!(runtime.renew(ticket()?), release);
+                    released?;
+                    renewed
+                })
+                .await?;
+            runtime.0.close().await;
             Ok(())
         })
         .await

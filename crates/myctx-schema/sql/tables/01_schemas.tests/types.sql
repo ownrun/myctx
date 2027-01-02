@@ -101,6 +101,14 @@ BEGIN
   ),
   ('sealed_value', ARRAY['\x02' || repeat('00', 48), '\x02' || repeat('ff', 60)],
     ARRAY['\x02' || repeat('00', 47), '\x03' || repeat('00', 48), '', repeat('readable ', 9)]),
+  (
+    'maintenance_operation',
+    ARRAY['daily', 'full', 'partial', 'expiry', 'drain', 'move', 'rotate', 'verify', 'backup'],
+    ARRAY['', 'Daily', 'other']
+  ),
+  ('maintenance_target', ARRAY['a', 'store/blobs/key'], ARRAY['']),
+  ('maintenance_evidence', ARRAY['a', 'provider confirmed'], ARRAY['']),
+  ('maintenance_actor', ARRAY['myctx_owner', 'postgres'], ARRAY[]::text[]),
   ('page_number', ARRAY['1', '100'], ARRAY['0', '-1', '101']);
 
   SELECT string_agg(typname, ', ') INTO untested FROM pg_type

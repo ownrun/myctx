@@ -20,9 +20,12 @@ use myctx_blobs::maintenance::{
 };
 use myctx_blobs::multipart_uploads::MultipartUploadStore;
 use myctx_blobs::options::file_bytes_per_part;
-use myctx_blobs::{BlobStore as _, EncryptedStore, S3EncryptedBlobStore};
+use myctx_blobs::{
+    BlobListEntry, BlobStore as _, BlobStoreGc as _, EncryptedStore, S3EncryptedBlobStore,
+};
 use myctx_config::stores;
 use myctx_config::{Config, RuntimeSecrets};
+use myctx_database::maintenance::{Maintenance, Operation};
 use myctx_test_basics::TestTempDir;
 use myctx_test_server::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block, sha256_hex,
@@ -1987,6 +1990,29 @@ blob_dir = "{local}"
         assert_eq!(gc_zero.totals.deleted, 1);
         assert!(mock_gc.get_raw_object(&gc_fresh_key).is_none());
         assert!(mock_gc.get_raw_object("gcprod/keys/gen-1.age").is_some());
+        // A definite refusal must settle just that dispatch. A backup can run
+        // immediately and retrying the deletion requires a new dispatch.
+        let db = Maintenance::new(context_pool.clone());
+        let cleanup = gc_s3.gc_store();
+        let entry = BlobListEntry {
+            blob_ref: BlobRef::StoreV1 { store: gc_name.clone(), blob_id: gc_fresh_id },
+            stored_size_bytes: 1,
+            modified_at: Some(now),
+        };
+        mock_gc.reset_request_count();
+        db.run(Operation::Expiry, async {
+            myctx_transfers::gc::recorded(&gc_name, Some(gc_gen1.store_id), None, async {
+                mock_gc.inject_next_error(http::StatusCode::SERVICE_UNAVAILABLE, "SlowDown", "later");
+                assert!(cleanup.abort_upload(&gc_fresh_key, "upload").await.is_err());
+                mock_gc.inject_next_error(http::StatusCode::TOO_MANY_REQUESTS, "", "later");
+                assert!(cleanup.delete_uploaded_object(&gc_fresh_key).await.is_err());
+                mock_gc.inject_next_error(http::StatusCode::SERVICE_UNAVAILABLE, "SlowDown", "later");
+                assert!(cleanup.delete_batch(&[entry]).await.is_err());
+            }).await
+        }).await?;
+        assert_eq!(mock_gc.request_count(), 3);
+        db.run(Operation::Backup, async { Ok(()) }).await?;
+
         // The provider deleted one object without returning its result, and refused a second.
         // Even though the first key is absent, no second request or backup may take over.
         mock_gc.put_raw_object(&gc_fresh_key,vec![1]);
@@ -2005,7 +2031,6 @@ blob_dir = "{local}"
             },
         ).await.err().context("lost S3 reply")?;
         assert!(unknown.to_string().contains("maintenance status"),"{unknown:#}");
-        let db=myctx_database::maintenance::Maintenance::new(context_pool.clone());
         let status=db.status().await?;
         let pending=status["targets"].as_object().context("unresolved targets")?;
         assert_eq!(pending.len(),1);

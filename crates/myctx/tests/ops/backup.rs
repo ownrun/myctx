@@ -278,6 +278,31 @@ fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTemp
         .env("MYCTX_DATABASE_URL_FILE", &owner_file)
         .args(["db", "maintenance", "pair"]))?;
 
+    // Reject conflicting defaults before opening either connection. The pairing
+    // and dump cannot silently land on different clusters with the same name.
+    ["PGPORT", "PGHOSTADDR"]
+        .into_iter()
+        .try_for_each(|setting| {
+            let output = command(env!("CARGO_BIN_EXE_myctx"))
+                .env(
+                    "MYCTX_DATABASE_URL",
+                    "postgresql://myctx_owner@db.example/context",
+                )
+                .env(
+                    setting,
+                    if setting == "PGPORT" {
+                        "6543"
+                    } else {
+                        "127.0.0.1"
+                    },
+                )
+                .args(["db", "maintenance", "pair"])
+                .output()?;
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains(setting));
+            anyhow::Ok(())
+        })?;
+
     // Neither a missing mirror nor an unpaired repository may reach pg_dump.
     ["S3_BACKUP_HOOK", "RESTIC_REPOSITORY"]
         .into_iter()

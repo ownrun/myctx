@@ -90,7 +90,7 @@ impl S3Client {
         condition: PutCondition,
     ) -> Result<ETag, S3Error> {
         type CanRetry = fn(&S3Error) -> bool;
-        let conditional: CanRetry = S3Error::is_retryable_for_conditional_write;
+        let conditional: CanRetry = S3Error::definitely_not_executed;
         let (condition, can_retry) = match condition {
             PutCondition::Always => (None, S3Error::is_retryable as CanRetry),
             PutCondition::IfAbsent => (Some(("if-none-match", "*".to_string())), conditional),
