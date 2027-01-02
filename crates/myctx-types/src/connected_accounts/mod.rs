@@ -111,7 +111,7 @@ impl AccountAccess {
     pub fn allows(kind: ConnectorKind) -> &'static str {
         match kind {
             ConnectorKind::Imap => {
-                "An assistant can search and read everything in this mailbox. It can import from it, move mails to the archive and back, and save drafts, only as far as its level and sign-in allow. Moving mail to the trash needs your click each time. Mail can hold login codes, and anybody can send you one."
+                "An assistant can search and read everything in this mailbox. It can import from it, move mails to the archive and back, and save drafts, only as far as its level and sign-in allow. Moving mail to the trash needs your click each time. Allow does not turn on sending. Mail can hold login codes, and anybody can send you one."
             }
             ConnectorKind::Paperless => {
                 "An assistant can search and read everything on this Paperless server. It can import from it and upload documents and files from myctx only as far as its level and sign-in allow. Moving a document and all its versions to the trash needs your click each time."

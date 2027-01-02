@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Context as _;
@@ -5,16 +6,12 @@ use jiff::Timestamp;
 use myctx_connector_imap::submission::{Envelope, SubmissionReply};
 use myctx_database::Database;
 use myctx_database::access::agents::{AgentClientIdentity, observe_agent};
-use myctx_database::connected_accounts::accounts::get_user_connected_account;
-use myctx_database::connected_accounts::mail_sends::{
-    MailSendAnswer, mail_send_answer, open_mail_send,
-};
+use myctx_database::connected_accounts::accounts::get_user_connected_account as read_account;
+use myctx_database::connected_accounts::mail_sends::{MailSendAnswer, mail_send_answer};
 use myctx_net_guard::Port;
 use myctx_sealing::Keys;
 use myctx_test_database::{isolated, new_data_key};
-use myctx_types::{
-    BoxFuture, EffectiveScopes, MailPreview, MailSetupUuid, OidcSubject, StoredOidcIssuer, UserId,
-};
+use myctx_types::{EffectiveScopes, MailSetupUuid, OidcSubject, StoredOidcIssuer, UserId};
 use sqlx::postgres::PgPoolOptions;
 
 use super::*;
@@ -22,12 +19,12 @@ use super::*;
 const MESSAGE: &str =
     "From: alice@example.com\r\nTo: bob@example.com\r\n\r\nCafé  tomorrow?\r\n.\r\n";
 
-struct LostSave {
+struct AcceptOnce {
     attempts: Arc<AtomicUsize>,
-    writer: DbPools,
+    close_after_acceptance: Option<DbPools>,
 }
 
-impl SubmissionTransport for LostSave {
+impl SubmissionTransport for AcceptOnce {
     type Envelope = Self;
 
     fn begin(self, settings: &OutgoingSettings) -> BoxFuture<'_, Option<Self>> {
@@ -38,7 +35,7 @@ impl SubmissionTransport for LostSave {
     }
 }
 
-impl Envelope for LostSave {
+impl Envelope for AcceptOnce {
     fn recipient<'a>(&'a mut self, address: &'a MailAddress) -> BoxFuture<'a, bool> {
         Box::pin(async move { address.as_ref() == "bob@example.com" })
     }
@@ -48,7 +45,9 @@ impl Envelope for LostSave {
             assert_eq!(message.as_ref().expose(), MESSAGE);
             self.attempts.fetch_add(1, Ordering::SeqCst);
             // The other replica can still read the reservation, but this one cannot save the result.
-            self.writer.close().await;
+            if let Some(writer) = self.close_after_acceptance {
+                writer.close().await;
+            }
             SubmissionReply::Accepted
         })
     }
@@ -62,6 +61,16 @@ fn caller(id: UserId, scopes: EffectiveScopes) -> Caller {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
 async fn acceptance_followed_by_a_lost_save_never_releases_another_attempt() -> anyhow::Result<()> {
+    acceptance(true, MailChangeState::Unknown).await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn acceptance_with_a_saved_result_stays_done() -> anyhow::Result<()> {
+    acceptance(false, MailChangeState::Done).await
+}
+
+async fn acceptance(lose_save: bool, expected: MailChangeState) -> anyhow::Result<()> {
     isolated(async |db| {
         let url = db.prepare().await?;
         let time = Duration::from_secs(30);
@@ -104,7 +113,7 @@ async fn acceptance_followed_by_a_lost_save_never_releases_another_attempt() -> 
         .bind(settings.setup.as_uuid())
         .execute(&db.admin)
         .await?;
-        let account = get_user_connected_account(&database, &assistant, settings.account)
+        let account = read_account(&database, &assistant, settings.account)
             .await?
             .context("account")?;
         let mail = MailToSend {
@@ -127,24 +136,29 @@ async fn acceptance_followed_by_a_lost_save_never_releases_another_attempt() -> 
             .context("question")?;
         let preview = open_mail_send(&database, &person, id).await?.context("preview")?;
         assert_eq!(preview.preview.text.as_ref().expose(), "Café  tomorrow?\n.\n");
+        assert!(!format!("{:?}", preview.preview).contains("example.com"));
+        assert!(!format!("{:?}", preview.preview).contains("tomorrow"));
         let target = route(&settings);
         let click = async || {
             claim_mail_send(&database, &person, id, preview.seen.clone(), &target, time).await
         };
         let claim = click().await?.context("first click")?;
         let attempts = Arc::new(AtomicUsize::new(0));
-        let mock = LostSave {
-            writer: writer.clone(),
+        let mock = AcceptOnce {
+            close_after_acceptance: lose_save.then(|| writer.clone()),
             attempts: Arc::clone(&attempts),
         };
-        let state = finish(claim, writer, person.clone(), settings, mock, Instant::now() + time).await;
-        assert_eq!(state, MailChangeState::Unknown);
+        let outgoing = OutgoingAccount::new(settings, mock);
+        let state = finish(claim, writer, person.clone(), outgoing, Instant::now() + time).await;
+        assert_eq!(state, expected);
         assert!(click().await?.is_none());
-        sqlx::query("UPDATE ingest.mail_changes SET runs_until = now() - interval '1 second'")
-            .execute(&db.admin).await?;
+        if lose_save {
+            sqlx::query("UPDATE ingest.mail_changes SET runs_until = now() - interval '1 second'")
+                .execute(&db.admin).await?;
+        }
         let poll = async || mail_send_answer(&database, &assistant, id).await;
-        assert!(matches!(poll().await?, Some(MailSendAnswer::Done(MailChangeState::Unknown))));
-        assert!(matches!(poll().await?, Some(MailSendAnswer::Done(MailChangeState::Unknown))));
+        assert!(matches!(poll().await?, Some(MailSendAnswer::Done(state)) if state == expected));
+        assert!(matches!(poll().await?, Some(MailSendAnswer::Done(state)) if state == expected));
         assert!(click().await?.is_none());
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
         Ok(())

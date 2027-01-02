@@ -1175,3 +1175,78 @@ async fn approvals_end_and_one_button_ends_all_denials() -> Result<()> {
         .await?;
     page.close().await
 }
+
+#[tokio::test]
+async fn a_send_click_posts_only_the_digest_and_a_lost_answer_never_offers_a_retry() -> Result<()> {
+    use myctx_console_api::access::{ApproveMailSendRequest, MailSendView};
+    use myctx_types::{MailAddress, MailPreview, MailSubject, RecordText};
+
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut question = question_view(
+        QuestionUuid::now_v7(),
+        [(); 3].map(|()| RecordUuid::now_v7()),
+    )?;
+    question.records.clear();
+    let seen = Sha256Hex::try_new("b3".repeat(32))?;
+    let body = format!(
+        "Café  tomorrow?\n.\n\n{}\n<b>Plain text</b>",
+        "Line.\n".repeat(300)
+    );
+    question.mail_send = Some(MailSendView {
+        connected_account: ConnectedAccountName::try_new("Letters")?,
+        seen: seen.clone(),
+        preview: MailPreview {
+            from: MailAddress::try_new("alice@example.com")?,
+            to: vec![MailAddress::try_new("bob@example.com")?],
+            cc: vec![MailAddress::try_new("copy@example.com")?],
+            subject: Some(MailSubject::try_new("Re: Lunch")?),
+            text: RecordText::try_entered(body.as_str())?,
+        },
+    });
+    let answers = serve_question(&page, &question, false, None).await?;
+    let clicks = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&clicks);
+    page.route(
+        format!("**/api/questions/{}/send", question.id),
+        move |req| {
+            let received = Arc::clone(&received);
+            async move {
+                if req.method != "POST" || !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                let Ok(click) = req.post_data_as::<ApproveMailSendRequest>() else {
+                    return RouteAction::json_status(400, api_error("Missing preview"));
+                };
+                received.lock().await.push(click);
+                RouteAction::json_status(504, api_error("No answer"))
+            }
+        },
+    )
+    .await?;
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    let send = button(&page, "Send mail");
+    send.wait_for().await?;
+    page.get_by_text("Letters").wait_for().await?;
+    page.get_by_text("alice@example.com").wait_for().await?;
+    page.get_by_text("bob@example.com").wait_for().await?;
+    page.get_by_text("copy@example.com").wait_for().await?;
+    page.get_by_text("Re: Lunch").wait_for().await?;
+    assert_eq!(
+        page.locator(".question-record.question-mail")
+            .text_content()
+            .await?,
+        body
+    );
+    assert_eq!(button(&page, "Allow").count().await?, 0);
+    assert!(clicks.lock().await.is_empty());
+    send.click().await?;
+    page.get_by_text("The mail may have been sent. Check before sending again.")
+        .wait_for()
+        .await?;
+    assert_eq!(send.count().await?, 0);
+    assert_eq!(*clicks.lock().await, vec![ApproveMailSendRequest { seen }]);
+    assert!(answers.lock().await.is_empty());
+    page.close().await
+}

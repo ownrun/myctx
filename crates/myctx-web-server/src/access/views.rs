@@ -135,6 +135,7 @@ pub fn question_view(row: approvals::Question) -> QuestionView {
             .collect(),
         change: None,
         mail_delete: None,
+        mail_send: None,
         file_delete: None,
         password: None,
         allowed: false,
@@ -208,7 +209,16 @@ fn file_left_out_view(left: FileLeftOut) -> FileLeftOutView {
 }
 
 pub fn request_view(request: OpenRequest) -> Result<QuestionView, ServiceError> {
+    let mut mail_send = None;
     let (row, password, mail_delete, file_delete) = match request {
+        OpenRequest::SendMail(row, asked) => {
+            mail_send = Some(wire::MailSendView {
+                connected_account: asked.connected_account,
+                seen: asked.seen,
+                preview: asked.preview,
+            });
+            (row, None, None, None)
+        }
         OpenRequest::Change(row) => (row, None, None, None),
         OpenRequest::DeleteMail(row, asked) => {
             let mail_delete = wire::MailDeleteView {
@@ -260,7 +270,7 @@ pub fn request_view(request: OpenRequest) -> Result<QuestionView, ServiceError> 
         }
     };
     let change = match row.change {
-        _ if mail_delete.is_some() || file_delete.is_some() => None,
+        _ if mail_delete.is_some() || file_delete.is_some() || mail_send.is_some() => None,
         Some(change) => Some(change_view(change)?),
         None => Some(ChangeView {
             title: "This cannot be done any more".into(),
@@ -287,6 +297,7 @@ pub fn request_view(request: OpenRequest) -> Result<QuestionView, ServiceError> 
         records: Vec::new(),
         change,
         mail_delete,
+        mail_send,
         file_delete,
         password,
         allowed: row.allowed,

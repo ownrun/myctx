@@ -43,7 +43,7 @@ fn AccessHint(kind: ConnectorKind) -> impl IntoView {
 pub(super) fn NewForAssistants(kind: ConnectorKind, on_shown: Callback<()>) -> impl IntoView {
     let notice = match kind {
         ConnectorKind::Imap => {
-            "Assistants with the level Edit that may use this mailbox can now also move mails to the archive and back, and save drafts. They do not ask each time, and they cannot send a mail. Moving mail to the trash needs your click each time. You see moves and drafts under What assistants did, and can move archived mails back there. If you do not want that, choose another setting below."
+            "Assistants with the level Edit that may use this mailbox can now also move mails to the archive and back, and save drafts. They do not ask each time. Allow does not turn on sending. Moving mail to the trash needs your click each time. You see moves and drafts under What assistants did, and can move archived mails back there. If you do not want that, choose another setting below."
         }
         ConnectorKind::Paperless => {
             "Assistants with the level Edit that may use this account can now upload documents and files from myctx without asking each time. Moving a document and all its versions to the trash needs your click each time. You see changes under What assistants did. If you do not want that, choose another setting below."

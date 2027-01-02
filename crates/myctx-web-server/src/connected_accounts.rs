@@ -20,7 +20,9 @@ use myctx_connector_host::sync::{
 };
 use myctx_connector_host::{ConnectedAccountError, Settings};
 use myctx_console_api::DeletedResponse;
-use myctx_console_api::access::{ApproveTrashRequest, MovedBackResponse};
+use myctx_console_api::access::{
+    ApproveMailSendRequest, ApproveTrashRequest, MailSendResponse, MovedBackResponse,
+};
 use myctx_console_api::connected_accounts::{
     AccountAccessRequest, AccountAssistantView, AssistantAccountRequest, ConnectedAccountDraftView,
     ConnectedAccountEnvelope, ConnectedAccountToggleResponse, ConnectedAccountsListEnvelope,
@@ -65,6 +67,7 @@ use crate::session::Session;
 use crate::session::web_session_auth_user;
 
 /// Leave time for the route to return after the connected account answers.
+const SEND_TIME: Duration = Duration::from_secs(90);
 const MOVE_TIME: Duration = Duration::from_secs(90);
 
 pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
@@ -106,6 +109,7 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
             endpoints::UNDISMISS_CONNECTED_ACCOUNT_ITEMS,
             post_api_undismiss_items,
         )
+        .on(endpoints::APPROVE_MAIL_SEND, post_api_approve_mail_send)
         .on(endpoints::APPROVE_MAIL_DELETE, post_api_approve_mail_delete)
         .on(endpoints::APPROVE_FILE_DELETE, post_api_approve_file_delete)
         .on(endpoints::MOVE_MAILS_BACK, post_api_move_back);
@@ -441,6 +445,20 @@ fn selected_items(
         return Err(ServiceError::Invalid("Choose at least one item to move.".into()).into());
     }
     Ok(request)
+}
+
+async fn post_api_approve_mail_send(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+    payload: Result<Json<ApproveMailSendRequest>, JsonRejection>,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let id = parse_uuid(&raw_id, "request")?;
+    let ApproveMailSendRequest { seen } = parse_json(payload)?;
+    let auth = web_session_auth_user(&session);
+    let state = sync.approve_mail_send(&auth, id, seen, SEND_TIME).await?;
+    Ok(no_cache_json(&MailSendResponse { state }))
 }
 
 async fn post_api_approve_mail_delete(

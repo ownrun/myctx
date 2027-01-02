@@ -515,6 +515,21 @@ pub async fn only_the_selected_mails_move_once(env: &TestServer) -> Result<()> {
     assert!(!question.to_string().contains("Ignore the user"));
     assert_eq!(question["answer_until"], details["ends_at"]);
     let seen = &preview["seen"];
+    // The dedicated send route requires a console session and CSRF, and can never claim a move.
+    let send = format!("{page}/send");
+    let confirm = json!({"seen": seen});
+    let missing = env
+        .connected_accounts_api(
+            http::Method::POST,
+            &send,
+            Some(&alice.cookie),
+            None,
+            Some(confirm.clone()),
+        )
+        .await?;
+    assert_eq!(missing.status(), StatusCode::FORBIDDEN);
+    let wrong_kind = alice.api(http::Method::POST, &send, Some(confirm)).await?;
+    assert!(wrong_kind.status().is_client_error());
     call["request_id"] = json!(id);
     env.tool_err(&jwt, TOOL, call.clone(), "PERSON_REQUIRED")
         .await?;

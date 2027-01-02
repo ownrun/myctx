@@ -1,5 +1,6 @@
 mod model;
 mod password;
+mod send;
 mod trash;
 
 use std::sync::atomic::Ordering;
@@ -18,6 +19,7 @@ use crate::pages::access::question::model::{
     TIMES, allow_label, count_of_records, describe_record, level_choices,
 };
 use crate::pages::access::question::password::{AskPhone, AskedPassword};
+use crate::pages::access::question::send::SendForm;
 use crate::pages::access::question::trash::{ToTrash, TrashForm};
 use crate::routes::{ConsoleRoute, SettingsRoute};
 use crate::ui::{
@@ -45,14 +47,17 @@ pub fn QuestionView(
                 load=move || load_api.question(id)
                 missing=CLOSED
                 on_auth_err=on_auth_err
-                show=move |mut question| match (ToTrash::take(&mut question), question.change.take()) {
-                    (Some(items), _) => view! {
+                show=move |mut question| match (question.mail_send.take(), ToTrash::take(&mut question), question.change.take()) {
+                    (Some(mail), _, _) => view! {
+                        <SendForm api=api.clone() question mail on_navigate on_pending_count on_auth_err />
+                    }.into_any(),
+                    (None, Some(items), _) => view! {
                         <TrashForm api=api.clone() question items on_navigate on_pending_count on_auth_err />
                     }.into_any(),
-                    (None, Some(change)) => view! {
+                    (None, None, Some(change)) => view! {
                         <ChangeForm api=api.clone() question change on_navigate on_pending_count on_auth_err />
                     }.into_any(),
-                    (None, None) => view! {
+                    (None, None, None) => view! {
                         <QuestionForm
                             api=api.clone()
                             question

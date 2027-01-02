@@ -179,6 +179,7 @@ For all but the first and **Add a connected account**, the account has to be [se
 | Browse and search | At once | At once | `search` | `POST /api/connected-accounts/items/search` |
 | Archive mails in the mailbox | - | At once. If a mail is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `manage_mail: archive` | - |
 | Move archived mails back | At once, under [what assistants did](sharing.md#what-assistants-did) | As to archive | `manage_mail: unarchive` | `POST /api/actions/{id}/move-back` |
+| Confirm one outgoing mail (sending is off) | Review the sender, recipients, subject and whole text, then click **Send mail** | One click for each message | - | `POST /api/questions/{id}/send` |
 | Move mails to the trash of the mailbox | [Choose mails](sharing.md#mail-trash) and click **Move to trash** | One click for each request | `manage_mail: delete` | `POST /api/questions/{id}/trash` |
 | Save a draft in the mailbox | - | At once. An answer to a mail that is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `save_mail_draft` | - |
 | Upload a document or file from myctx to a connected account | - | At once. To read a sensitive record: [approval](permissions.md#approvals) | `save_connected_file` | - |

@@ -1,7 +1,6 @@
 //! Writing a draft and preparing a question share input checks. Saving a draft never submits it.
 //! Only a separate owner click can release an outgoing message.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_connector_api::Items as _;
@@ -13,19 +12,20 @@ use myctx_database::connected_accounts::mail_changes::{
 };
 use myctx_database::connected_accounts::mail_sends::{
     ClaimedMailSend, MailRoute, MailToSend, ask_mail_send, check_mail_send, claim_mail_send,
+    open_mail_send,
 };
 use myctx_database::connected_accounts::originals::refuse_deleted;
 use myctx_database::db::DbPools;
 use myctx_database::{AuthUser, Caller};
 use myctx_types::{
-    AuditReason, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid,
-    MAX_MAIL_ADDRESSES, MailAction, MailAddress, MailChangeState, MailChangeUuid, MailSubject,
-    QuestionUuid, RecordText, Sha256Hex, SyncPart,
+    AuditReason, BoxFuture, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid,
+    MAX_MAIL_ADDRESSES, MailAction, MailAddress, MailChangeState, MailChangeUuid, MailPreview,
+    MailSubject, QuestionUuid, RecordText, Sha256Hex, SyncPart,
 };
 use tokio::time::{Instant, timeout_at};
 use tracing::Instrument as _;
 
-use crate::accounts::open_login;
+use crate::accounts::{get_user_connected_account, open_login};
 use crate::error::ConnectedAccountError;
 use crate::sync::ConnectedAccountSyncEngine;
 use crate::sync::item::open_item;
@@ -102,7 +102,75 @@ fn route(settings: &OutgoingSettings) -> MailRoute {
     }
 }
 
+/// The review page only gets the display fields and the identity of the sealed message.
+pub struct AskedMailSend {
+    pub connected_account: ConnectedAccountName,
+    pub seen: Sha256Hex,
+    pub preview: MailPreview,
+}
+
+// Only the host records the result. The transport receives the claimed message and its deadline.
+type Submit = dyn FnOnce(
+        Vec<MailAddress>,
+        Vec<MailAddress>,
+        RecordText,
+        Instant,
+    ) -> BoxFuture<'static, MailChangeState>
+    + Send;
+
+/// A local setup and one transport for it. The only way to start it requires a committed claim.
+pub struct OutgoingAccount {
+    route: MailRoute,
+    submit: Box<Submit>,
+}
+
+impl OutgoingAccount {
+    pub fn new(settings: OutgoingSettings, transport: impl SubmissionTransport) -> Self {
+        Self {
+            route: route(&settings),
+            submit: Box::new(move |to, cc, message, deadline| {
+                Box::pin(async move {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    submit_once(transport, &settings, &to, &cc, message, left).await
+                })
+            }),
+        }
+    }
+}
+
 impl ConnectedAccountSyncEngine {
+    fn outgoing(&self, caller: &Caller, id: ConnectedAccountUuid) -> Option<OutgoingAccount> {
+        let lookup = self.connections.systems.outgoing.as_ref()?;
+        lookup(caller.user_id(), id).filter(|account| account.route.account == id)
+    }
+
+    /// Open the already resolved message for its owner, without looking up the original again.
+    pub(super) async fn mail_send_view(
+        &self,
+        caller: &Caller,
+        id: QuestionUuid,
+    ) -> Result<Option<AskedMailSend>, ConnectedAccountError> {
+        let Some(request) = open_mail_send(&self.database, caller, id).await? else {
+            return Ok(None);
+        };
+        let account = request.route.account;
+        if self
+            .outgoing(caller, account)
+            .is_none_or(|one| one.route != request.route)
+        {
+            return Ok(None);
+        }
+        let Some(account) = get_user_connected_account(&self.connections, caller, account).await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(AskedMailSend {
+            connected_account: account.name,
+            seen: request.seen,
+            preview: request.preview,
+        }))
+    }
+
     async fn check_answer(
         &self,
         auth: &AuthUser,
@@ -216,20 +284,22 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         draft: NewDraft,
-        settings: &OutgoingSettings,
         why: &AuditReason,
         time: Duration,
     ) -> Result<AskedAction, ConnectedAccountError> {
+        // A sensitive original opened for a reply needs the same reason as the question.
+        let auth = &AuthUser {
+            caller: auth.caller.with_reason(why.as_str()),
+            ..auth.clone()
+        };
         let deadline = Instant::now() + time;
         let (id, mail) = draft.into_mail()?;
-        let route = route(settings);
-        if id != route.account {
-            return Err(ConnectedAccountError::invalid(
-                "Choose the outgoing settings of this account.",
-            ));
-        }
-        check_mail_send(&self.database, &auth.caller, &route).await?;
         let account = self.connected_account_of_item(auth, id).await?;
+        let route = self
+            .outgoing(&auth.caller, id)
+            .ok_or_else(|| ConnectedAccountError::invalid("Sending is off for this account."))?
+            .route;
+        check_mail_send(&self.database, &auth.caller, &route).await?;
         let mailbox = self
             .connections
             .systems
@@ -279,34 +349,45 @@ impl ConnectedAccountSyncEngine {
     /// Only the owner's explicit click. No new recipients or text come from the form.
     /// After the claim commits, finish recording the outcome even if the browser closes.
     pub async fn approve_mail_send(
-        self: &Arc<Self>,
+        &self,
         auth: &AuthUser,
         id: QuestionUuid,
         seen: Sha256Hex,
-        settings: OutgoingSettings,
-        transport: impl SubmissionTransport,
         time: Duration,
     ) -> Result<MailChangeState, ConnectedAccountError> {
         if !auth.caller.scopes().is_console_full() {
             return Err(ConnectedAccountError::PersonRequired);
         }
         let deadline = Instant::now() + time;
+        let closed = || ConnectedAccountError::Changed("This question is no longer open.".into());
+        let request = open_mail_send(&self.database, &auth.caller, id)
+            .await?
+            .ok_or_else(closed)?;
+        let outgoing = self
+            .outgoing(&auth.caller, request.route.account)
+            .ok_or_else(closed)?;
+        drop(request);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(ConnectedAccountError::Failed(
+                "The request timed out before approval.".into(),
+            ));
+        }
         let claim = claim_mail_send(
             &self.database,
             &auth.caller,
             id,
             seen,
-            &route(&settings),
-            time,
+            &outgoing.route,
+            remaining,
         )
         .await?
-        .ok_or_else(|| ConnectedAccountError::Changed("This question is no longer open.".into()))?;
+        .ok_or_else(closed)?;
         let work = finish(
             claim,
             self.pools.clone(),
             auth.caller.clone(),
-            settings,
-            transport,
+            outgoing,
             deadline,
         );
         match tokio::spawn(work.in_current_span()).await {
@@ -323,15 +404,11 @@ async fn finish(
     claim: ClaimedMailSend,
     pools: DbPools,
     caller: Caller,
-    settings: OutgoingSettings,
-    transport: impl SubmissionTransport,
+    outgoing: OutgoingAccount,
     deadline: Instant,
 ) -> MailChangeState {
-    let account = settings.account;
-    let submit = |to: Vec<MailAddress>, cc: Vec<MailAddress>, message| async move {
-        let left = deadline.saturating_duration_since(Instant::now());
-        submit_once(transport, &settings, &to, &cc, message, left).await
-    };
+    let account = outgoing.route.account;
+    let submit = move |to, cc, message| (outgoing.submit)(to, cc, message, deadline);
     match claim.finish(&pools, &caller, submit).await {
         Ok(state) => state,
         Err(error) => {
