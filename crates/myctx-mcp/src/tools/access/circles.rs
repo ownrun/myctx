@@ -1,8 +1,6 @@
 use myctx_database::access::assistant_action::AssistantAction;
-use myctx_database::access::circles::{
-    CircleDetail, CircleDetailOptions, CircleSettings, InviteCircleMemberParams,
-};
-use myctx_database::access::{MemberOrder, circles as circles_domain};
+use myctx_database::access::circles as circles_domain;
+use myctx_database::access::circles::{CircleDetail, CircleDetailOptions, CircleSettings};
 use myctx_database::{AuthUser, ServiceError};
 use myctx_types::{AuditReason, AuthScope, CircleName, ShortDescription};
 use rmcp::model::CallToolResult;
@@ -11,13 +9,10 @@ use crate::schema::access::sharing::{
     CircleMemberSummary, ManageCircleAction, ManageCircleInput, ManageCircleOutput,
 };
 use crate::schema::normalize_member_role;
-use crate::tools::requests::{or_ask, request_result};
+use crate::tools::requests::{change, request_result};
 use crate::tools::{
     ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes,
 };
-
-const MCP_CIRCLE_DETAIL: CircleDetailOptions =
-    CircleDetailOptions::new(MemberOrder::UsernameAsc, false);
 
 fn circle_detail_to_output(c: CircleDetail, action: &'static str) -> ManageCircleOutput {
     ManageCircleOutput {
@@ -38,40 +33,6 @@ fn circle_detail_to_output(c: CircleDetail, action: &'static str) -> ManageCircl
     }
 }
 
-/// What to ask the person for if PostgreSQL leaves it to them.
-fn circle_to_ask(input: &ManageCircleInput) -> Option<AssistantAction> {
-    let circle = CircleName::try_new(&input.circle).ok()?;
-    match input.action {
-        ManageCircleAction::Restore => return Some(AssistantAction::RestoreCircle { circle }),
-        ManageCircleAction::Leave => return Some(AssistantAction::LeaveCircle { circle }),
-        ManageCircleAction::Update => {
-            let description = input.description.as_ref().map(ShortDescription::try_new);
-            let description = description.transpose().ok()?;
-            let settings = CircleSettings::new(description, input.joint_ownership).ok()?;
-            return settings.to_confirm(&circle);
-        }
-        _ => {}
-    }
-    let member = normalize_member_role(input.member.as_deref()?, "member").ok()?;
-    if input.action == ManageCircleAction::RemoveMember {
-        return Some(AssistantAction::RemoveCircleMember { circle, member });
-    }
-    let role = input.role?;
-    match input.action {
-        ManageCircleAction::AddMember => Some(AssistantAction::AddCircleMember {
-            circle,
-            member,
-            role,
-        }),
-        ManageCircleAction::SetRole => Some(AssistantAction::SetCircleMemberRole {
-            circle,
-            member,
-            role,
-        }),
-        _ => None,
-    }
-}
-
 pub(crate) async fn manage_circle(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -80,16 +41,6 @@ pub(crate) async fn manage_circle(
     if let Some(id) = &input.request_id {
         return request_result(deps, auth, id).await;
     }
-    let (action, reason) = (circle_to_ask(&input), input.reason.clone());
-    let result = change_circle(deps, auth, input).await;
-    or_ask(deps, auth, &reason, action, result).await
-}
-
-async fn change_circle(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    input: ManageCircleInput,
-) -> Result<CallToolResult, ServiceError> {
     let action = input.action;
     match action {
         ManageCircleAction::Create => {
@@ -121,7 +72,7 @@ async fn change_circle(
 
     let act = action.as_str();
     let circle = CircleName::try_new(&input.circle)?;
-    let reason = AuditReason::try_new(&input.reason)?.into_inner();
+    let reason = AuditReason::try_new(&input.reason)?;
     let description = input
         .description
         .map(ShortDescription::try_new)
@@ -133,39 +84,48 @@ async fn change_circle(
         .as_deref()
         .map(|raw| normalize_member_role(raw, "member"))
         .transpose()?;
-    let caller = auth.caller.with_reason(reason);
+    let caller = || auth.caller.with_reason(reason.as_str());
+    let change_circle = async |action: AssistantAction| {
+        let done = change(deps, auth, &action, &reason).await?;
+        done.circle
+            .map(|circle| *circle)
+            .ok_or_else(|| ServiceError::Internal(anyhow::anyhow!("missing changed circle")))
+    };
 
-    let output = match action {
+    let detail = match action {
         ManageCircleAction::Create => {
             reject_if(
                 target_member.is_some() || role.is_some(),
                 "`member` and `role` are not valid for `action: \"create\"`.",
             )?;
-            let detail = circles_domain::create_circle(
+            circles_domain::create_circle(
                 &deps.database,
-                &caller,
+                &caller(),
                 circle,
                 description.unwrap_or_default().into_inner(),
                 joint_ownership.unwrap_or(false),
-                MCP_CIRCLE_DETAIL,
+                CircleDetailOptions::ASSISTANT,
             )
-            .await?;
-            circle_detail_to_output(detail, act)
+            .await?
         }
         ManageCircleAction::Update => {
             reject_if(
                 target_member.is_some() || role.is_some(),
                 "`member` and `role` are not valid for `action: \"update\"`.",
             )?;
-            let detail = circles_domain::update_circle(
-                &deps.database,
-                &caller,
-                circle,
-                CircleSettings::new(description, joint_ownership)?,
-                MCP_CIRCLE_DETAIL,
-            )
-            .await?;
-            circle_detail_to_output(detail, act)
+            let settings = CircleSettings::new(description, joint_ownership)?;
+            if let Some(action) = settings.to_confirm(&circle) {
+                change_circle(action).await?
+            } else {
+                circles_domain::update_circle(
+                    &deps.database,
+                    &caller(),
+                    circle,
+                    settings,
+                    CircleDetailOptions::ASSISTANT,
+                )
+                .await?
+            }
         }
         ManageCircleAction::Archive | ManageCircleAction::Restore => {
             reject_if(
@@ -177,15 +137,18 @@ async fn change_circle(
                     "`description`, `joint_ownership`, `member`, and `role` are not valid for `action: \"{act}\"`."
                 ),
             )?;
-            let detail = circles_domain::set_circle_archived(
-                &deps.database,
-                &caller,
-                circle,
-                action == ManageCircleAction::Archive,
-                MCP_CIRCLE_DETAIL,
-            )
-            .await?;
-            circle_detail_to_output(detail, act)
+            if action == ManageCircleAction::Restore {
+                change_circle(AssistantAction::RestoreCircle { circle }).await?
+            } else {
+                circles_domain::set_circle_archived(
+                    &deps.database,
+                    &caller(),
+                    circle,
+                    true,
+                    CircleDetailOptions::ASSISTANT,
+                )
+                .await?
+            }
         }
         ManageCircleAction::AddMember | ManageCircleAction::SetRole => {
             reject_if(
@@ -194,35 +157,25 @@ async fn change_circle(
                     "`description` and `joint_ownership` are not valid for `action: \"{act}\"`."
                 ),
             )?;
-            let (Some(member), Some(new_role)) = (target_member, role) else {
+            let (Some(member), Some(role)) = (target_member, role) else {
                 return Err(invalid_input(format!(
                     "`member` and `role` are required for `action: \"{act}\"`."
                 )));
             };
-            let detail = if action == ManageCircleAction::AddMember {
-                circles_domain::invite_circle_member(
-                    &deps.database,
-                    &caller,
-                    InviteCircleMemberParams {
-                        circle,
-                        member,
-                        role: new_role,
-                    },
-                    MCP_CIRCLE_DETAIL,
-                )
-                .await?
-            } else {
-                circles_domain::set_circle_member_role(
-                    &deps.database,
-                    &caller,
+            let action = if action == ManageCircleAction::AddMember {
+                AssistantAction::AddCircleMember {
                     circle,
                     member,
-                    new_role,
-                    MCP_CIRCLE_DETAIL,
-                )
-                .await?
+                    role,
+                }
+            } else {
+                AssistantAction::SetCircleMemberRole {
+                    circle,
+                    member,
+                    role,
+                }
             };
-            circle_detail_to_output(detail, act)
+            change_circle(action).await?
         }
         ManageCircleAction::RemoveMember => {
             reject_if(
@@ -237,15 +190,7 @@ async fn change_circle(
                 &member == caller_role,
                 "Use `action: \"leave\"` to leave a circle yourself.",
             )?;
-            let detail = circles_domain::remove_circle_member(
-                &deps.database,
-                &caller,
-                circle,
-                member,
-                MCP_CIRCLE_DETAIL,
-            )
-            .await?;
-            circle_detail_to_output(detail, act)
+            change_circle(AssistantAction::RemoveCircleMember { circle, member }).await?
         }
         ManageCircleAction::Leave => {
             reject_if(
@@ -255,18 +200,8 @@ async fn change_circle(
                     || role.is_some(),
                 "`description`, `joint_ownership`, `member`, and `role` are not valid for `action: \"leave\"`.",
             )?;
-            let left = circles_domain::leave_circle(&deps.database, &caller, circle).await?;
-            ManageCircleOutput {
-                circle: left.name.into_inner(),
-                action: act,
-                description: left.description,
-                joint_ownership: left.auto_co_own,
-                archived_at: left.archived_at,
-                my_role: None,
-                members: Vec::new(),
-            }
+            change_circle(AssistantAction::LeaveCircle { circle }).await?
         }
     };
-
-    json_success(&output)
+    json_success(&circle_detail_to_output(detail, act))
 }

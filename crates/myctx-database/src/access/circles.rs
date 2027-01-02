@@ -47,6 +47,8 @@ pub struct CircleDetailOptions {
 }
 
 impl CircleDetailOptions {
+    pub const ASSISTANT: Self = Self::new(MemberOrder::UsernameAsc, false);
+
     pub const fn new(member_order: MemberOrder, include_counts: bool) -> Self {
         Self {
             member_order,
@@ -66,21 +68,6 @@ pub struct CircleDetail {
     pub members: Vec<CircleMemberRow>,
     pub created_at: Timestamp,
     pub archived_at: Option<Timestamp>,
-}
-
-#[derive(Debug, Clone)]
-pub struct LeaveCircleResult {
-    pub name: CircleName,
-    pub description: String,
-    pub auto_co_own: bool,
-    pub archived_at: Option<Timestamp>,
-}
-
-#[derive(Debug, Clone)]
-pub struct InviteCircleMemberParams {
-    pub circle: CircleName,
-    pub member: Username,
-    pub role: AclRole,
 }
 
 #[derive(Clone, Copy)]
@@ -226,7 +213,7 @@ async fn load_counts(
 }
 
 /// Load a single circle's detail inside an active RLS transaction.
-async fn load_circle_detail(
+pub(crate) async fn load_circle_detail(
     tx: &mut UserTx,
     circle: &CircleName,
     caller_user_id: UserId,
@@ -568,7 +555,7 @@ pub async fn list_circles(
         .await
 }
 
-/// One circle of the caller.
+/// After a confirmed change the console reads counts here, outside the transaction that locked the circle.
 pub async fn get_circle(
     Database { pools, .. }: &Database,
     caller: &Caller,
@@ -780,13 +767,10 @@ pub async fn set_circle_archived(
 
 pub(crate) async fn invite_circle_member_in_tx(
     tx: &mut UserTx,
-    params: &InviteCircleMemberParams,
+    circle: &CircleName,
+    member: &Username,
+    role: AclRole,
 ) -> Result<(), ServiceError> {
-    let InviteCircleMemberParams {
-        circle,
-        member,
-        role,
-    } = params;
     lock_active_circle_as_owner(
         tx,
         circle,
@@ -809,24 +793,6 @@ pub(crate) async fn invite_circle_member_in_tx(
             "Member is already in this circle.",
         ))?;
     Ok(())
-}
-
-pub async fn invite_circle_member(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-    params: InviteCircleMemberParams,
-    detail_options: CircleDetailOptions,
-) -> Result<CircleDetail, ServiceError> {
-    let caller_user_id = caller.user_id();
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                invite_circle_member_in_tx(tx, &params).await?;
-
-                load_circle_detail(tx, &params.circle, caller_user_id, detail_options).await
-            })
-        })
-        .await
 }
 
 pub(crate) async fn set_circle_member_role_in_tx(
@@ -854,44 +820,6 @@ pub(crate) async fn set_circle_member_role_in_tx(
     )
     .await?;
     Ok(())
-}
-
-pub async fn set_circle_member_role(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-    circle: CircleName,
-    member: Username,
-    new_role: AclRole,
-    detail_options: CircleDetailOptions,
-) -> Result<CircleDetail, ServiceError> {
-    let caller_user_id = caller.user_id();
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                set_circle_member_role_in_tx(tx, caller_user_id, &circle, &member, new_role)
-                    .await?;
-                load_circle_detail(tx, &circle, caller_user_id, detail_options).await
-            })
-        })
-        .await
-}
-
-pub async fn remove_circle_member(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-    circle: CircleName,
-    member: Username,
-    detail_options: CircleDetailOptions,
-) -> Result<CircleDetail, ServiceError> {
-    let caller_user_id = caller.user_id();
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                remove_circle_member_in_tx(tx, &circle, &member).await?;
-                load_circle_detail(tx, &circle, caller_user_id, detail_options).await
-            })
-        })
-        .await
 }
 
 pub(crate) async fn remove_circle_member_in_tx(
@@ -936,40 +864,23 @@ pub(crate) async fn remove_circle_member_in_tx(
     Ok(())
 }
 
-pub async fn leave_circle(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-    circle: CircleName,
-) -> Result<LeaveCircleResult, ServiceError> {
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move { leave_circle_in_tx(tx, circle).await })
-        })
-        .await
-}
-
 pub(crate) async fn leave_circle_in_tx(
     tx: &mut UserTx,
-    circle: CircleName,
-) -> Result<LeaveCircleResult, ServiceError> {
-    let circle_row = sqlx::query(
-        "SELECT description, auto_co_own, archived_at FROM context.circles WHERE name = $1",
+    circle: &CircleName,
+) -> Result<(), ServiceError> {
+    let may_change: bool = sqlx::query_scalar(
+        "SELECT context.agent_level() >= 3 FROM context.circles WHERE name = $1",
     )
     .bind(circle.as_str())
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
     .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Circle not found."))?;
-
-    let may_change: bool = sqlx::query_scalar("SELECT context.agent_level() >= 3")
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
     if !may_change {
         return Err(needs_level_edit());
     }
 
-    lock_circle_to_leave(tx, &circle).await?;
+    lock_circle_to_leave(tx, circle).await?;
     let del = sqlx::query(
         "DELETE FROM context.circle_members
          WHERE circle = $1 AND user_id = context.acting_user_id()",
@@ -985,12 +896,7 @@ pub(crate) async fn leave_circle_in_tx(
         ));
     }
 
-    Ok(LeaveCircleResult {
-        name: circle,
-        description: circle_row.get("description"),
-        auto_co_own: circle_row.get("auto_co_own"),
-        archived_at: circle_row.opt_timestamp("archived_at"),
-    })
+    Ok(())
 }
 
 /// Whether anything sensitive is shared with a circle, for its owners. That can be something that they cannot find.
