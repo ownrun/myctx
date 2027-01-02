@@ -8,10 +8,10 @@ use jiff::Timestamp;
 use myctx_connector_api::{ConnectorError, ItemRef, Items as _, Preview};
 use myctx_connector_imap::{MailToFind, MailToMove, TrashCheck};
 use myctx_database::access::requests::AskedAction;
-use myctx_database::connected_accounts::mail_changes::{MovedMail, check_mail_change};
+use myctx_database::connected_accounts::mail_changes::MovedMail;
 use myctx_database::connected_accounts::mail_deletions::{
-    MailDeleteAnswer, MailToDelete, ask_mail_delete, claim_mail_delete, mail_delete_answer,
-    open_mail_delete,
+    MailDeleteAnswer, MailToDelete, ask_mail_delete, check_mail_delete, claim_mail_delete,
+    mail_delete_answer, open_mail_delete,
 };
 use myctx_database::connected_accounts::originals::require_originals;
 use myctx_database::{AuthUser, Caller};
@@ -73,7 +73,7 @@ impl ConnectedAccountSyncEngine {
             ConnectedAccountError::invalid("Only a mailbox has mails to move to the trash.")
         })?;
         let caller = auth.caller.with_reason(why.as_str());
-        check_mail_change(&self.database, &caller, id).await?;
+        check_mail_delete(&self.database, &caller, id).await?;
         let named = places
             .iter()
             .map(|item| mailbox.key(id, item))
