@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use futures_util::FutureExt as _;
+use futures_util::{FutureExt as _, StreamExt as _};
 use myctx_blobs::BlobStore as _;
 use tokio::io::AsyncWriteExt as _;
 
@@ -72,8 +72,6 @@ async fn a_stalled_download_finishes_before_the_client_reads_again() -> anyhow::
 
 #[tokio::test(start_paused = true)]
 async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
-    use futures_util::StreamExt as _;
-
     let fixture = local_files()?;
     let transfers = &fixture.transfers;
     let started = tokio::time::Instant::now();
@@ -97,15 +95,18 @@ async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
 async fn dropped_download_body_releases_permit() -> anyhow::Result<()> {
     let fixture = local_files()?;
     let transfers = &fixture.transfers;
-    // The blob read never yields, so only the disconnect arm of the pump can free the permit.
     let (reader, mut writer) = tokio::io::duplex(1);
     let permit = transfers.acquire().await?;
-    drop(streaming_blob_response(
-        StatusCode::OK,
-        reader,
-        permit,
-        None,
-    ));
+    let mut body = streaming_blob_response(StatusCode::OK, reader, permit, None)
+        .into_body()
+        .into_data_stream();
+    // The first byte proves the task started. The next read waits until the client disconnects.
+    writer.write_all(b"a").await?;
+    assert_eq!(
+        body.next().await.transpose()?,
+        Some(Bytes::from_static(b"a"))
+    );
+    drop(body);
 
     tokio::time::sleep(Duration::from_millis(1)).await;
     assert!(writer.write_all(b"x").await.is_err());
