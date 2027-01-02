@@ -361,7 +361,7 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
         }])
     );
     assert_eq!(found["lists"][0]["read_at"], list["read_at"]);
-    let cards = json!({ "query": "credit card" });
+    let cards = json!({ "kind": "card" });
     let found = env.tool_ok(&jwt, search, cards.clone()).await?;
     assert_eq!(found["found"], 31);
     let hits = json_arr(&found, "items")?;
@@ -372,6 +372,22 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
     );
     assert_eq!(hits[0]["name"], "Travel 100");
     assert_eq!(hits[0]["secrets"], json!([]));
+    for (kind, count) in [("login", 7), ("note", 0), ("identity", 0)] {
+        let found = env.tool_ok(&jwt, search, json!({ "kind": kind })).await?;
+        assert_eq!(found["found"], count, "{kind}");
+    }
+    let travel = json!({ "kind": "card", "query": "travel 127" });
+    let found = env.tool_ok(&jwt, search, travel).await?;
+    assert_eq!(found["found"], 1);
+    assert_eq!(found["items"][0]["name"], "Travel 127");
+    let wrong_kind = json!({ "kind": "login", "query": "travel" });
+    assert_eq!(env.tool_ok(&jwt, search, wrong_kind).await?["found"], 0);
+    let text_only = json!({ "query": "credit card" });
+    assert_eq!(env.tool_ok(&jwt, search, text_only).await?["found"], 0);
+    env.tool_err(&jwt, search, json!({}), "INVALID_INPUT")
+        .await?;
+    let blank = json!({ "query": " ", "kind": "card" });
+    env.tool_err(&jwt, search, blank, "INVALID_INPUT").await?;
     let longest = json!({ "query": "c".repeat(MAX_QUERY_CHARS) });
     assert_eq!(env.tool_ok(&jwt, search, longest).await?["found"], 0);
     let too_long = json!({ "query": "c".repeat(MAX_QUERY_CHARS + 1) });
@@ -392,6 +408,7 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
         "SHOP alice",
         "harvey",
         "Travel 100",
+        "travel 127",
         "credit card",
     ]
     .into_iter()

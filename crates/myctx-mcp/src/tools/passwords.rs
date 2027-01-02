@@ -27,15 +27,19 @@ pub(crate) async fn search_passwords(
     input: SearchPasswordsInput,
 ) -> Result<CallToolResult, ServiceError> {
     let (enabled, closed) = may_use(deps, auth, &[AuthScope::ContextRead]).await?;
-    let query = input.query.trim();
-    let chars = query.chars().count();
-    reject_if(
-        !(1..=MAX_QUERY_CHARS).contains(&chars),
-        format!("`query` must have between 1 and {MAX_QUERY_CHARS} characters, not {chars}."),
-    )?;
+    let query = input.query.as_deref().map(str::trim);
+    if let Some(query) = query {
+        let chars = query.chars().count();
+        reject_if(
+            !(1..=MAX_QUERY_CHARS).contains(&chars),
+            format!("`query` must have between 1 and {MAX_QUERY_CHARS} characters, not {chars}."),
+        )?;
+    } else if input.kind.is_none() {
+        return Err(invalid_input("Give `query`, `kind` or both."));
+    }
     let found = enabled
         .sync
-        .search_passwords(auth, query)
+        .search_passwords(auth, query.unwrap_or_default(), input.kind)
         .await
         .map_err(service_error)?;
     json_success(&SearchPasswordsOutput {

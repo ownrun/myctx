@@ -107,12 +107,13 @@ If a record is in the trash of myctx, its mail or document is not shown, and one
 
 ### `search_passwords`
 
-**Built.** Finds password manager entries by name, website, username, folder or collection. The words `card` or `credit card` also match the kind of a card. For example, `travel card` finds a card named Travel.
+**Built.** Finds entries in password managers. Give `query`, `kind` or both. For a credit card, use `kind: "card"` even if the card has another name.
 It returns the first 30 matches and the total, without secrets. It stays separate from `search` so that allowing `search` alone cannot list logins.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
-| `query` | Yes | text | All its words have to match. |
+| `query` | - | text | All words must match the name, website, username, folder or collection. |
+| `kind` | - | `login`, `note`, `card`, `identity` | Only entries of this kind. |
 
 **Rights:** `context:read`, and the account set to [Allow](permissions.md#use-connected-accounts). It names the others in `not_searched`.
 
