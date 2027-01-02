@@ -36,9 +36,9 @@ pub fn test_options() -> FileOptions {
 /// They connect only when somebody asks.
 pub fn lazy_pools() -> anyhow::Result<DbPools> {
     let main_pool =
-        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
+        PgPoolOptions::new().connect_lazy("postgres://myctx_runtime:pw@127.0.0.1:5432/context")?;
     let file_pool =
-        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
+        PgPoolOptions::new().connect_lazy("postgres://myctx_runtime:pw@127.0.0.1:5432/context")?;
     Ok(DbPools::from_pools(
         main_pool,
         file_pool,

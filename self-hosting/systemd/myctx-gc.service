@@ -6,14 +6,14 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-# Only the database owner may delete, and signs in with Unix-socket `peer` auth like `myctx_mcp`.
-User=context
-Group=context
-# The files belong to `myctx_mcp`. This capability opens them, and ReadWritePaths limits what can change.
+# Only the database owner may delete, and signs in with Unix-socket `peer` auth like `myctx_runtime`.
+User=myctx_owner
+Group=myctx_owner
+# The files belong to `myctx_runtime`. This capability opens them, and ReadWritePaths limits what can change.
 CapabilityBoundingSet=CAP_DAC_OVERRIDE
 AmbientCapabilities=CAP_DAC_OVERRIDE
 Environment="MYCTX_CONFIG=/etc/myctx/config.toml"
-Environment="DATABASE_URL=postgresql:///context?host=/run/postgresql"
+Environment="MYCTX_DATABASE_URL=postgresql:///context?host=/run/postgresql"
 Environment="RUST_LOG=info,myctx=info,sqlx=warn"
 # Never clean up during a backup. This is the BACKUP_LOCK_FILE of ../restic/backup.sh, and flock waits for it.
 ExecStartPre=+/usr/bin/mkdir -p -m 0700 /var/backups/myctx

@@ -10,7 +10,7 @@ use myctx_test_database::{begin_role_tx, isolated};
 use sqlx::Executor as _;
 
 use super::cli::cli_with;
-use super::worker::{add_file, config, while_running};
+use super::worker::{add_file, server_config, while_running};
 
 /// The samples that PostgreSQL keeps of the columns, for its plans.
 const SAMPLED: &str =
@@ -25,7 +25,7 @@ const A_TOKEN: &str =
 #[ignore = "requires disposable PostgreSQL 18"]
 async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
     isolated(async |db| {
-        db.prepare().await?;
+        let runtime = db.prepare().await?;
         let mom = db.create_user("mom").await?;
         let dir = TestTempDir::new("cli-gc")?;
         let store = LocalPlaintextBlobStore::open(dir.join("blobs"))?;
@@ -44,7 +44,7 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
         let gone = add_file(&db.admin, mom, "zqgone.txt", &stored[1]).await?;
         let waiting = add_file(&db.admin, mom, "waiting.txt", &stored[2]).await?;
         let replaced = add_file(&db.admin, mom, "plan.txt", &stored[3]).await?;
-        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_request", mom).await?;
         sqlx::query("SELECT context.add_blob($1, $2, $3)")
             .bind(stored[4].sha256_hex.as_str())
             .bind(stored[4].size_bytes as i64)
@@ -57,7 +57,7 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_request", mom).await?;
         // The only page of all files, so its table is empty afterwards.
         sqlx::query(
             "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
@@ -90,7 +90,7 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
             "record_pages.body record_pages.terms record_titles.normalized record_titles.terms record_titles.words record_versions.title record_words.terms records.title search_vocab.word"
         );
 
-        let toml = config(dir.path());
+        let toml = server_config(dir.path(), &runtime);
         let settings = [("MYCTX_CONFIG_TOML", toml.as_str())];
         let at_once = ["--grace-hours", "0", "--allow-short-grace"];
         let run = |args: &[&str]| cli_with(db, &settings, args, None);
@@ -112,7 +112,7 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
         let moved = Some("MYCTX_S3_ACCESS_KEY_ID_FILE is no longer read");
         cli_with(db, &[from_file, old], &["gc-blobs"], moved)?;
         // A wrong setting stops before anything is deleted. As a service too, it ends and does not try again for ever.
-        let no_folder = config(&dir.join("elsewhere"));
+        let no_folder = server_config(&dir.join("elsewhere"), &db.owner_url);
         [
             (&toml, &["--store", "elsewhere"][..], "\"elsewhere\" is not configured"),
             (&toml, &["--store", "Not A Name"], "invalid --store"),
@@ -150,7 +150,7 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
         assert_eq!(disk(), [true, false, true, false, true]);
 
         // As a service, it runs at once, waits for the next day and stops when asked.
-        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_request", mom).await?;
         sqlx::query(
             "SELECT context.delete_now(record_id, purge_at) FROM context.my_trash() WHERE record_id = $1",
         )
@@ -160,8 +160,8 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
         tx.commit().await?;
         while_running(
             dir.path(),
-            "",
-            &["gc", "--daily", "--database-url", &db.owner_url],
+            &db.owner_url,
+            &["gc", "--daily"],
             "\"totals\"",
             async |log| {
                 let log = fs::read_to_string(log)?;

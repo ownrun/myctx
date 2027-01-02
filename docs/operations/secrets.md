@@ -65,7 +65,7 @@ If you lose the main key, the restore key replaces it. **If you lose both, nobod
 
    ```sh
    sudo sh -c 'set -C; umask 077; /usr/local/bin/myctx db key new > /etc/myctx/main_key'
-   sudo chown myctx_mcp: /etc/myctx/main_key
+   sudo chown myctx_runtime: /etc/myctx/main_key
    # Put MYCTX_MAIN_KEY_FILE=/etc/myctx/main_key into /etc/myctx/env.
    ```
 
@@ -85,8 +85,8 @@ If you lose the main key, the restore key replaces it. **If you lose both, nobod
 
    # Host. The database owner may not read the main key, so root passes it on.
    sudo sh -c 'MYCTX_MAIN_KEY=$(cat /etc/myctx/main_key) \
-     DATABASE_URL="postgresql:///context?host=/run/postgresql" \
-     runuser -u context -- /usr/local/bin/myctx db migrate --restore-recipient age1pq1...'
+     MYCTX_DATABASE_URL="postgresql:///context?host=/run/postgresql" \
+     runuser -u myctx_owner -- /usr/local/bin/myctx db migrate --restore-recipient age1pq1...'
    sudo systemctl restart myctx myctx-worker
    ```
 
@@ -131,9 +131,9 @@ An encrypted file store has sealed keys of its own, also if it uses the same two
    docker compose run --rm -T admin db key reseal --old-main-key-file /dev/stdin < old_main_key
 
    # Host. The database owner gets a copy of the old key for this command only.
-   sudo install -o context -m 0600 /etc/myctx/main_key.old /run/myctx_old_key
-   sudo sh -c 'MYCTX_MAIN_KEY=$(cat /etc/myctx/main_key) DATABASE_URL="postgresql:///context?host=/run/postgresql" \
-     runuser -u context -- /usr/local/bin/myctx db key reseal --restore-recipient age1pq1... --old-main-key-file /run/myctx_old_key'
+   sudo install -o myctx_owner -m 0600 /etc/myctx/main_key.old /run/myctx_old_key
+   sudo sh -c 'MYCTX_MAIN_KEY=$(cat /etc/myctx/main_key) MYCTX_DATABASE_URL="postgresql:///context?host=/run/postgresql" \
+     runuser -u myctx_owner -- /usr/local/bin/myctx db key reseal --restore-recipient age1pq1... --old-main-key-file /run/myctx_old_key'
    sudo rm /run/myctx_old_key
    ```
 

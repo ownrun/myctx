@@ -14,7 +14,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.user_id', alice::text, true);
   PERFORM set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   article := context.add_record('document', 'embed_alice', 'Example', 'abcdef');
   PERFORM pg_temp.chunk(article,4,0,0,'m1',v), pg_temp.chunk(article,6,0,1,'m1',v), pg_temp.chunk(article,6,0,0,'m2',v);
   IF (SELECT count(*) FROM context.record_chunks WHERE record_id=article) <> 3 THEN
@@ -89,7 +89,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.user_id', owner_id::text, true);
   PERFORM set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles(name, description) VALUES ('embed_group','Test');
   INSERT INTO context.circle_members(circle, user_id, role)
     VALUES ('embed_group',reader_id,'read');
@@ -101,7 +101,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RESET ROLE;
   INSERT INTO context.embedding_circles VALUES ('embed_group');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.chunk(shared_id,4,0,0,'m',v);
   UPDATE context.records SET archived_at = now() WHERE id IN (shared_id,private_id);
   IF EXISTS (SELECT FROM context.record_chunks WHERE record_id=shared_id) THEN
@@ -118,7 +118,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RESET ROLE;
   INSERT INTO context.embedding_users VALUES (reader_id);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF NOT EXISTS (SELECT FROM context.record_chunks WHERE record_id=shared_id)
     OR EXISTS (SELECT FROM context.record_chunks WHERE record_id=private_id) THEN
     RAISE EXCEPTION 'Archived cache did not follow circle visibility';
@@ -129,13 +129,13 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RESET ROLE;
   DELETE FROM context.embedding_circles WHERE circle='embed_group';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF EXISTS (SELECT FROM context.record_chunks WHERE record_id=shared_id) THEN
     RAISE EXCEPTION 'Revoking circle enrollment left embeddings visible';
   END IF;
   RESET ROLE;
   INSERT INTO context.embedding_circles VALUES ('embed_group');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   DELETE FROM context.circle_members WHERE circle='embed_group' AND user_id=reader_id;

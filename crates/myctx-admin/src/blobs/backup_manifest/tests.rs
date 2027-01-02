@@ -530,7 +530,7 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
     )?;
     write_stub(
         "restic",
-        "#!/usr/bin/env bash\nif [[ \"$1\" == \"backup\" ]]; then : > \"${MOCK_RESTIC_LOG}\"; for a in \"$@\"; do printf '%s\\0' \"$a\" >> \"${MOCK_RESTIC_LOG}\"; done; fi\nexit 0\n",
+        "#!/usr/bin/env bash\nif [[ \"$1\" == \"backup\" ]]; then : > \"${MOCK_RESTIC_LOG}\"; for a in \"$@\"; do printf '%s\\0' \"$a\" >> \"${MOCK_RESTIC_LOG}\"; done; echo '{\"message_type\":\"summary\",\"snapshot_id\":\"1234abcd\"}'; fi\nexit 0\n",
     )?;
 
     let write_nul = |path: &Path, items: &[&str]| -> Result<()> {

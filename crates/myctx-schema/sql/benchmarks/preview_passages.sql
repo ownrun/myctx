@@ -6,7 +6,7 @@ SET LOCAL myctx.caller = 'background';
 SET LOCAL track_functions = 'all';
 SELECT context.search_set_languages(ARRAY['english']::regconfig[]);
 INSERT INTO context.users(username) VALUES ('passage_reader') RETURNING id AS reader \gset
-SET LOCAL ROLE myctx_user;
+SET LOCAL ROLE myctx_request;
 SET LOCAL myctx.user_id = :'reader';
 SET LOCAL myctx.scopes = 'context:read,context:write';
 DO $$

@@ -103,7 +103,7 @@ async fn a_transaction_has_the_rights_of_who_asks_and_no_others() -> Result<()> 
         let id = alice.to_string();
         let expected = |read_only, timeout| {
             [
-                "myctx_user",
+                "myctx_request",
                 &id,
                 "context:read",
                 &agent,
@@ -380,7 +380,7 @@ async fn a_connection_keeps_nothing_for_its_next_user() -> Result<()> {
             .await?)
         };
         let clean = left().await?;
-        sqlx::query("SELECT set_config('role', 'myctx_user', false), set_config('myctx.actor', 'alice', false)")
+        sqlx::query("SELECT set_config('role', 'myctx_request', false), set_config('myctx.actor', 'alice', false)")
             .execute(pools.system())
             .await?;
         assert_eq!(left().await?, clean);

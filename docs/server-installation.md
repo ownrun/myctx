@@ -49,15 +49,21 @@ Import `./nixos/host.nix` and run `sudo nixos-rebuild switch`. Keep the checkout
 
 ### 1.1 Database connections
 
-myctx needs its own PostgreSQL 18 database and three logins. Only the last one belongs in the server's configuration. The [Compose files](#docker-compose) set all of this up for you.
+myctx uses a dedicated PostgreSQL 18 database. The administrator creates [three application roles](permissions.md#database-roles). Two can log in. The third, `myctx_request`, is active only inside a transaction for one person. Only the runtime login belongs in the server's configuration. The [Compose files](#docker-compose) set all of this up for you.
 
 | Login | Used for | What it must have | What checks it |
 | --- | --- | --- | --- |
 | Administrator, such as `postgres` | [`setup.sql`](../crates/myctx-schema/sql/setup.sql) or `myctx db bootstrap`, once | Superuser. Or it owns the empty database and has `CREATEROLE` and `CREATEDB` | The setup, before it changes anything |
-| `context` | `myctx db` and other administration commands, through `DATABASE_URL` | Owns the database. The setup arranges this. You set how it logs in | Each command |
-| `myctx_mcp` | The server, through `db_url` in `[server]` of `config.toml` | Only what the setup and `myctx db migrate` grant. You set how it logs in | The server, at every start |
+| `myctx_owner` | `myctx db` and other administration commands, through `MYCTX_DATABASE_URL` or `MYCTX_DATABASE_URL_FILE` | Owns the database. The setup arranges this. You set how it logs in | Each command |
+| `myctx_runtime` | The server, through `db_url` in `[server]` of `config.toml` | Only what the setup and `myctx db migrate` grant. You set how it logs in | The server, at every start |
 
 All three need a direct connection or a pooler in session mode, because myctx uses prepared statements and session locks. The setup limits how many connections the server login may open. The [configuration](../crates/myctx-config/src/) refuses pool sizes above that limit.
+
+**One override per process.** Set `MYCTX_DATABASE_URL` to a complete PostgreSQL URL or `MYCTX_DATABASE_URL_FILE` to the path of a file containing it. Prefer a file for passwords. Setting both is an error. The command determines the login. Services use `server.db_url` by default. Owner commands, including `gc` and `gc-blobs`, require the override even with peer authentication. Keep it out of shared service environments. Commands without a database and the setup job ignore it.
+
+When a command uses stores, keep `server.db_url` in the config even with an override. Before using the stores, myctx checks that both connections see the same live PostgreSQL lock in the same database. Both logins must be able to connect. For peer authentication use `postgresql:///context?host=/run/postgresql` so the system account selects the login. With passwords the service could use `postgresql://myctx_runtime@db.example.com/context` and the migration job `postgresql://myctx_owner@db.example.com/context` with their respective credentials.
+
+**Upgrading an existing installation?** Follow [the role rename and rollback instructions](decisions/0026-clean-up-in-the-worker.md#62-rename-the-roles) before starting the new version. Unprefixed `DATABASE_URL` and `DATABASE_URL_FILE` are ignored. Replace `--database-url` with the prefixed override.
 
 <a name="protect-config"></a>
 
@@ -70,7 +76,7 @@ All three need a direct connection or a pooler in session mode, because myctx us
 sudo chgrp 65532 config.toml && sudo chmod 640 config.toml
 
 # Host
-sudo chgrp myctx_mcp /etc/myctx/config.toml && sudo chmod 640 /etc/myctx/config.toml
+sudo chgrp myctx_runtime /etc/myctx/config.toml && sudo chmod 640 /etc/myctx/config.toml
 ```
 
 With rootless Docker or Podman, IDs in the container are other IDs on the host. Use the group that 65532 is mapped to.
@@ -122,15 +128,15 @@ Use `myctx db bootstrap` when the platform provides a dedicated PostgreSQL 18 se
 
 **Prepare PostgreSQL.** Start with an empty database and the extensions available in the [PostgreSQL image](https://hub.docker.com/_/postgres). With that image set `POSTGRES_DB=context` on first start. The job expects a database named `context` and an administrator named `postgres`. For other names, use `--database` and `--admin-user`, and replace them in the commands of these guides. The server must not have another myctx installation, because both would share the same roles. The job needs a direct, password-authenticated TCP connection as the administrator, with the [rights of an administrator](#database-connections). A transaction pooler, a socket with peer authentication, a managed service that provides only an owner URL or one that does not accept hashed passwords cannot perform this setup.
 
-**Run the job.** Use the same image as the app. Read `myctx db bootstrap --help` for the inputs. Supply the database administrator's existing password and two independent new passwords for the owner and runtime login. Store them as secrets and pass them to the job through the environment or mounted files. Keep them for retries. With the database named `context` and its Compose service named `postgres`, the command inside the setup container is
+**Run the job.** Keep the provisioning names `CONTEXT_OWNER_PASSWORD` for `myctx_owner` and `MYCTX_MCP_PASSWORD` for `myctx_runtime`. These supply passwords to bootstrap. Use the same image as the app. Read `myctx db bootstrap --help` for the inputs. Supply the database administrator's existing password and two independent new passwords for the owner and runtime login. Store them as secrets and pass them to the job through the environment or mounted files. Keep them for retries. With the database named `context` and its Compose service named `postgres`, the command inside the setup container is
 
 ```sh
 myctx db bootstrap --host postgres
 ```
 
-With the image entrypoint, use `command: ["db", "bootstrap", "--host", "postgres"]`. Use the database service's private DNS name and container port on a shared network. From a host, use its reachable hostname and published port with `--port`. The job does not use `DATABASE_URL` or the server's runtime URL. For TLS with server verification, mount the issuing CA certificate, set `PGSSLROOTCERT` to its path and pass `--ssl-mode verify-full` with the hostname on the certificate. See [PostgreSQL certificate verification](https://www.postgresql.org/docs/18/libpq-ssl.html).
+With the image entrypoint, use `command: ["db", "bootstrap", "--host", "postgres"]`. Use the database service's private DNS name and container port on a shared network. From a host, use its reachable hostname and published port with `--port`. The job does not use `MYCTX_DATABASE_URL` or the server's runtime URL. For TLS with server verification, mount the issuing CA certificate, set `PGSSLROOTCERT` to its path and pass `--ssl-mode verify-full` with the hostname on the certificate. See [PostgreSQL certificate verification](https://www.postgresql.org/docs/18/libpq-ssl.html).
 
-**Wait for success.** The job first tries to log in as `context`. If that is refused, it connects as the administrator, installs the [roles](../crates/myctx-schema/sql/setup.sql) and extensions and hands the database over to `context`, all in one transaction. It then tests both logins and migrates and checks the database as `context`. Later runs never connect as the administrator, so you can remove `POSTGRES_PASSWORD` from the job after the first success. The server can start before the job is done if you run it with `--wait-for-db-secs`. Give it only the runtime connection as `myctx_mcp` using the [configuration guide](../self-hosting/config.toml).
+**Wait for success.** The job first tries to log in as `myctx_owner`. If that is refused, it connects as the administrator, installs the [roles](../crates/myctx-schema/sql/setup.sql) and extensions and hands the database over to `myctx_owner`, all in one transaction. It then tests both logins and migrates and checks the database as `myctx_owner`. Later runs never connect as the administrator, so you can remove `POSTGRES_PASSWORD` from the job after the first success. The server can start before the job is done if you run it with `--wait-for-db-secs`. Give it only the runtime connection as `myctx_runtime` using the [configuration guide](../self-hosting/config.toml).
 
 If the connection times out, check the network and listener from the job's network. If authentication fails, check the role named in the error and its saved secret. Fix the cause and rerun the job. It sets up only an empty database. It never changes a password or enables a login that is disabled. Follow the [upgrade runbook](operations.md#upgrade) for later releases.
 
@@ -223,7 +229,7 @@ docker compose up -d --wait myctx worker gc
 curl -fsS http://127.0.0.1:8090/readyz
 ```
 
-The server never gets `secrets/owner_url`. Only the one-off `admin` container and `gc` mount it. `myctx` and `worker` use the login `myctx_mcp`, which has few rights. `worker` and `gc` run the [background jobs](operations.md#background-jobs).
+The server never gets `secrets/owner_url`. Only the one-off `admin` container and `gc` mount it. `myctx` and `worker` use the login `myctx_runtime`, which has few rights. `worker` and `gc` run the [background jobs](operations.md#background-jobs).
 
 <a name="enable-https"></a>
 
@@ -315,8 +321,8 @@ Use the [verified release binary](../SECURITY.md#verify-a-linux-binary) or [buil
 Install PostgreSQL 18 with `pg_trgm` and `unaccent`, using peer authentication on `/run/postgresql`. Create the service accounts.
 
 ```sh
-sudo useradd --system --user-group --no-create-home context
-sudo useradd --system --user-group --no-create-home myctx_mcp
+sudo useradd --system --user-group --no-create-home myctx_owner
+sudo useradd --system --user-group --no-create-home myctx_runtime
 ```
 
 <a name="prepare-postgresql"></a>
@@ -325,7 +331,7 @@ sudo useradd --system --user-group --no-create-home myctx_mcp
 
 The database needs a UTF-8 character type (`LC_CTYPE` other than `C` or `POSIX`; `psql -l` shows it). With `LC_CTYPE` `C`, `pg_trgm` extracts no trigrams from non-ASCII text and typo-tolerant search finds nothing for it. The builtin `C.UTF-8` locale provider does not change this on its own; set `LC_CTYPE` as well.
 
-[`setup.sql`](../crates/myctx-schema/sql/setup.sql) creates the roles and extensions and makes `context` the owner. It checks first that the [administrator](#database-connections) has enough rights and changes nothing if something is missing:
+[`setup.sql`](../crates/myctx-schema/sql/setup.sql) creates the roles and extensions and makes `myctx_owner` the owner. It checks first that the [administrator](#database-connections) has enough rights and changes nothing if something is missing:
 
 ```sh
 sudo -u postgres createdb context
@@ -338,8 +344,8 @@ For semantic search, [install pgvector](#systemd-embeddings) before migrating.
 
 ```sh
 owner_url='postgresql:///context?host=/run/postgresql'
-sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx db migrate
-sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx db check
+sudo -u myctx_owner env MYCTX_DATABASE_URL="$owner_url" /usr/local/bin/myctx db migrate
+sudo -u myctx_owner env MYCTX_DATABASE_URL="$owner_url" /usr/local/bin/myctx db check
 ```
 
 <a name="start-the-service"></a>
@@ -351,13 +357,13 @@ Install [`self-hosting/config.toml`](../self-hosting/config.toml) and the [syste
 `config.toml` has the address of the database in `server.db_url`, the secrets of sign-in, the tokens of embeddings and the keys of S3 stores, so only its group may read it. The address in the template fits the login without a password from above. Put the private keys in `/etc/myctx/env` (mode `0600`) as variables or `*_FILE` paths, and uncomment `EnvironmentFile=-/etc/myctx/env` in the unit.
 
 ```sh
-sudo install -D -m 0640 -g myctx_mcp self-hosting/config.toml /etc/myctx/config.toml
+sudo install -D -m 0640 -g myctx_runtime self-hosting/config.toml /etc/myctx/config.toml
 sudoedit /etc/myctx/config.toml
 sudo install -m 0644 self-hosting/systemd/myctx.service /etc/systemd/system/
 sudoedit /etc/systemd/system/myctx.service
 ```
 
-Commands that read `config.toml`, such as `doctor` and `backup-manifest`, run as `myctx_mcp` or root. The database owner cannot read it, so [pass the settings on](operations/search.md#give-the-settings-to-owner-commands) for its commands.
+Commands that read `config.toml`, such as `doctor` and `backup-manifest`, run as `myctx_runtime` or root. The database owner cannot read it, so [pass the settings on](operations/search.md#give-the-settings-to-owner-commands) for its commands.
 
 For embeddings, [configure the provider and search mode](#embeddings-and-semantic-search) before starting the service.
 
@@ -381,7 +387,7 @@ Stopping or restarting `myctx` also stops or restarts the worker. After a stop, 
 
 <a name="systemd-gc"></a>
 
-A timer empties the trash and deletes files that nothing uses, once a day. The [service](../self-hosting/systemd/myctx-gc.service) runs as the database owner `context`. If your files are not under `/var/lib/myctx`, add their directory to `ReadWritePaths`.
+A timer empties the trash and deletes files that nothing uses, once a day. The [service](../self-hosting/systemd/myctx-gc.service) runs as the database owner `myctx_owner`. If your files are not under `/var/lib/myctx`, add their directory to `ReadWritePaths`.
 
 ```sh
 sudo install -m 0644 self-hosting/systemd/myctx-gc.service \
@@ -455,7 +461,7 @@ If you already have data, [back up and test the upgrade](operations/search.md#co
 Check that the query returns `vector` and the service passes its configuration checks.
 
 ```sh
-docker compose exec -T postgres psql -U context -d context -c "SELECT to_regtype('public.vector');"
+docker compose exec -T postgres psql -U myctx_owner -d context -c "SELECT to_regtype('public.vector');"
 docker compose run --rm myctx doctor
 ```
 
@@ -494,7 +500,7 @@ docker compose run --rm admin embeddings
 With systemd, run the same commands as the database owner using [the owner URL](#prepare-postgresql). This example enrolls one user.
 
 ```sh
-sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx embeddings enable --user alice
+sudo -u myctx_owner env MYCTX_DATABASE_URL="$owner_url" /usr/local/bin/myctx embeddings enable --user alice
 ```
 
 Save a fictional record such as "The bicycle is locked beside the station." Wait for the worker to index it and [check passage counts](operations/search.md#check-indexing). Try a paraphrase such as "parked bike" that has no keyword or alias match. `doctor` does not call the encoder. See [manage enrollment](operations/search.md#manage-enrollment) to withdraw access or purge stored vectors.

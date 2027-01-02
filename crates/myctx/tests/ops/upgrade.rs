@@ -16,7 +16,7 @@ use myctx_types::{
 use sqlx::{Connection as _, Executor as _, PgConnection};
 
 use crate::cli::cli_with;
-use crate::worker::config;
+use crate::worker::server_config;
 
 /// As v0.2.0 saved it. The parameters are the two texts of the document, an empty text of the sensitive file, the login and
 /// the description of the upload, all encrypted.
@@ -402,7 +402,7 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
 
         // The clean-up needs the store of an unfinished upload, and this one never existed.
         db.admin.execute("DELETE FROM mcp.blob_uploads").await?;
-        let toml = config(dir.path());
+        let toml = server_config(dir.path(), &db.owner_url);
         let gc = cli_with(
             db,
             &[("MYCTX_CONFIG_TOML", &toml)],

@@ -11,7 +11,6 @@ use myctx_blobs::maintenance::{
 };
 use myctx_config::stores;
 use myctx_config::{Config, load_store_identities};
-use myctx_secret::SecretText;
 use myctx_types::{GenerationId, StoreName};
 
 use crate::blobs::drain::run_keys_drain_uploads;
@@ -23,7 +22,7 @@ use crate::blobs::rotate::{
     DEFAULT_ROTATE_GEN_CONCURRENCY, RotateGenReencryptOptions,
     run_keys_rotate_gen_reencrypt_encrypted,
 };
-use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
+use crate::database::{check_store_database, connect_same_version, resolve_owner_database_url};
 use crate::key_file::{read_identities, take_identities};
 
 #[derive(Args)]
@@ -76,13 +75,13 @@ struct KeysRotateGenArgs {
     /// Mint and upload the next generation key (`keys/gen-<Y>.age`) with `If-None-Match: *` without touching blobs
     #[arg(
         long,
-        conflicts_with_all = ["from", "to", "concurrency", "dry_run", "database_url"]
+        conflicts_with_all = ["from", "to", "concurrency", "dry_run"]
     )]
     init_only: bool,
     /// Optional owner-only age private identity file for `--init-only` round-trip decryption verification
-    #[arg(long, conflicts_with_all = ["from", "to", "concurrency", "dry_run", "database_url"])]
+    #[arg(long, conflicts_with_all = ["from", "to", "concurrency", "dry_run"])]
     identity: Option<PathBuf>,
-    /// Source generation ID to re-encrypt off (requires `--to`; must run as DB owner `context`)
+    /// Source generation ID to re-encrypt off (requires `--to`; must run as DB owner `myctx_owner`)
     #[arg(long, requires = "to", conflicts_with = "init_only")]
     from: Option<GenerationId>,
     /// Target generation ID to re-encrypt onto (requires `--from`; must equal configured `active_gen`)
@@ -94,17 +93,12 @@ struct KeysRotateGenArgs {
     /// Inspect 160-byte EOF footers and report matching rows without writing S3 or PostgreSQL
     #[arg(long, conflicts_with = "init_only")]
     dry_run: bool,
-    /// PostgreSQL owner (`context`) connection URL for `--from`/`--to` mode (defaults to DATABASE_URL or DATABASE_URL_FILE)
-    #[arg(long, conflicts_with = "init_only")]
-    database_url: Option<SecretText>,
 }
 
 #[derive(Args)]
 struct KeysDrainUploadsArgs {
     #[command(flatten)]
     target: KeysDrainUploadsTarget,
-    #[command(flatten)]
-    db: DatabaseUrlArg,
 }
 
 #[derive(Args)]
@@ -283,9 +277,11 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             Ok(())
         }
         KeysAction::RotateGen(rotate_args) => {
-            let mut bundle =
-                Config::load_encrypted_store_for_cli(&store_name, rotate_args.identity.is_none())?;
             if rotate_args.init_only {
+                let mut bundle = Config::load_encrypted_store_for_cli(
+                    &store_name,
+                    rotate_args.identity.is_none(),
+                )?;
                 let verify_identities = match &rotate_args.identity {
                     Some(path) => {
                         Some(read_identities("--identity", path, ClassicalKeys::Refused)?)
@@ -316,6 +312,12 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 return Ok(());
             }
 
+            let db_url = resolve_owner_database_url()?;
+            let (mut bundle, original) = Config::load_encrypted_store_with_database(
+                &store_name,
+                rotate_args.identity.is_none(),
+            )?;
+            check_store_database(&db_url, original.as_ref()).await?;
             let from_gen = rotate_args
                 .from
                 .context("--from <X> is required when --init-only is not set")?;
@@ -337,7 +339,6 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             // Drop and zeroize the private age keys immediately after opening store.
             drop(identities);
 
-            let db_url = resolve_owner_database_url(rotate_args.database_url.as_ref())?;
             let pool = connect_same_version(&db_url).await?;
             let report = run_keys_rotate_gen_reencrypt_encrypted(
                 &opened,
@@ -366,19 +367,22 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             Ok(())
         }
         KeysAction::DrainUploads(drain_args) => {
-            let store = Config::load_s3_store_for_cli_no_identities(&store_name).with_context(
+            let db_url = resolve_owner_database_url()?;
+            let (bundle, original) =
+                Config::load_encrypted_store_with_database(&store_name, false)?;
+            let store = bundle.target.into_s3(&store_name).with_context(
                 || {
                     format!(
                         "`keys drain-uploads` is only supported for S3 stores (store {store_name:?} is not type = \"s3\")"
                     )
                 },
             )?;
+            check_store_database(&db_url, original.as_ref()).await?;
             let gen_filter = if drain_args.target.all_gens {
                 None
             } else {
                 drain_args.target.gen_id
             };
-            let db_url = resolve_owner_database_url(drain_args.db.database_url.as_ref())?;
             let pool = connect_same_version(&db_url).await?;
             let report = run_keys_drain_uploads(&store_name, &store, &pool, gen_filter).await;
             pool.close().await;

@@ -38,7 +38,7 @@ export default defineRailway(() => {
     source: myctx,
     start: "/usr/local/bin/myctx gc --only trash --daily",
     env: {
-      DATABASE_URL: "postgresql://context:${{bootstrap.CONTEXT_OWNER_PASSWORD}}@${{postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/context",
+      MYCTX_DATABASE_URL: "postgresql://myctx_owner:${{bootstrap.CONTEXT_OWNER_PASSWORD}}@${{postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/context",
     },
   });
 

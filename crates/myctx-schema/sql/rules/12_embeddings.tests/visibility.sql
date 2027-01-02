@@ -38,7 +38,7 @@ DECLARE
   seen text;
   n bigint;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.circles(name) VALUES ('scope_circle');
@@ -131,7 +131,7 @@ BEGIN
   END IF;
   RESET ROLE;
   UPDATE context.embedding_users SET include_files=false WHERE user_id=owner_id;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF pg_temp.filtered('{"archived":"include"}') IS DISTINCT FROM 'Notes 1' THEN
     RAISE EXCEPTION 'withdrawn file enrollment retained indexed files';
   END IF;

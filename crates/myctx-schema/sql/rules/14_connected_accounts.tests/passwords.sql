@@ -16,12 +16,12 @@ BEGIN
   -- After a crash the requests are gone, and no write-ahead log has them.
   ASSERT (SELECT relpersistence = 'u' FROM pg_class WHERE oid = 'ingest.password_sign_ins'::regclass), 'logged';
 
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
   FOREACH tbl IN ARRAY ARRAY['password_lists','password_sign_ins'] LOOP
     ASSERT NOT has_table_privilege('ingest.' || tbl,'SELECT, INSERT, UPDATE, DELETE'), tbl;
   END LOOP;
 
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',owner::text,true), set_config('myctx.scopes','console:full',true);
   INSERT INTO ingest.password_lists (connected_account_id,list) VALUES (vault,sealed);
   INSERT INTO ingest.password_sign_ins (connected_account_id,sign_in,ends_at) VALUES (vault,sealed,now() + interval '15 minutes');
@@ -46,7 +46,7 @@ BEGIN
   INSERT INTO context.agent_accounts VALUES (owner,repeat('a',64),vault,'allow');
   INSERT INTO context.agents (user_id,agent_id,default_name) VALUES (other,repeat('b',64),'Other');
   INSERT INTO ingest.connected_accounts (owner_user_id,name,kind,config,login) VALUES (owner,'Mail','imap','{}',sealed) RETURNING id INTO mail;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',owner::text,true), set_config('myctx.agent_id',repeat('a',64),true),
     set_config('myctx.scopes','context:read,context:write',true);
   ASSERT (SELECT array_agg(id) FROM ingest.connected_accounts) = ARRAY[vault], 'the connected accounts with Allow';
@@ -101,14 +101,14 @@ BEGIN
 
   -- The clean-up removes a request to a phone when its time is over.
   INSERT INTO ingest.password_sign_ins (connected_account_id,sign_in,ends_at) VALUES (vault,sealed,now() + interval '1 minute');
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
   PERFORM ingest.prune_expired();
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   ASSERT EXISTS (SELECT FROM ingest.password_sign_ins), 'removed too early';
   UPDATE ingest.password_sign_ins SET ends_at = now() - interval '1 second';
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
   PERFORM ingest.prune_expired();
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   ASSERT NOT EXISTS (SELECT FROM ingest.password_sign_ins), 'an old request stays';
 
   INSERT INTO ingest.password_lists (connected_account_id,list) VALUES (vault,sealed);

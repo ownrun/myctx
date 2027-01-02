@@ -21,9 +21,9 @@ Host ([systemd unit](../self-hosting/systemd/myctx.service)):
 
 ```sh
 sudo systemctl status myctx myctx-worker myctx-gc.timer
-sudo -u myctx_mcp /usr/local/bin/myctx healthcheck
+sudo -u myctx_runtime /usr/local/bin/myctx healthcheck
 sudo systemd-run --quiet --pipe --wait \
-  -p User=myctx_mcp -p EnvironmentFile=-/etc/myctx/env \
+  -p User=myctx_runtime -p EnvironmentFile=-/etc/myctx/env \
   -E MYCTX_CONFIG=/etc/myctx/config.toml \
   /usr/local/bin/myctx doctor
 ```
@@ -38,46 +38,46 @@ Probes skip DNS, TLS, and the proxy; also [verify an MCP connection](connect-ass
 
 ### 1.2 Run administration commands
 
-Run these commands as the database owner (`context`). See `myctx db --help` for database operations. Existing scripts using the older top-level spellings still work.
+Run these commands as the database owner (`myctx_owner`). See `myctx db --help` for database operations. Existing scripts using the older top-level spellings still work.
 
 With Compose, run `docker compose run --rm admin users list` to list accounts. The [standalone stack](../self-hosting/installer/README.md) has no `admin`. Use `bootstrap` instead, also in the other guides. Commands that also need `config.toml` or store credentials use a one-off service container. For example, to check encrypted file headers, run
 
 ```sh
 docker compose run --rm \
   -v "$PWD/secrets/owner_url:/etc/myctx/owner_url:ro" \
-  -e DATABASE_URL_FILE=/etc/myctx/owner_url \
+  -e MYCTX_DATABASE_URL_FILE=/etc/myctx/owner_url \
   myctx verify-blobs --all-stores --headers-only
 ```
 
 On a host with peer authentication, list accounts as follows.
 
 ```sh
-sudo -u context env DATABASE_URL='postgresql:///context?host=/run/postgresql' \
+sudo -u myctx_owner env MYCTX_DATABASE_URL='postgresql:///context?host=/run/postgresql' \
   /usr/local/bin/myctx users list
 ```
 
 <a name="store-commands-on-a-host"></a>
 
-**Commands for file stores on a host** also need `config.toml`, the private keys and the files. Only `myctx_mcp` may read these.
+**Commands for file stores on a host** also need `config.toml`, the private keys and the files. Only `myctx_runtime` may read these.
 
-- **With the database:** `verify-blobs`, `migrate-blobs`, `gc-blobs`, `keys drain-uploads` and `keys rotate-gen --from`. They run as `context`, with the right that the [daily clean-up](#daily-clean-up) has too:
+- **With the database:** `verify-blobs`, `migrate-blobs`, `gc-blobs`, `keys drain-uploads` and `keys rotate-gen --from`. They run as `myctx_owner`, with the right that the [daily clean-up](#daily-clean-up) has too:
 
   ```sh
   sudo systemd-run --quiet --pipe --wait --collect \
-    -p User=context -p EnvironmentFile=-/etc/myctx/env \
+    -p User=myctx_owner -p EnvironmentFile=-/etc/myctx/env \
     -p AmbientCapabilities=CAP_DAC_OVERRIDE -p CapabilityBoundingSet=CAP_DAC_OVERRIDE \
     -E MYCTX_CONFIG=/etc/myctx/config.toml \
-    -E DATABASE_URL='postgresql:///context?host=/run/postgresql' \
+    -E MYCTX_DATABASE_URL='postgresql:///context?host=/run/postgresql' \
     /usr/local/bin/myctx verify-blobs --all-stores
   ```
 
   With this right, a command can open every file on the machine, so use it only for these.
-- **Without the database:** `local-qualify` and the other `keys` commands, such as `init`, `rewrap` and `rotate-gen --init-only`. Run them as the server: take the same command with `User=myctx_mcp`, and without `AmbientCapabilities`, `CapabilityBoundingSet` and `DATABASE_URL`. `myctx_mcp` must be able to read each key file that you name.
+- **Without the database:** `local-qualify` and the other `keys` commands, such as `init`, `rewrap` and `rotate-gen --init-only`. Run them as the server: take the same command with `User=myctx_runtime`, and without `AmbientCapabilities`, `CapabilityBoundingSet` and `MYCTX_DATABASE_URL`. `myctx_runtime` must be able to read each key file that you name.
 
-**Then give new files in a local store back to the server.** They belong to the user who ran the command, and the server cannot open those of somebody else. So after `migrate-blobs` and `keys rotate-gen --from`, and after each command that you ran as root or `context` instead of `myctx_mcp`, run this, with your own directory if you have another one:
+**Then give new files in a local store back to the server.** They belong to the user who ran the command, and the server cannot open those of somebody else. So after `migrate-blobs` and `keys rotate-gen --from`, and after each command that you ran as root or `myctx_owner` instead of `myctx_runtime`, run this, with your own directory if you have another one:
 
 ```sh
-sudo chown -R myctx_mcp:myctx_mcp /var/lib/myctx
+sudo chown -R myctx_runtime:myctx_runtime /var/lib/myctx
 ```
 
 <a name="background-jobs"></a>
@@ -104,7 +104,7 @@ Without a worker, people can still sign in, save, open files and use keyword sea
 
 An idle worker looks for new work in PostgreSQL every two seconds. To change that, set `poll_interval` in `[worker]` of [`config.toml`](../self-hosting/config.toml), from `1s` to `30s`. With a longer time, new work waits longer.
 
-You can run several workers. They share the work through PostgreSQL. Together, all servers and workers must stay within the connection limit of the `myctx_mcp` role. Each can open `db_max_connections` plus `db_file_pool_connections`. With the defaults, one server and one worker fit. For more, lower these settings or [raise the limit](decisions/0010-database-setup.md#4-consequences).
+You can run several workers. They share the work through PostgreSQL. Together, all servers and workers must stay within the connection limit of the `myctx_runtime` role. Each can open `db_max_connections` plus `db_file_pool_connections`. With the defaults, one server and one worker fit. For more, lower these settings or [raise the limit](decisions/0010-database-setup.md#4-consequences).
 
 <a name="daily-clean-up"></a>
 

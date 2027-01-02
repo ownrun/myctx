@@ -56,7 +56,7 @@ DECLARE
   approved text;
   n bigint;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   INSERT INTO context.circles (name) VALUES ('r_home');
   bank := context.add_record('document', 'r_mom', 'Bank', p_sensitive => true, p_sealed => pg_temp.seal('pin 1'));
@@ -156,7 +156,7 @@ BEGIN
   -- An earlier version in the trash is closed.
   RESET ROLE;
   UPDATE context.record_versions SET purge_at = now() + interval '1 day' WHERE record_id = bank AND version = 2;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.same('a version in the trash', pg_temp.read(bank, 2), NULL);
   PERFORM pg_temp.same('the list without the one in the trash', pg_temp.versions(bank), '4|Bank account|r_mom and 3|Bank|r_mom');
 
@@ -204,7 +204,7 @@ BEGIN
     'r_dad v1 1, r_dad v3 1, r_dad v4 1, r_mom v4 1');
   RESET ROLE;
   UPDATE context.agents SET client_id = 'external-as', default_name = NULL, custom_name = NULL, fallback_name = false WHERE user_id = mom AND client_id = 'helper';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.same('an app that cannot be identified', (
     SELECT string_agg(DISTINCT concat_ws(' ', person, CASE WHEN agent_id IS NULL THEN 'unknown' ELSE 'known' END), ', ')
     FROM context.record_reads(bank) WHERE actor_app = 'helper'), 'r_dad known, r_mom unknown');
@@ -216,7 +216,7 @@ BEGIN
   RESET ROLE;
   UPDATE context.users SET username = 'r_father' WHERE id = dad;
   INSERT INTO context.users (username) VALUES ('r_dad');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   PERFORM pg_temp.same('after a new name', (SELECT string_agg(DISTINCT person, ', ') FROM context.record_reads(bank)), 'r_father, r_mom');
 
@@ -239,7 +239,7 @@ DECLARE
   scan uuid;
   first uuid;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   scan := context.add_record('file', 'r_mom', 'scan.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('pdf'));
   first := pg_temp.version_of(scan, 1);
@@ -247,7 +247,7 @@ BEGIN
   PERFORM pg_temp.assistant(mom, 'finder');
   RESET ROLE;
   UPDATE context.agents SET level = 'find' WHERE user_id = mom AND client_id = 'finder';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.same('pages without an approval', context.read_approved_pages(first), NULL);
   PERFORM pg_temp.approve(scan, 'read');
   PERFORM pg_temp.same('pages with an approval', context.read_approved_pages(first), E'first\n\nsecond');

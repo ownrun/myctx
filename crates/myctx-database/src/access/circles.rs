@@ -1035,7 +1035,7 @@ mod tests {
                  INSERT INTO context.circles (name) VALUES ('family');
                  INSERT INTO context.record_circles (record_id, circle, access)
                  SELECT id, 'family', 'read' FROM context.records;
-                 RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL ROLE myctx_user",
+                 RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL ROLE myctx_request",
             )
             .await?;
             let checks = "SELECT coalesce(pg_stat_get_xact_function_calls(

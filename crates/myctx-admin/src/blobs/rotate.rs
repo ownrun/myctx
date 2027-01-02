@@ -135,7 +135,7 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
 
     assert_owner(pool)
         .await
-        .context("keys rotate-gen MUST connect as PostgreSQL owner role `context`")?;
+        .context("keys rotate-gen MUST connect as PostgreSQL owner role `myctx_owner`")?;
 
     let store_name = store.store_name().as_str();
     let store_id = store.store_id();

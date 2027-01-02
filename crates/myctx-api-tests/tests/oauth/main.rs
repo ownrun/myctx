@@ -1129,7 +1129,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
     let guest_user_id = UserId::from_non_nil(Uuid::now_v7())?;
     {
         let mut conn = env.ephemeral_admin_pool.acquire().await?;
-        conn.execute("SET ROLE context").await?;
+        conn.execute("SET ROLE myctx_owner").await?;
         sqlx::query(
             "INSERT INTO context.users (id, username, display_name, enabled)
              VALUES ($1, $2, 'New Guest', TRUE)",

@@ -15,7 +15,7 @@ DECLARE
 BEGIN
   INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (mom, aid, 'Helper');
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', dad::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
     VALUES (dad, 'Mail', 'imap', '{}', decode('02' || repeat('00', 48), 'hex')) RETURNING replace(id::text, '-', '') INTO foreign_box;
   PERFORM set_config('myctx.user_id', mom::text, true);
@@ -67,7 +67,7 @@ BEGIN
   RESET ROLE;
   INSERT INTO context.agent_accounts
     SELECT mom, aid, c.id, 'allow' FROM ingest.connected_accounts c WHERE c.owner_user_id = mom;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.mails(single, mails[5]);
   PERFORM set_config('myctx.agent_id', '', true), set_config('myctx.scopes', 'console:full', true);
   ASSERT (SELECT array_agg(i.record_id) FROM context.imported(mails[5:5]) i) = ARRAY[single], 'an assistant that may use the account';
@@ -126,7 +126,7 @@ BEGIN
   PERFORM set_config('session_replication_role', 'origin', true);
   ASSERT context.has_contents(doc, pg_temp.blob('x')), 'a reply brings the file back';
   -- The file of another document from the same mail is not a file of this one that somebody took off.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   other_scan := pg_temp.file(single, 'fee.pdf', 'application/pdf', pg_temp.blob('fee'));
   PERFORM context.remember_import(single, mails[3:3], '{}', '{}', '{}', ARRAY[pg_temp.blob('fee')], mails[3:3]);
   PERFORM context.remember_import(doc, mails[3:4], '{}', '{}', '{}', ARRAY[pg_temp.blob('fee')], mails[4:4]);
@@ -145,7 +145,7 @@ BEGIN
   PERFORM context.remember_import(doc, mails[4:4], '{}', '{}', '{}', ARRAY[pg_temp.blob('back')], mails[4:4]);
   RESET ROLE;
   ASSERT NOT EXISTS (SELECT FROM context.record_imports i WHERE i.record_id = hidden), 'a file that the person cannot see';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   -- A note that somebody wrote was not imported.
   note := context.add_record('document', 'ri_mom', 'Note', format('- **Message-Keys:** `%s`', mails[5]));
   ASSERT NOT EXISTS (SELECT FROM context.record_imports i WHERE i.record_id = note), 'a note';

@@ -28,7 +28,8 @@ use tracing_subscriber::EnvFilter;
 #[command(
     name = "myctx",
     version,
-    about = "Self-hosted MCP server for private and shared notes and files"
+    about = "Self-hosted MCP server for private and shared notes and files",
+    after_help = "Set MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE for owner commands. Services use server.db_url unless you set one of these overrides."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -56,23 +57,23 @@ enum Command {
     // Old scripts and released integrations use the same commands at the root.
     #[command(flatten)]
     LegacyDb(DbCommand),
-    /// Show or set the search languages (must run as DB owner `context`; `--set` reindexes every document)
+    /// Show or set the search languages (must run as DB owner `myctx_owner`; `--set` reindexes every document)
     SearchLanguages(SearchLanguagesArgs),
     /// Show or change user and circle enrollment for hosted embeddings (database owner only)
     Embeddings(EmbeddingsArgs),
-    /// Manage SQL user accounts, identities, invites, merges, and session revocations (must run as `context`)
+    /// Manage SQL user accounts, identities, invites, merges, and session revocations (must run as `myctx_owner`)
     Users(UsersArgs),
-    /// Inspect and transfer circle/document ownership and locate orphaned resources (must run as `context`)
+    /// Inspect and transfer circle/document ownership and locate orphaned resources (must run as `myctx_owner`)
     Ownership(OwnershipArgs),
-    /// Empty the trash of what is overdue, then delete stored contents that nothing uses (must run as DB owner `context`)
+    /// Empty the trash of what is overdue, then delete stored contents that nothing uses (must run as DB owner `myctx_owner`)
     ///
     /// Run it once a day, and never during a backup. Nobody can restore what it removes.
     Gc(GcArgs),
-    /// Reap unreferenced orphan blobs across local and S3 stores (must run as DB owner `context`)
+    /// Reap unreferenced orphan blobs across local and S3 stores (must run as DB owner `myctx_owner`)
     ///
     /// The second step of `myctx gc` alone. The trash stays as it is.
     GcBlobs(GcBlobsArgs),
-    /// Copy blobs between configured stores (`local`, `local_enc`, S3) without deleting source blobs (must run as `context`)
+    /// Copy blobs between configured stores (`local`, `local_enc`, S3) without deleting source blobs (must run as `myctx_owner`)
     MigrateBlobs(MigrateBlobsArgs),
     /// Run S3 provider qualification probes (conditional CAS, Range+If-Match, multipart, ListV2, DeleteObjects)
     S3Qualify(S3QualifyArgs),
@@ -90,7 +91,7 @@ enum Command {
     Doctor,
     /// Manage encrypted store generation keys (`init`, `inspect`, `rewrap`, `rotate-gen`, `drain-uploads`)
     Keys(KeysArgs),
-    /// Read the contents in encrypted stores and check them against the database, and note missing ones in the audit log (must run as DB owner `context`)
+    /// Read the contents in encrypted stores and check them against the database, and note missing ones in the audit log (must run as DB owner `myctx_owner`)
     VerifyBlobs(VerifyBlobsArgs),
     /// Decrypt an LCB2 blob offline from disk or directly from an encrypted store (zero Postgres dependency)
     RecoverBlob(RecoverBlobArgs),
@@ -164,6 +165,15 @@ struct SyncConnectedAccountsArgs {
 async fn main() -> Result<()> {
     #[cfg(unix)]
     disable_core_dumps()?;
+    // Reject the retired option before clap can repeat an address in a diagnostic.
+    anyhow::ensure!(
+        !std::env::args_os()
+            .skip(1)
+            .take_while(|arg| arg != "--")
+            .any(|arg| arg == "--database-url"
+                || arg.as_encoded_bytes().starts_with(b"--database-url=")),
+        "--database-url was removed. Set MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE"
+    );
     let cli = Cli::parse();
     if !matches!(cli.command, Command::Serve(_) | Command::Worker(_)) {
         init_command_tracing();

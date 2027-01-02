@@ -2,7 +2,7 @@
 //!
 //! Never knows: The running server, its routes and tools.
 //!
-//! Everything that works as the database owner `context`, so the access rules do not limit it: the commands for the
+//! Everything that works as the database owner `myctx_owner`, so the access rules do not limit it: the commands for the
 //! database, people, circles, the trash and stored contents. Also the commands for the file stores that need no
 //! database, such as most of those for their keys. Nothing that answers requests may use this crate. `myctx` reads the
 //! command line and calls one function for each command. The rest is public only for tests.

@@ -31,7 +31,7 @@ test("generate credentials inside Railway and isolate the runtime login", () => 
   }
   assert.equal(bootstrap.variables.POSTGRES_PASSWORD.resource, "service.postgres");
   assert.equal(bootstrap.variables.POSTGRES_PASSWORD.output, "POSTGRES_PASSWORD");
-  assert.match(myctx.variables.MYCTX_CONFIG_TOML.value, /db_url = .*myctx_mcp:.*bootstrap\.MYCTX_MCP_PASSWORD/);
+  assert.match(myctx.variables.MYCTX_CONFIG_TOML.value, /db_url = .*myctx_runtime:.*bootstrap\.MYCTX_MCP_PASSWORD/);
   assert.doesNotMatch(JSON.stringify(myctx), /OWNER_PASSWORD|POSTGRES_PASSWORD|PGPASSWORD/);
   assert.equal(myctx.source.image, bootstrap.source.image);
   assert.match(myctx.variables.MYCTX_CONFIG_TOML.value, /RAILWAY_PUBLIC_DOMAIN/);
@@ -44,8 +44,8 @@ test("generate credentials inside Railway and isolate the runtime login", () => 
 test("each half of the clean-up has only the access it needs", () => {
   assert.equal(gc.deploy.startCommand, "/usr/local/bin/myctx gc --only trash --daily");
   assert.equal(gc.volumeAttachments, undefined);
-  assert.deepEqual(Object.keys(gc.variables), ["DATABASE_URL"]);
-  assert.match(gc.variables.DATABASE_URL.value, /context:.*bootstrap\.CONTEXT_OWNER_PASSWORD/);
+  assert.deepEqual(Object.keys(gc.variables), ["MYCTX_DATABASE_URL"]);
+  assert.match(gc.variables.MYCTX_DATABASE_URL.value, /myctx_owner:.*bootstrap\.CONTEXT_OWNER_PASSWORD/);
   assert.equal(gc.source.image, myctx.source.image);
   for (const key of ["MYCTX_MAIN_KEY", "MYCTX_RESTORE_RECIPIENT"]) {
     assert.equal(bootstrap.variables[key].value.isOptional, true);

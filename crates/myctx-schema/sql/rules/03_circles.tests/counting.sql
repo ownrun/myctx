@@ -22,7 +22,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.keyword_search', 'on', true),
     set_config('myctx.user_id', context.resolve_user_id('cc_mom')::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles (name) VALUES ('cc_home'), ('cc_empty');
   PERFORM context.add_record('document', 'cc_home', 'Note ' || n) FROM generate_series(1, 50) n;
   IF (SELECT array_agg((circle, document_count, file_count)::text ORDER BY circle) FROM context.my_circles())

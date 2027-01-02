@@ -15,7 +15,7 @@ DECLARE
   later uuid;
   item record;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(dad);
   hidden := context.add_record('document', 'q_dad', 'Hidden', p_sensitive => true, p_sealed => pg_temp.seal(''));
   shared := context.add_record('document', 'q_dad', 'Shared', p_sensitive => true, p_sealed => pg_temp.seal(''));
@@ -53,7 +53,7 @@ BEGIN
     SELECT string_agg(r.title || ' ' || g.asked || ' ' || g.why || CASE g.question_id WHEN later THEN ' (new)' ELSE '' END, ', ' ORDER BY r.title)
     FROM context.record_grants g JOIN context.records r ON r.id = g.record_id),
     'Passport edit To fix a letter (new), Scan read To help, Visa edit To help');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   -- Asking for all of them makes one question again.
   SELECT DISTINCT a.question_id INTO STRICT question FROM context.ask_access(ARRAY[scan], ARRAY[passport, visa]) a;
 
@@ -118,7 +118,7 @@ BEGIN
   RESET ROLE;
   UPDATE context.record_grants SET answer_until = now() - interval '1 second' WHERE denied_at IS NOT NULL;
   UPDATE context.record_grants SET ends_at = now() - interval '1 second' WHERE ends_at IS NOT NULL;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   PERFORM pg_temp.same('what is over is not shown', (SELECT count(*)::text FROM context.record_grants WHERE level IS NOT NULL OR denied_at IS NOT NULL), '1');
   PERFORM pg_temp.assistant(mom, 'home');
@@ -126,7 +126,7 @@ BEGIN
   SELECT DISTINCT a.question_id INTO STRICT question FROM context.ask_access(ARRAY[passport, scan], NULL) a;
   RESET ROLE;
   UPDATE context.record_grants SET answer_until = now() - interval '1 second' WHERE question_id = question;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   PERFORM pg_temp.same('an answer after one day', context.answer_question(question, ARRAY[scan], '{read}', '{one_day}')::text, NULL);
 
@@ -141,7 +141,7 @@ BEGIN
   -- A level below what an ordinary record needs is a reason to ask too.
   RESET ROLE;
   UPDATE context.agents SET level = 'read' WHERE user_id = mom AND client_id = 'home';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.assistant(mom, 'home');
   PERFORM pg_temp.same('ordinary, level read', pg_temp.ask(ARRAY[shopping]) || ', ' || pg_temp.ask(NULL, ARRAY[shopping]),
     'Shopping approved, Shopping pending');
@@ -190,7 +190,7 @@ BEGIN
     SELECT a.question_id INTO STRICT question FROM context.ask_access(ARRAY[visa], NULL) a;
     RESET ROLE;
     UPDATE context.agent_scopes SET expires_at = now() WHERE item.expired AND agent_id = current_setting('myctx.agent_id');
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     PERFORM pg_temp.console(mom);
     PERFORM pg_temp.same(format('%s to an app with %s, expired %s', item.level, item.scopes, item.expired),
       (visa = ANY(context.answer_question(question, ARRAY[visa], ARRAY[item.level], '{one_day}')))::text, item.works::text);

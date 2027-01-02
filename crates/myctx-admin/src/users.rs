@@ -9,7 +9,6 @@ use jiff_sqlx::ToSqlx;
 use myctx_config::load_main_key;
 use myctx_connector_host::Connectors;
 use myctx_database::RowTimestamp;
-use myctx_secret::SecretText;
 use myctx_types::{DisplayName, OidcIssuer, OidcSubject, UserId, Username};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -28,10 +27,6 @@ use crate::owner::{assert_owner, begin_owner_tx};
 
 #[derive(Debug, Clone, Args)]
 pub struct UsersArgs {
-    /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
-    #[arg(long, global = true, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<SecretText>,
-
     #[command(subcommand)]
     pub command: UsersCommand,
 }
@@ -465,7 +460,7 @@ pub async fn enable_user(pool: &PgPool, raw_user: &str) -> Result<()> {
 }
 
 pub async fn run_users_cmd(args: UsersArgs, systems: &Connectors) -> Result<()> {
-    let url = resolve_owner_database_url(args.database_url.as_ref())?;
+    let url = resolve_owner_database_url()?;
     let pool = connect_same_version(&url).await?;
     let res = match args.command {
         UsersCommand::List(list_args) => {

@@ -224,7 +224,7 @@ async fn a_link_says_who_can_open_the_file_or_why_it_takes_none() -> Result<()> 
         let pools = replica(&db.prepare().await?).await?;
         let alice_id = UserId::from_non_nil(db.create_user("alice").await?)?;
         // A link works for an assistant that the database knows.
-        let mut tx = begin_role_tx(&db.admin, "myctx_user", alice_id.into_uuid()).await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_request", alice_id.into_uuid()).await?;
         sqlx::query("SET LOCAL myctx.scopes = 'context:read,vault:read,vault:write'")
             .execute(&mut *tx)
             .await?;

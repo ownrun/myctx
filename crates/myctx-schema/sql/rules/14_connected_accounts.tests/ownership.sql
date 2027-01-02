@@ -43,13 +43,13 @@ BEGIN
   UPDATE context.users SET enabled = false WHERE id = disabled;
 
   -- The server's login reaches no connected account, log or position directly.
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
   FOREACH tbl IN ARRAY ARRAY['connected_accounts','sync_places','email_triage','audit_log'] LOOP
     ASSERT NOT has_table_privilege('ingest.' || tbl,'SELECT, INSERT, UPDATE, DELETE'), tbl;
   END LOOP;
 
   -- Each person adds a connected account of their own, and only of their own.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.caller','',true), set_config('myctx.scopes','console:full',true),
     set_config('myctx.user_id',other::text,true);
   INSERT INTO ingest.connected_accounts(owner_user_id,name,kind,config,login)
@@ -200,7 +200,7 @@ BEGIN
   END LOOP;
   RESET ROLE;
   INSERT INTO context.agent_accounts VALUES (owner,aid,mail,'allow');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.scopes','vault:read,vault:write,sources:read,sources:write',true);
   ASSERT NOT EXISTS (SELECT FROM ingest.connected_accounts), 'read with a sign-in for files';
   PERFORM set_config('myctx.scopes','context:read',true);
@@ -219,7 +219,7 @@ BEGIN
   RESET ROLE;
   INSERT INTO context.agents (user_id,agent_id,default_name) VALUES (other,repeat('b',64),'Other');
   UPDATE ingest.connected_accounts SET assistant_access = 'allow' WHERE owner_user_id = other;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.agent_id',repeat('b',64),true);
   ASSERT (SELECT array_agg(id) FROM ingest.connected_accounts) = ARRAY[foreign_mail], 'the assistant of someone else';
   ASSERT NOT EXISTS (SELECT FROM context.sensitive_imports(ARRAY[saved], true)), 'told the assistant of someone else';
@@ -237,7 +237,7 @@ BEGIN
   INSERT INTO ingest.connected_accounts(owner_user_id,name,kind,config,login)
     VALUES (owner,'Passwords','bitwarden','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO passwords;
   INSERT INTO ingest.sync_places(connected_account_id,part,place) VALUES (passwords,'all','{}');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   ASSERT NOT EXISTS (SELECT FROM ingest.connected_accounts WHERE id = passwords), 'read a password manager';
   ASSERT NOT EXISTS (SELECT FROM ingest.sync_places WHERE connected_account_id = passwords), 'the position of a password manager';
   -- The sync, which an assistant can start, saves its state and its position, but adds and deletes no connected account.
@@ -262,7 +262,7 @@ BEGIN
 
   -- The server finds the connected accounts of enabled people. Users cannot ask for that list.
   ASSERT NOT has_function_privilege('ingest.connected_accounts_to_sync()','EXECUTE'), 'user lists all connected accounts';
-  RESET ROLE; SET LOCAL ROLE myctx_mcp;
+  RESET ROLE; SET LOCAL ROLE myctx_runtime;
   ASSERT EXISTS (SELECT FROM ingest.connected_accounts_to_sync() WHERE connected_account_id = mail AND owner_user_id = owner), 'listed';
   ASSERT NOT EXISTS (SELECT FROM ingest.connected_accounts_to_sync() WHERE connected_account_id = hidden), 'disabled person';
   RESET ROLE;

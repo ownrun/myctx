@@ -22,7 +22,7 @@ async fn the_server_requires_both_its_login_and_its_role() -> Result<()> {
             require_server_login(&pools).await
         };
         check(server.clone()).await?;
-        for (login, role) in [(admin, "myctx_mcp"), (server, "myctx_user")] {
+        for (login, role) in [(admin, "myctx_runtime"), (server, "myctx_request")] {
             let error = check(login.options([("role", role)]))
                 .await
                 .err()
@@ -30,7 +30,7 @@ async fn the_server_requires_both_its_login_and_its_role() -> Result<()> {
             assert!(
                 error
                     .to_string()
-                    .contains("must log in to the database as myctx_mcp"),
+                    .contains("must log in to the database as myctx_runtime"),
                 "{error:#}"
             );
         }
@@ -49,7 +49,7 @@ async fn a_request_without_a_person_must_not_write() -> Result<()> {
             .execute(
                 "ALTER FUNCTION context.add_record RENAME TO real_add_record;
                  CREATE FUNCTION context.add_record(text, text, text) RETURNS uuid LANGUAGE sql AS 'SELECT uuidv7()';
-                 GRANT EXECUTE ON FUNCTION context.add_record(text, text, text) TO myctx_user",
+                 GRANT EXECUTE ON FUNCTION context.add_record(text, text, text) TO myctx_request",
             )
             .await?;
         let refused = refuse_unknown_caller(&pools)

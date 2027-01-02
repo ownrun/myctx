@@ -15,7 +15,7 @@ async fn the_text_of_a_replaced_file_is_not_saved() -> Result<()> {
     isolated(async |db| {
         let pools = connect(db).await?;
         let ana = db.create_user("ana").await?;
-        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_request", ana).await?;
         sqlx::raw_sql(
             "SELECT context.add_blob(repeat(c, 64), 6, 'blob:sha256/' || repeat(c, 64)) FROM unnest(ARRAY['a', 'b']) c;
              SELECT context.add_record('file', 'ana', 'scan.txt', p_mime => 'text/plain', p_checksum => repeat('a', 64))",
@@ -33,7 +33,7 @@ async fn the_text_of_a_replaced_file_is_not_saved() -> Result<()> {
             mime_type: "text/plain".into(),
         };
 
-        let mut replace = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let mut replace = begin_role_tx(&db.admin, "myctx_request", ana).await?;
         sqlx::query("SELECT context.replace_file($1, 1, 'text/plain', repeat('b', 64))")
             .bind(file)
             .execute(&mut *replace)

@@ -44,8 +44,8 @@ demo_sql -q -c 'CREATE DATABASE context'
 export PGDATABASE=context
 demo_sql -q -f crates/myctx-schema/sql/setup.sql
 for migration in crates/myctx-schema/sql/migrations/*.up.sql; do
-  PGOPTIONS='-c client_min_messages=warning' demo_sql -q -1 -U context -f "$migration"
+  PGOPTIONS='-c client_min_messages=warning' demo_sql -q -1 -U myctx_owner -f "$migration"
 done
-cat crates/myctx-schema/sql/rules/*.sql | demo_sql -q -1 -U context
+cat crates/myctx-schema/sql/rules/*.sql | demo_sql -q -1 -U myctx_owner
 cd demo
 demo_sql -qAt -f preview/snapshot.sql >&3

@@ -9,7 +9,7 @@ use myctx_config::stores;
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_database::auth::users::EnabledUser;
 use myctx_database::db::DbPools;
-use myctx_database::options::PoolOptions;
+use myctx_database::options::{DatabaseLogin, DatabaseUrl, PoolOptions};
 use myctx_database::{Database, connected_accounts};
 use myctx_identity::OAuthState;
 use myctx_sealing::Keys;
@@ -67,10 +67,36 @@ pub(crate) struct ConnectedDatabase {
 
 /// `main_key` opens the data key.
 pub(crate) async fn connect_database(
+    mut options: PoolOptions,
+    main_key: Option<&AgeIdentities>,
+    wait: Duration,
+) -> Result<ConnectedDatabase> {
+    // Read the override once. A retry must never switch to a different address.
+    let address = myctx_config::database_url_override(DatabaseUrl::try_new)?;
+    let source = if address.is_some() {
+        "MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE"
+    } else {
+        "server.db_url"
+    };
+    if let Some(url) = address {
+        url.check_destination(&options.url, DatabaseLogin::Runtime)
+            .await
+            .context(
+                "checking MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE against server.db_url",
+            )?;
+        options.url = url;
+    }
+    wait_for_database(wait, || open_database(&options, main_key, source)).await
+}
+
+async fn open_database(
     options: &PoolOptions,
     main_key: Option<&AgeIdentities>,
+    source: &str,
 ) -> Result<ConnectedDatabase> {
-    let pools = DbPools::connect(options).await?;
+    let pools = DbPools::connect(options)
+        .await
+        .with_context(|| format!("connecting as myctx_runtime with {source}"))?;
     let keys = myctx_schema::check_and_open_keys(options.url.as_ref(), main_key).await?;
     let enabled_users = boot_self_check(&pools).await?;
     Ok(ConnectedDatabase {
@@ -104,7 +130,7 @@ impl Runtime {
             pools,
             keys,
             enabled_users,
-        } = wait_for_database(wait_for_db, || connect_database(&options, main_key)).await?;
+        } = connect_database(options, main_key, wait_for_db).await?;
 
         let store_registry = Arc::new(stores::open_registry(&config).await?);
         // Drop and zeroize all private age keys immediately after eager boot validation.

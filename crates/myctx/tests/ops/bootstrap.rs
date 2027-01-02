@@ -24,6 +24,9 @@ impl Bootstrap {
         let mut command = Command::new(env!("CARGO_BIN_EXE_myctx"));
         command
             .env_clear()
+            // Provisioning must ignore both forms of the application override.
+            .env("MYCTX_DATABASE_URL", "invalid")
+            .env("MYCTX_DATABASE_URL_FILE", "missing")
             .env("PGHOST", &self.host)
             .env("PGPORT", &self.port)
             .env("PGDATABASE", &self.database)
@@ -73,7 +76,7 @@ async fn new_server(run: impl AsyncFnOnce(&TestDatabase, &Bootstrap) -> Result<(
                 "CREATE ROLE provider LOGIN CREATEDB CREATEROLE PASSWORD '{}';
                  DROP EXTENSION pg_trgm, unaccent;
                  ALTER DATABASE {} OWNER TO provider;
-                 DROP ROLE context",
+                 DROP ROLE myctx_owner",
                 job.admin, db.name
             )))
             .await?;
@@ -112,11 +115,11 @@ async fn bootstrap_continues_after_an_interruption_and_refuses_wrong_input() -> 
             "needs the administrator password",
         )
         .await?;
-        sql("CREATE ROLE myctx_user".to_owned()).await?;
+        sql("CREATE ROLE myctx_request".to_owned()).await?;
         fails(&mut job.command(), "refusing to set up").await?;
-        sql("DROP ROLE myctx_user".to_owned()).await?;
+        sql("DROP ROLE myctx_request".to_owned()).await?;
 
-        // The setup works, but `context` cannot run the first migration.
+        // The setup works, but `myctx_owner` cannot run the first migration.
         // PostgreSQL would store an md5 hash if it got a password instead of a verifier.
         sql(format!(
             "ALTER DATABASE {name} SET password_encryption = md5;
@@ -128,7 +131,7 @@ async fn bootstrap_continues_after_an_interruption_and_refuses_wrong_input() -> 
         fails(&mut job.command(), "failed to apply sqlx migrations").await?;
         let hidden: bool = sqlx::query_scalar(
             "SELECT count(*) = 2 FROM pg_authid
-             WHERE rolname IN ('context', 'myctx_mcp') AND rolpassword LIKE 'SCRAM-SHA-256$%'",
+             WHERE rolname IN ('myctx_owner', 'myctx_runtime') AND rolpassword LIKE 'SCRAM-SHA-256$%'",
         )
         .fetch_one(&db.admin)
         .await?;
@@ -151,12 +154,12 @@ async fn bootstrap_continues_after_an_interruption_and_refuses_wrong_input() -> 
             job.command()
                 .env("CONTEXT_OWNER_PASSWORD", password())
                 .env_remove("POSTGRES_PASSWORD"),
-            "the login as context was refused",
+            "the login as myctx_owner was refused",
         )
         .await?;
         fails(
             job.command().env("PGDATABASE", "postgres"),
-            "does not belong to context",
+            "does not belong to myctx_owner",
         )
         .await?;
 
@@ -171,10 +174,10 @@ async fn bootstrap_continues_after_an_interruption_and_refuses_wrong_input() -> 
         .await?;
 
         // Someone disabled the login on purpose. The job must not enable it.
-        sql("ALTER ROLE myctx_mcp NOLOGIN".to_owned()).await?;
-        fails(&mut job.command(), "ALTER ROLE myctx_mcp LOGIN").await?;
+        sql("ALTER ROLE myctx_runtime NOLOGIN".to_owned()).await?;
+        fails(&mut job.command(), "ALTER ROLE myctx_runtime LOGIN").await?;
         let enabled: bool =
-            sqlx::query_scalar("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_mcp'")
+            sqlx::query_scalar("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_runtime'")
                 .fetch_one(&db.admin)
                 .await?;
         anyhow::ensure!(!enabled, "the job enabled a disabled login");
@@ -195,4 +198,50 @@ async fn overlapping_bootstrap_jobs_all_succeed() -> Result<()> {
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn role_rename_preserves_the_owner_membership_and_records() -> Result<()> {
+    const RENAME: &str = include_str!("../../../myctx-schema/sql/rename_roles.sql");
+    const UNDO: &str = include_str!("../../../myctx-schema/sql/restore_role_names.sql");
+    new_server(async |db, job| {
+        succeeds(&mut job.command()).await?;
+        let user = db.create_user("alice").await?;
+        let record = myctx_test_database::add_file(&db.admin, user, "first.txt", &["hello"]).await?;
+        let roles = || sqlx::query_scalar::<_, i64>(
+            "SELECT oid::bigint FROM pg_roles WHERE rolname IN ('myctx_owner', 'myctx_runtime', 'myctx_request')
+             ORDER BY rolname",
+        ).fetch_all(&db.admin);
+        let before = roles().await?;
+        let mut admin = db.admin.acquire().await?;
+        admin.execute(UNDO).await?;
+        fails(&mut job.command(), "old database roles").await?;
+        let refused = admin.execute(myctx_schema::SETUP_SQL).await;
+        anyhow::ensure!(refused.is_err(), "setup accepted old roles");
+        // A collision on the last rename must undo the first two as well.
+        admin.execute("CREATE ROLE myctx_request").await?;
+        let collision = admin.execute(RENAME).await;
+        admin.execute("ROLLBACK").await?;
+        anyhow::ensure!(collision.is_err(), "rename accepted a collision");
+        let old: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_roles WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user')",
+        ).fetch_one(&mut *admin).await?;
+        assert_eq!(old, 3);
+        admin.execute("DROP ROLE myctx_request").await?;
+        admin.execute(RENAME).await?;
+        drop(admin);
+        succeeds(job.command().env_remove("POSTGRES_PASSWORD")).await?;
+        assert_eq!(roles().await?, before);
+        let kept: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM context.records WHERE id = $1)
+               AND (SELECT relowner = 'myctx_owner'::regrole FROM pg_class WHERE oid = 'context.records'::regclass)
+               AND pg_has_role('myctx_runtime', 'myctx_request', 'SET')",
+        ).bind(record).fetch_one(&db.admin).await?;
+        anyhow::ensure!(kept, "lost the record, ownership or membership");
+        db.admin.execute("CREATE ROLE myctx_user").await?;
+        let mixed = fails(&mut job.command(), "old database roles").await;
+        db.admin.execute("DROP ROLE myctx_user").await?;
+        mixed
+    }).await
 }

@@ -8,7 +8,7 @@ INSERT INTO context.users (username) VALUES ('text_owner'), ('text_editor'), ('t
 CREATE FUNCTION pg_temp.claim(p_embeddings boolean DEFAULT false, OUT ticket uuid, OUT reader uuid)
 LANGUAGE plpgsql AS $$
 BEGIN
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
   SELECT c.ticket, c.reader INTO ticket, reader FROM mcp.claim_file_text_work(p_embeddings, 1) c;
   RESET ROLE;
 END $$;
@@ -31,7 +31,7 @@ DECLARE
   old_ticket uuid;
 BEGIN
   INSERT INTO context.blobs (sha256, size_bytes, uri) VALUES (repeat('e', 64), 9, 'store:main/v1/' || gen_random_uuid());
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   SET LOCAL myctx.scopes = 'console:full';
   PERFORM set_config('myctx.user_id', owner_id::text, true);
   INSERT INTO context.circles (name) VALUES ('text_team');
@@ -51,7 +51,7 @@ BEGIN
   job := pg_temp.claim();
   ASSERT job.reader = owner_id AND job.ticket IS NOT NULL, 'claimed for the owner';
   ASSERT pg_temp.claim() IS NULL AND pg_temp.due() = '{}', 'nothing for a second worker';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   ASSERT context.file_text_work_record(job.ticket, false) IS NULL, 'another actor';
   SET LOCAL myctx.actor = 'file-worker';
   ASSERT context.file_text_work_record(job.ticket, false) = note, 'the worker';
@@ -71,7 +71,7 @@ BEGIN
   ASSERT (SELECT lease FROM context.file_text_work) = job.ticket, 'an old claim changed the job';
 
   -- New contents cancel the claim of the old ones.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.replace_file(note, 'text/plain', pg_temp.blob('new note'));
   RESET ROLE;
   PERFORM mcp.finish_file_text_work(job.ticket, NULL);
@@ -82,28 +82,28 @@ BEGIN
   ASSERT pg_temp.due() = '{}' AND pg_temp.jobs() = ARRAY[note], 'later again';
   UPDATE context.file_text_work SET ready_at = clock_timestamp();
   job := pg_temp.claim();
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.page(note, 1, 'new note');
   RESET ROLE;
   PERFORM mcp.finish_file_text_work(job.ticket, NULL);
   ASSERT pg_temp.jobs() = '{}', 'done';
 
   -- The text goes along with the new version of a new name, so there is nothing to read.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.save(note, 'Renamed.txt');
   RESET ROLE;
   job := pg_temp.claim();
   ASSERT job.ticket IS NULL AND pg_temp.jobs() = '{}', 'read again for a new name';
 
   -- A sensitive file loses its text and has none to read. As an ordinary one it needs it again.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.sensitive(note);
   RESET ROLE;
   ASSERT pg_temp.jobs() = '{}', 'a job for a sensitive file';
   INSERT INTO context.file_text_work (record_id) VALUES (note);
   job := pg_temp.claim();
   ASSERT job.ticket IS NULL AND pg_temp.jobs() = '{}', 'read a sensitive file';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.sensitive(note, false);
   RESET ROLE;
   ASSERT pg_temp.due() = ARRAY[note], 'ordinary again';
@@ -121,7 +121,7 @@ BEGIN
   ASSERT pg_temp.due() = ARRAY[note], 'back from the trash';
 
   -- Nobody who can edit it has an account in use, so it waits. Access of somebody else makes it due.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (note, reader_id, 'read');
   RESET ROLE;
   UPDATE context.users SET enabled = false WHERE id = owner_id;
@@ -129,7 +129,7 @@ BEGIN
   ASSERT job.ticket IS NULL AND job.reader IS NULL, 'read for somebody who may only read';
   ASSERT pg_temp.due() = '{}' AND pg_temp.jobs() = ARRAY[note], 'waits';
   UPDATE context.users SET enabled = true WHERE id = owner_id;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (note, editor_id, 'write');
   RESET ROLE;
   ASSERT pg_temp.due() = ARRAY[note], 'new access';
@@ -140,7 +140,7 @@ BEGIN
   DELETE FROM context.file_text_work;
 
   -- The contents of an encrypted store are read only for semantic search, and only with files.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   secret := context.add_record('file', 'text_team', 'encrypted.txt', p_mime => 'text/plain', p_checksum => repeat('e', 64));
   RESET ROLE;
   job := pg_temp.claim(true);
@@ -152,7 +152,7 @@ BEGIN
   ASSERT job.ticket IS NULL AND pg_temp.due() = '{}', 'semantic search is off';
 
   -- A worker that starts adds what has no job, and what waits goes on waiting.
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
   PERFORM mcp.queue_missing_file_texts(1);
   RESET ROLE;
   ASSERT pg_temp.due() = ARRAY[note] AND pg_temp.jobs() = ARRAY[note, secret], 'the start';
@@ -169,7 +169,7 @@ CREATE FUNCTION pg_temp.opens(p_ticket uuid, p_embeddings boolean DEFAULT true) 
 DECLARE
   file uuid;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   file := context.file_text_work_record(p_ticket, p_embeddings);
   RESET ROLE;
   RETURN file;

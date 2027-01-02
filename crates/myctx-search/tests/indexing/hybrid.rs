@@ -194,7 +194,7 @@ fn console_caller(env: &StoreFixture) -> Caller {
 /// An assistant of Alice that may read everything ordinary.
 async fn assistant(env: &StoreFixture) -> Result<(String, Caller)> {
     let scopes = "context:read vault:read";
-    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", env.alice_id).await?;
+    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_request", env.alice_id).await?;
     tx.execute("SET LOCAL myctx.scopes='context:read,vault:read'")
         .await?;
     let agent: String = sqlx::query_scalar(
@@ -224,7 +224,7 @@ async fn seed_files(env: &StoreFixture, model: &str) -> Result<[Uuid; 3]> {
     let scan = env.add_file("scan.pdf", &[]).await?;
     let name = env.add_file("name.pdf", &[]).await?;
     env.protect(secret, 1).await?;
-    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", env.alice_id).await?;
+    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_request", env.alice_id).await?;
     // Imported text has no pages of its own.
     sqlx::query(
         "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
@@ -315,7 +315,8 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
 
         // The passage is read later than the vector. A change in between leaves it out.
         env.protect(scan, 1).await?;
-        let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", env.alice_id).await?;
+        let mut tx =
+            begin_role_tx(&env.ephemeral_admin_pool, "myctx_request", env.alice_id).await?;
         sqlx::query("SELECT context.save_record($1, 1, NULL, NULL, p_title => 'other.pdf')")
             .bind(name)
             .execute(&mut *tx)
@@ -440,7 +441,7 @@ async fn check_revocation(
         [article, retained]
     );
 
-    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", env.alice_id).await?;
+    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_request", env.alice_id).await?;
     let revoke = async {
         tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
             .await

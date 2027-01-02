@@ -28,7 +28,7 @@ services:
     image: *image
     profiles: [admin]
     environment:
-      DATABASE_URL_FILE: /etc/myctx/owner_url
+      MYCTX_DATABASE_URL_FILE: /etc/myctx/owner_url
       # `db migrate` makes the main key in the file. A key that you set in .env counts before it.
       MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
       MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
@@ -96,7 +96,7 @@ services:
       disable: true
     environment:
       MYCTX_CONFIG: /etc/myctx/config.toml
-      DATABASE_URL_FILE: /etc/myctx/owner_url
+      MYCTX_DATABASE_URL_FILE: /etc/myctx/owner_url
       RUST_LOG: info,myctx=info,sqlx=warn
     # It needs no main key.
     volumes:

@@ -8,7 +8,7 @@ database=${2:?database required}
 docker exec -i "$container" sh -eu -c '
   dump=$(mktemp)
   toc=$(mktemp)
-  preload="ALTER ROLE context IN DATABASE \"$1\""
+  preload="ALTER ROLE myctx_owner IN DATABASE \"$1\""
   trap "rm -f \"\$dump\" \"\$toc\"; psql -Xq -U postgres -c \"\$preload RESET session_preload_libraries\"" EXIT
   cat > "$dump"
   pg_restore --list "$dump" | sed "/ COMMENT - EXTENSION /d" > "$toc"
@@ -16,5 +16,5 @@ docker exec -i "$container" sh -eu -c '
   # Only an administrator can preload pg_trgm, which a function in the dump needs.
   psql -Xq -v ON_ERROR_STOP=1 -U postgres -c "$preload SET session_preload_libraries = pg_trgm"
   pg_restore --exit-on-error --single-transaction --no-owner --use-list="$toc" \
-    -U context -d "$1" "$dump"
+    -U myctx_owner -d "$1" "$dump"
 ' sh "$database"

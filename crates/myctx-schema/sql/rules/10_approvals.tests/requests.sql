@@ -24,7 +24,7 @@ DECLARE
   asked uuid;
   item record;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(dad);
   dads := context.add_record('document', 'r_dad', 'Hidden', p_sensitive => true, p_sealed => pg_temp.seal(''));
   PERFORM pg_temp.console(mom);
@@ -73,7 +73,7 @@ BEGIN
     PERFORM pg_temp.assistant(mom, 'mixed', item.scopes);
     RESET ROLE;
     UPDATE context.agents SET level = item.level WHERE user_id = mom AND agent_id = current_setting('myctx.agent_id');
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     PERFORM pg_temp.same(item::text, pg_temp.refusal(format('SELECT pg_temp.want(''move'', ARRAY[%L, %L]::uuid[])', bank, scan)), item.expected);
   END LOOP;
 
@@ -118,7 +118,7 @@ BEGIN
     SELECT mom, agent_id, bank, 'read' FROM context.agents WHERE user_id = mom LIMIT 1;
   FOR item IN SELECT * FROM (VALUES (dad, 'false'), (mom, 'true')) c (person, expected) LOOP
     PERFORM pg_temp.console(item.person);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     PERFORM context.lock_approvals(ARRAY[bank]);
     RESET ROLE;
     PERFORM pg_temp.same('locked by ' || item.person, (SELECT (xmax <> 0)::text FROM context.record_grants WHERE record_id = bank), item.expected);
@@ -130,7 +130,7 @@ BEGIN
   INSERT INTO context.record_grants (user_id, agent_id, record_id, asked)
     SELECT DISTINCT ON (user_id) user_id, agent_id, visa, 'read' FROM context.agents WHERE user_id IN (mom, dad);
   PERFORM pg_temp.console(dad);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM context.lock_approvals(ARRAY[visa, bank]);
   RESET ROLE;
   PERFORM pg_temp.same('only his own', (SELECT string_agg((user_id = dad)::text, ' ') FROM context.record_grants
@@ -139,28 +139,28 @@ BEGIN
   DELETE FROM context.record_members WHERE record_id = visa AND user_id = dad;
   DELETE FROM context.agents WHERE user_id = dad AND agent_id = repeat('d', 64);
   -- The owner of a circle can also lock what others have in it, archived or not.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   INSERT INTO context.circles (name) VALUES ('attic');
   attic := ARRAY[context.add_record('document', 'attic', 'Lamp'),
     context.add_record('file', 'attic', 'lamp', p_mime => 'text/plain', p_checksum => pg_temp.blob('lamp'))];
   RESET ROLE;
   UPDATE context.records SET archived_at = now() - interval '1 day' WHERE id = attic[2];
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('attic', dad, 'owner');
   RESET ROLE;
   INSERT INTO context.record_grants (user_id, agent_id, record_id, asked)
     SELECT mom, g.agent_id, a.id, 'read' FROM unnest(attic) a (id),
       (SELECT agent_id FROM context.agents WHERE user_id = mom LIMIT 1) g;
   PERFORM pg_temp.console(dad);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.same('he finds', context.my_record_access(attic[1]) || ' ' || context.my_record_access(attic[2]), '2 2');
   PERFORM context.lock_approvals(attic, 'attic');
   RESET ROLE;
   PERFORM pg_temp.same('he locks', (SELECT string_agg((xmax <> 0)::text, ' ' ORDER BY array_position(attic, record_id))
     FROM context.record_grants WHERE record_id = ANY(attic)), 'true true');
   DELETE FROM context.record_grants WHERE record_id = ANY(attic);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
 
   -- A denial covers everything about the same record or circle, for this assistant.
   PERFORM pg_temp.console(mom);
@@ -185,7 +185,7 @@ BEGIN
     PERFORM pg_temp.assistant(mom, item.app, item.scopes);
     RESET ROLE;
     UPDATE context.agents SET selected_only = item.chosen WHERE user_id = mom AND agent_id = current_setting('myctx.agent_id');
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     PERFORM pg_temp.same(item::text, pg_temp.refusal(format(
       'SELECT context.ask_action(jsonb_build_object(''do'', %L, ''assistant'', %L), ''{}'', NULL, NULL)', item.what,
       CASE WHEN item.own THEN current_setting('myctx.agent_id') ELSE 'another' END)), item.expected);
@@ -220,7 +220,7 @@ BEGIN
     UPDATE context.agents SET level = item.level, selected_only = item.chosen
       WHERE user_id = mom AND agent_id = current_setting('myctx.agent_id');
     INSERT INTO context.agent_records VALUES (mom, current_setting('myctx.agent_id'), visa) ON CONFLICT DO NOTHING;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     PERFORM pg_temp.same(item::text, pg_temp.refusal(format('SELECT context.ask_action(%L, %L, NULL, NULL, false)',
       jsonb_build_object('do', item.what, 'assistant', current_setting('myctx.agent_id')), item.records)), item.expected);
   END LOOP;
@@ -235,13 +235,13 @@ BEGIN
     pg_temp.refusal(format('SELECT pg_temp.want(''mark_ordinary'', ARRAY[%L::uuid])', dads)), '42501');
   RESET ROLE;
   UPDATE context.agents SET selected_only = true WHERE user_id = mom AND client_id = 'external-as';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.same('unidentified with a selection, its rights', (SELECT a.status FROM context.ask_action(
       jsonb_build_object('do', 'set_assistant_access', 'assistant', current_setting('myctx.agent_id')), '{}', NULL, NULL) a), 'link');
   RESET ROLE;
   PERFORM pg_temp.same('unidentified, saved', (SELECT count(*)::text FROM context.action_requests q
     JOIN context.agents g USING (user_id, agent_id) WHERE g.client_id = 'external-as'), '0');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   -- For its own rights it gets a link, also for what does not exist, so it does not learn what it cannot find.
   PERFORM pg_temp.assistant(mom, 'chosen', 'context:read');
   FOR item IN SELECT * FROM (VALUES
@@ -274,7 +274,7 @@ BEGIN
   asked := pg_temp.request('move');
   RESET ROLE;
   UPDATE context.action_requests SET answer_until = now() WHERE id = asked;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.same('after a day', context.answer_request(asked, true)::text, NULL);
   RESET ROLE;
   PERFORM pg_temp.same('the log', (

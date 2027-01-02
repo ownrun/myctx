@@ -28,7 +28,7 @@ BEGIN
 
   -- The circle has joint ownership, so Mom deletes what came from the connected accounts of Dad.
   PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles (name, auto_co_own) VALUES ('i_home', true);
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('i_home', dad, 'write');
   PERFORM set_config('myctx.user_id', dad::text, true);
@@ -51,7 +51,7 @@ BEGIN
   DELETE FROM ingest.connected_accounts p WHERE p.id = removed;
 
   PERFORM set_config('myctx.user_id', '', true), set_config('myctx.scopes', '', true);
-  SET LOCAL ROLE context;
+  SET LOCAL ROLE myctx_owner;
   SELECT records INTO n FROM context.purge_trash();
   ASSERT n = 6, 'removed ' || n;
   RESET ROLE;
@@ -60,7 +60,7 @@ BEGIN
   ASSERT NOT EXISTS (SELECT FROM ingest.email_triage t WHERE t.owner_user_id <> dad), 'hidden for somebody else';
 
   -- The sync of Dad leaves them out. Mom learns nothing about them.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id', dad::text, true), set_config('myctx.scopes', 'console:full', true);
   ASSERT context.mail_is_known(ARRAY[mail]) AND context.mail_is_known(ARRAY['email:' || box || '5', talk]), 'the sync brings it back';
   ASSERT context.mail_is_known(ARRAY[later]), 'still in the trash';

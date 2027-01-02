@@ -10,7 +10,7 @@ use myctx_types::{BlobRef, Sha256Hex, StoreName};
 use serde::Serialize;
 use sqlx::PgPool;
 
-use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
+use crate::database::{check_store_database, connect_same_version, resolve_owner_database_url};
 use crate::owner::{assert_owner, begin_owner_tx};
 
 /// Default bounded row concurrency for `migrate-blobs`.
@@ -115,7 +115,7 @@ enum RowMigrateOutcome {
 /// Optional crash-resumable batch blob copier (`local -> s3`, `s3 -> s3`, `s3 -> local`).
 ///
 /// **Safety invariants:**
-/// 1. Asserts PostgreSQL `current_user == "context"` (table owner) before querying or writing.
+/// 1. Asserts PostgreSQL `current_user == "myctx_owner"` (table owner) before querying or writing.
 /// 2. Rejects `from_store == to_store`, missing stores, and `legacy-read-only` S3 destinations.
 /// 3. Copies each `context.blobs` row once, with bounded concurrency. The files that share these
 ///    contents do not change.
@@ -160,7 +160,7 @@ pub async fn run_migrate_blobs(
             opts.to_store
         );
     }
-    // Strict RLS data-loss guard: must run as table owner `context`.
+    // Strict RLS data-loss guard: must run as table owner `myctx_owner`.
     assert_owner(pool).await?;
 
     let uri_prefix = from_cfg.map(|cfg| {
@@ -373,8 +373,6 @@ pub struct MigrateBlobsArgs {
     /// Bounded concurrent row migration workers (`1..=16`, default `4`)
     #[arg(long, default_value_t = DEFAULT_MIGRATE_CONCURRENCY)]
     concurrency: usize,
-    #[command(flatten)]
-    db: DatabaseUrlArg,
 }
 
 pub async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
@@ -382,7 +380,7 @@ pub async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("invalid --from {:?}: {e}", args.from))?;
     let to_store = StoreName::parse_strict(&args.to)
         .map_err(|e| anyhow::anyhow!("invalid --to {:?}: {e}", args.to))?;
-    let url = resolve_owner_database_url(args.db.database_url.as_ref())?;
+    let url = resolve_owner_database_url()?;
 
     let verify_opt = if args.verify {
         Some(true)
@@ -401,6 +399,7 @@ pub async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
     };
 
     let mut config = Config::load_for_blobs_cli(true)?;
+    check_store_database(&url, config.server.db_url.as_ref()).await?;
     let registry = open_registry_for_migrate_blobs(&config, &opts).await?;
     // Drop and zeroize all private age keys immediately after opening stores.
     config.secrets.drop_private_keys();

@@ -53,7 +53,8 @@ pub use quotas::QuotasConfig;
 use reading::parse_toml;
 pub use secret_file::read_secret_file;
 pub use secrets::{
-    RuntimeSecrets, load_main_key, load_store_identities, missing_main_key_file, refuse_old_name,
+    RuntimeSecrets, database_url_override, load_main_key, load_store_identities,
+    missing_main_key_file, refuse_old_name,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;

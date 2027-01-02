@@ -250,7 +250,7 @@ max_proxied_chunks_per_part = 16
 ///    including distinct S3 `blob_id`s for identical plaintext and BOTH `uq_vault_files_document_uri`
 ///    preflight failure cases on `--to local`.
 /// 3. S3 `gc-blobs` (active, soft-archived, non-terminal `open` & `object_committed` uploads,
-///    fresh vs expired orphan, `keys/gen-*.age` preservation, `dry_run`, and `myctx_mcp`
+///    fresh vs expired orphan, `keys/gen-*.age` preservation, `dry_run`, and `myctx_runtime`
 ///    fail-closed guard).
 /// 4. `s3-qualify`, `verify-blobs --all-stores`, and `recover-blob --store` (zero Postgres, `0600`
 ///    atomic write, no-clobber, override `--identity`).
@@ -259,7 +259,7 @@ pub async fn s3_operations(env: &TestServer) -> Result<()> {
         .max_connections(4)
         .connect(env.context_url.as_ref().expose())
         .await
-        .context("failed connecting as DB owner `context`")?;
+        .context("failed connecting as DB owner `myctx_owner`")?;
 
     let myb2_name = StoreName::parse_strict("myb2")?;
     let myr2_name = StoreName::parse_strict("my_r2")?;
@@ -1777,7 +1777,7 @@ default_store = "my_gc"
             "GC config must operate with zero age private identities"
         );
 
-        // 3c. Verify running GC as proxy role `myctx_mcp` fails closed!
+        // 3c. Verify running GC as proxy role `myctx_runtime` fails closed!
         let proxy_err = run_gc_blobs_with_options(
             &gc_identity_free_cfg,
             &DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
@@ -1791,8 +1791,8 @@ default_store = "my_gc"
         )
         .await
         .err()
-        .context("gc-blobs as myctx_mcp MUST fail closed")?;
-        assert!(proxy_err.to_string().contains("context"));
+        .context("gc-blobs as myctx_runtime MUST fail closed")?;
+        assert!(proxy_err.to_string().contains("myctx_owner"));
 
         // 3d. Verify short grace period without `allow_short_grace = true` fails closed!
         let short_grace_err = run_gc_blobs_with_options(

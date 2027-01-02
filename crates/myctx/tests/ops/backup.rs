@@ -32,7 +32,7 @@ use crate::cli::cli_with;
 #[ignore = "requires disposable PostgreSQL 18, restic, jq and flock"]
 async fn a_restored_backup_opens_all_files() -> Result<()> {
     Box::pin(isolated(async |db| {
-        db.prepare().await?;
+        let runtime = db.prepare().await?;
         let mom = db.create_user("mom").await?;
         let dir = TestTempDir::new("backed-up")?;
         let name = StoreName::parse_strict("local_enc")?;
@@ -75,6 +75,7 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
         let on_disk = format!(
             r#"
 [server]
+db_url = "{runtime}"
 bind_addr = "127.0.0.1:0"
 public_base_url = "https://ctx.example.com"
 [auth.provider]
@@ -117,7 +118,7 @@ prefix = "prod"
         let before_rotation = stores::open_encrypted_store(&with_first, &identities).await?;
         let store = stores::open_encrypted_store(&load(&toml)?, &identities).await?;
 
-        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_request", mom).await?;
         let document: Uuid =
             sqlx::query_scalar("SELECT context.add_record('document', 'mom', 'Scans')")
                 .fetch_one(&mut *tx)

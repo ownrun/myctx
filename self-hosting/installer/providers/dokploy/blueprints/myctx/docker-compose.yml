@@ -12,7 +12,7 @@ services:
       MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
       MYCTX_CONFIG_TOML: &config |
         [server]
-        db_url = "postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:?required}@postgres:5432/context"
+        db_url = "postgresql://myctx_runtime:${MYCTX_MCP_PASSWORD:?required}@postgres:5432/context"
         bind_addr = "0.0.0.0:8090"
         public_base_url = "${PUBLIC_URL:?required}"
 
@@ -67,7 +67,7 @@ services:
       CONTEXT_OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:?required}
       MYCTX_MCP_PASSWORD: ${MYCTX_MCP_PASSWORD:?required}
       # For other commands of the database owner, such as: docker compose run --rm bootstrap db key show
-      DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:?required}@postgres:5432/context
+      MYCTX_DATABASE_URL: postgresql://myctx_owner:${CONTEXT_OWNER_PASSWORD:?required}@postgres:5432/context
       MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
       MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
       # Turns on sensitive records.
@@ -89,7 +89,7 @@ services:
     healthcheck:
       disable: true
     environment:
-      DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:?required}@postgres:5432/context
+      MYCTX_DATABASE_URL: postgresql://myctx_owner:${CONTEXT_OWNER_PASSWORD:?required}@postgres:5432/context
       MYCTX_CONFIG_TOML: *config
     volumes:
       - state:/var/lib/myctx

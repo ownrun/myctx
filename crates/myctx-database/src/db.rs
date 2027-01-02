@@ -7,7 +7,7 @@ use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
 use sqlx::{Executor, PgExecutor, PgPool};
 
 use crate::error::from_sqlx;
-use crate::options::PoolOptions;
+use crate::options::{DatabaseLogin, PoolOptions};
 use crate::tx::{self, SystemTx, UserTx};
 use crate::{BrokenRule, Caller, ServiceError};
 
@@ -46,19 +46,27 @@ impl DbPools {
         let main = PgPoolOptions::new()
             .max_connections(options.max_connections)
             .acquire_timeout(Duration::from_secs(5))
+            .after_connect(|conn, _| Box::pin(DatabaseLogin::Runtime.check(conn)))
             .after_release(|conn, _meta| Box::pin(reset(conn)))
             .connect_with(connect_opts.clone())
             .await
-            .context("failed to connect main PostgreSQL pool")?;
+            .map_err(|_secret| {
+                anyhow::anyhow!("failed to connect main PostgreSQL pool as myctx_runtime")
+            })?;
 
         let old_contents = PgPoolOptions::new()
             .max_connections(options.file_max_connections)
             .idle_timeout(Duration::from_secs(30))
             .acquire_timeout(Duration::from_secs(5))
+            .after_connect(|conn, _| Box::pin(DatabaseLogin::Runtime.check(conn)))
             .after_release(|conn, _meta| Box::pin(reset(conn)))
             .connect_with(connect_opts)
             .await
-            .context("failed to connect the PostgreSQL pool for old files")?;
+            .map_err(|_secret| {
+                anyhow::anyhow!(
+                    "failed to connect the PostgreSQL pool for old files as myctx_runtime"
+                )
+            })?;
 
         Ok(Self {
             main,
@@ -206,7 +214,7 @@ impl DbPools {
         // queries first, which can take longer than to run them.
         let refused = match sqlx::query(
             "SELECT
-               pg_catalog.set_config('role', 'myctx_user', true),
+               pg_catalog.set_config('role', 'myctx_request', true),
                pg_catalog.set_config('myctx.user_id', u.user_id::text, true),
                pg_catalog.set_config('myctx.scopes', $2, true),
                pg_catalog.set_config('myctx.credential_id', COALESCE($3, ''), true),

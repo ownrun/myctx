@@ -58,7 +58,7 @@ impl Files<'_> {
             .bind(put.blob_ref.to_string())
             .execute(self.admin)
             .await?;
-        let mut tx = begin_role_tx(self.admin, "myctx_user", self.alice).await?;
+        let mut tx = begin_role_tx(self.admin, "myctx_request", self.alice).await?;
         let id: Uuid = sqlx::query_scalar(
             "SELECT context.add_record('file', 'alice', $1, p_mime => $2, p_checksum => $3)",
         )

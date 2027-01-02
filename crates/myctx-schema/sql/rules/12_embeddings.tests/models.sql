@@ -26,7 +26,7 @@ BEGIN
         RAISE EXCEPTION 'Registered an unsupported modality';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
-    SET LOCAL ROLE myctx_mcp;
+    SET LOCAL ROLE myctx_runtime;
     IF NOT mcp.embedding_worker_enabled('green','v2',false)
        OR mcp.embedding_worker_enabled('green','v1',false)
        OR mcp.embedding_worker_enabled('green','v2',true)
@@ -38,7 +38,7 @@ BEGIN
     IF (SELECT failed_passes FROM context.embedding_models WHERE name='green')<>1 THEN
         RAISE EXCEPTION 'Missing worker failure';
     END IF;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     IF ARRAY[context.embedding_cutoff('v1'),context.embedding_cutoff('v2'),
              context.embedding_cutoff('unregistered')] IS DISTINCT FROM ARRAY[0.5,0.8,0.5]::float8[] THEN
         RAISE EXCEPTION 'Each model needs its own cutoff';

@@ -3,7 +3,7 @@
 
 # Separate database responsibilities and move clean-up into the worker
 
-**Proposed.** Keep the owner login for administration. Run daily clean-up with the worker's existing login and coordinate it with backups in PostgreSQL. Until this ships, use the [current database roles](../permissions.md#database-roles) and [backup procedure](../operations/backup-and-restore.md#back-up-the-instance).
+**Stage 1 implements the [database roles](../permissions.md#database-roles) and connection settings.** Daily clean-up still runs as `myctx_owner` on the existing schedule. The remaining stages propose moving clean-up to the worker and coordinating it with backups in PostgreSQL. Continue to follow the [current backup procedure](../operations/backup-and-restore.md#back-up-the-instance).
 
 This changes the role names in [0010](0010-database-setup.md), the connection settings in [0024](0024-one-settings-file.md), [who cleans up in 0019](0019-standalone-files.md) and [which crate does the work in 0021](0021-crate-layering.md#3-where-does-it-go). It extends [the locking rules in 0018](0018-locking.md).
 
@@ -26,7 +26,7 @@ The [roles](#2-database-roles) determine what a connection can do. The [URL](#da
 
 **Keep three application roles and two logins.** The operator chooses how PostgreSQL authenticates them and where to run each program. Both logins are required, even on one host. Only the runtime login belongs in a running service.
 
-| Today | Proposed | Can log in | Responsibility |
+| Before stage 1 | From stage 1 | Can log in | Responsibility |
 | --- | --- | --- | --- |
 | `context` | `myctx_owner` | Yes | Own the database and tables, migrate, restore and manage accounts |
 | `myctx_mcp` | `myctx_runtime` | Yes | Run the server and worker, handle sign-in, sessions and queues |
@@ -262,16 +262,10 @@ Follow [the restore procedure](#54-restore-and-return-to-service) before enablin
 **Ship the rename separately from changes to grants and tables.** [Roles belong to the whole cluster](https://www.postgresql.org/docs/18/database-roles.html). A fresh installation creates only the new names. Bootstrap must detect the old names and explain the upgrade before creating anything.
 
 1. Check all databases that use these roles. Schedule their upgrades together. Take a verified backup and save the old settings and service units. Stop the services, jobs, timers and other clients. Run the old `db check` as the old owner. Require the three old roles and none of the new ones. Stop on a mixed set or a name collision.
-2. As a separate cluster administrator, run this in the administrator's maintenance database. Use a superuser or an administrator with `CREATEROLE` and `ADMIN OPTION` on all three roles. The administrator never has to connect to the application database.
+2. As a separate cluster administrator, run [the rename transaction](../../crates/myctx-schema/sql/rename_roles.sql) in the administrator's maintenance database. Use a superuser or an administrator with `CREATEROLE` and `ADMIN OPTION` on all three roles. The administrator never has to connect to the application database.
 
    ```sh
-   psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
-   BEGIN;
-   ALTER ROLE context RENAME TO myctx_owner;
-   ALTER ROLE myctx_mcp RENAME TO myctx_runtime;
-   ALTER ROLE myctx_user RENAME TO myctx_request;
-   COMMIT;
-   SQL
+   psql -X -v ON_ERROR_STOP=1 -d postgres -f crates/myctx-schema/sql/rename_roles.sql
    ```
 
 3. Update the login names in connection settings, secrets, authentication rules, installers and service units. For peer authentication, map the system accounts explicitly or rename them and check file ownership and group access. Reload changed authentication rules. [PostgreSQL clears MD5 passwords on rename](https://www.postgresql.org/docs/18/sql-alterrole.html). Set replacements before reconnecting.
@@ -279,16 +273,10 @@ Follow [the restore procedure](#54-restore-and-return-to-service) before enablin
 
 ### 6.3 Roll back the rename
 
-**To undo just the rename**, stop all clients again. As the same administrator run the reverse transaction.
+**To undo just the rename**, stop all clients again. As the same administrator run [the reverse transaction](../../crates/myctx-schema/sql/restore_role_names.sql).
 
 ```sh
-psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
-BEGIN;
-ALTER ROLE myctx_request RENAME TO myctx_user;
-ALTER ROLE myctx_runtime RENAME TO myctx_mcp;
-ALTER ROLE myctx_owner RENAME TO context;
-COMMIT;
-SQL
+psql -X -v ON_ERROR_STOP=1 -d postgres -f crates/myctx-schema/sql/restore_role_names.sql
 ```
 
 Restore the old settings, authentication and units. With the old binary reload the old rules as `context`, run `db check` and run `doctor` as `myctx_mcp` before restarting. For a dump from before the rename, [restore the matching release](../operations/backup-and-restore.md#restore-a-backup) in an isolated cluster with the old roles first. Then upgrade.

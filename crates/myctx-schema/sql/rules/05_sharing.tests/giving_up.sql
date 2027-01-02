@@ -31,7 +31,7 @@ BEGIN
   VALUES (mom, 'Mailbox', 'imap', '{"host":"imap.example.com","port":993,"folders":["INBOX"]}',
     decode('02' || repeat('00', 48), 'hex'))
   RETURNING 'email:' || replace(id::text, '-', '') || ':0123456789abcdef01234567' INTO import_key;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
 
   doc := pg_temp.shared('gu_mom', NULL, 'gu_lee', 'gu_dad');
   DELETE FROM context.record_members WHERE record_id = doc AND user_id = mom;

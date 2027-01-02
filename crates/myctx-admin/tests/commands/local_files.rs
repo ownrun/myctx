@@ -94,7 +94,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
             .fetch_one(&owner)
     };
 
-    // gc-blobs MUST refuse to run as myctx_mcp!
+    // gc-blobs MUST refuse to run as myctx_runtime!
     assert!(
         run_gc_blobs(
             &env.config,
@@ -102,7 +102,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         )
         .await
         .is_err(),
-        "gc-blobs must refuse myctx_mcp"
+        "gc-blobs must refuse myctx_runtime"
     );
 
     // Default 24h GC uses max(mtime, ctime) on Unix, so a freshly created orphan

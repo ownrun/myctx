@@ -21,7 +21,7 @@ BEGIN
     "per_user":{"documents":1,"content_bytes":6,"file_bytes":3,"embedding_bytes":8},
     "users":{"quota_alice":{"content_bytes":7,"file_bytes":4}}
   }',true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   BEGIN
     PERFORM 1 FROM context.quota_usage;
     RAISE EXCEPTION 'Runtime can read other users counters';
@@ -49,7 +49,7 @@ BEGIN
      OR EXISTS (SELECT FROM context.quota_usage WHERE user_id = alice) THEN
     RAISE EXCEPTION 'Partial import survived quota failure';
   END IF;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   doc := context.add_record('document', 'quota_alice', 'a', '滤芯');
   BEGIN
     PERFORM pg_temp.save(doc, p_body => (SELECT body FROM context.record_texts WHERE record_id = doc) || '!');
@@ -141,7 +141,7 @@ BEGIN
   UPDATE context.quota_usage SET period_start=period_start-interval '1 day'
     WHERE resource='embedding_bytes';
   PERFORM set_config('myctx.quotas','{"period":"day","server":{"embedding_bytes":1}}',true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM context.reserve_embedding_bytes(1,NULL);
   RESET ROLE;
   IF (SELECT used FROM context.quota_usage WHERE user_id=bob AND resource='embedding_bytes') <> 1 THEN
@@ -166,7 +166,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   PERFORM set_config('myctx.user_id',creator::text,true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles(name,description) VALUES ('quota_shared','Quota checks');
   INSERT INTO context.circle_members(circle,user_id,role) VALUES ('quota_shared',uploader,'write');
   doc := context.add_record('document', 'quota_shared', 'abc');
@@ -177,7 +177,7 @@ BEGIN
   PERFORM set_config('myctx.quotas','{
     "users":{"quota_renamed":{"content_bytes":3,"embedding_bytes":0},"quota_writer":{"file_bytes":0}}
   }',true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF (SELECT content_bytes FROM context.upload_budget(false, doc)) IS DISTINCT FROM 3 THEN
     RAISE EXCEPTION 'Preflight failed to use creator allowance plus previous size';
   END IF;
@@ -206,14 +206,14 @@ INSERT INTO context.users (username, display_name) VALUES ('quota_first', 'Origi
 SELECT
   set_config('myctx.user_id', context.resolve_user_id('quota_first')::text, true),
   set_config('myctx.scopes', 'console:full', true);
-SET LOCAL ROLE myctx_user;
+SET LOCAL ROLE myctx_request;
 SELECT context.add_record('document', 'quota_first', 'A', 'abc') AS quota_doc \gset
 SELECT pg_temp.file(:'quota_doc', 'file.txt', 'text/plain', pg_temp.blob('hello'));
 RESET ROLE;
 UPDATE context.users SET username = 'quota_original'
 WHERE username = 'quota_first';
 INSERT INTO context.users (username, display_name) VALUES ('quota_first', 'Unrelated');
-SET LOCAL ROLE context;
+SET LOCAL ROLE myctx_owner;
 DO $$
 DECLARE
   original UUID := context.resolve_user_id('quota_original');
@@ -272,12 +272,12 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', mom::text, true),
     set_config('myctx.quotas', '{"per_user":{"documents":4,"file_bytes":9}}', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles (name) VALUES ('quota_home');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('quota_home', dad, 'write');
   RESET ROLE;
   INSERT INTO context.embedding_circles (circle, include_files) VALUES ('quota_home', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   doc := context.add_record('document', 'quota_home', 'Lease');
   PERFORM pg_temp.file(doc, 'b.txt', 'text/plain', pg_temp.blob('two')), pg_temp.file(doc, 'c.txt', 'text/plain', pg_temp.blob('three'));
   file := context.add_record('file', 'quota_home', 'a.txt', p_mime => 'text/plain', p_checksum => pg_temp.blob('x'));
@@ -285,7 +285,7 @@ BEGIN
   ASSERT (SELECT jsonb_object_agg(resource, used) FROM context.quota_usage WHERE user_id = mom) - 'content_bytes'
     = '{"documents":4,"file_bytes":9}', 'one document with two files, and a file on its own';
 
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM context.reserve_embedding_bytes(5, file);
   PERFORM set_config('myctx.user_id', dad::text, true);
   PERFORM pg_temp.replace_file(file, 'text/plain', pg_temp.blob('y'));
@@ -297,7 +297,7 @@ BEGIN
   ASSERT (SELECT array_agg(used ORDER BY used) FROM context.quota_usage WHERE resource = 'embedding_bytes' AND user_id IS NOT NULL)
     = '{5,7}', 'the uploader of the current version pays';
   UPDATE context.embedding_circles SET include_files = false;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   BEGIN
     PERFORM context.reserve_embedding_bytes(1, file);
     RAISE EXCEPTION 'FAIL: reserved for a file of a circle that does not index files';
@@ -310,7 +310,7 @@ BEGIN
   INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (mom, repeat('a', 64), 'Helper');
   PERFORM set_config('myctx.agent_id', repeat('a', 64), true);
   PERFORM set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM context.upload_budget(false, NULL);
   BEGIN
     PERFORM context.upload_budget(false, doc);
@@ -343,7 +343,7 @@ DECLARE
   step record;
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', mom::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   file := context.add_record('file', 'once_mom', 'a.txt', p_mime => 'text/plain', p_checksum => pg_temp.blob('one'));
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (file, dad, 'owner');
   FOR step IN SELECT * FROM (VALUES

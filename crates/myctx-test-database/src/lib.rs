@@ -52,7 +52,7 @@ async fn with_database(
 ) -> Result<()> {
     let name = format!("lc_e2e_{}", Uuid::now_v7().simple());
     pool.execute(sqlx::AssertSqlSafe(format!(
-        "CREATE DATABASE {name} OWNER context TEMPLATE {source}"
+        "CREATE DATABASE {name} OWNER myctx_owner TEMPLATE {source}"
     )))
     .await?;
 
@@ -68,7 +68,7 @@ async fn with_database(
         admin
             .execute("CREATE EXTENSION IF NOT EXISTS unaccent")
             .await?;
-        let owner_url = replace_db_and_creds(url, Some("context"), Some(password), &name)?;
+        let owner_url = replace_db_and_creds(url, Some("myctx_owner"), Some(password), &name)?;
         let db = TestDatabase {
             slot: Arc::downgrade(slot),
             name: name.clone(),
@@ -145,7 +145,7 @@ static ROLES: Mutex<Roles> = Mutex::const_new(Roles {
 async fn create_migrated(pool: &PgPool, url: &str, password: &str) -> Result<String> {
     let name = format!("lc_e2e_{}", Uuid::now_v7().simple());
     pool.execute(sqlx::AssertSqlSafe(format!(
-        "CREATE DATABASE {name} OWNER context"
+        "CREATE DATABASE {name} OWNER myctx_owner"
     )))
     .await?;
     let migrated = async {
@@ -153,7 +153,7 @@ async fn create_migrated(pool: &PgPool, url: &str, password: &str) -> Result<Str
             PgConnection::connect(&replace_db_and_creds(url, None, None, &name)?).await?;
         admin.execute(myctx_schema::SETUP_SQL).await?;
         admin.close().await?;
-        let owner = replace_db_and_creds(url, Some("context"), Some(password), &name)?;
+        let owner = replace_db_and_creds(url, Some("myctx_owner"), Some(password), &name)?;
         myctx_schema::migrate(PgConnection::connect(&owner).await?, None).await
     }
     .await;
@@ -263,7 +263,7 @@ async fn with_roles(
             if let Some(name) = roles.migrated.take() {
                 drop_database(&pool, &name).await?;
             }
-            pool.execute("DROP ROLE IF EXISTS myctx_mcp, myctx_user, context")
+            pool.execute("DROP ROLE IF EXISTS myctx_runtime, myctx_request, myctx_owner")
                 .await
                 .map(|_| ())
                 .context("dropping test roles")
@@ -278,7 +278,7 @@ async fn with_roles(
 
 async fn create_owner(pool: &PgPool) -> Result<String> {
     let existing: Vec<String> = sqlx::query_scalar(
-        "SELECT rolname::text FROM pg_roles WHERE rolname IN ('context','myctx_user','myctx_mcp')",
+        "SELECT rolname::text FROM pg_roles WHERE rolname IN ('myctx_owner','myctx_request','myctx_runtime')",
     )
     .fetch_all(pool)
     .await?;
@@ -288,7 +288,7 @@ async fn create_owner(pool: &PgPool) -> Result<String> {
     );
     let password = Uuid::now_v7().simple().to_string();
     pool.execute(sqlx::AssertSqlSafe(format!(
-        "CREATE ROLE context LOGIN PASSWORD '{password}'"
+        "CREATE ROLE myctx_owner LOGIN PASSWORD '{password}'"
     )))
     .await?;
     Ok(password)
@@ -384,14 +384,14 @@ impl TestDatabase {
             let password = Uuid::now_v7().simple().to_string();
             self.admin
                 .execute(sqlx::AssertSqlSafe(format!(
-                    "ALTER ROLE myctx_mcp PASSWORD '{password}' CONNECTION LIMIT 100"
+                    "ALTER ROLE myctx_runtime PASSWORD '{password}' CONNECTION LIMIT 100"
                 )))
                 .await?;
             roles.proxy = Some(password);
         }
         replace_db_and_creds(
             &self.owner_url,
-            Some("myctx_mcp"),
+            Some("myctx_runtime"),
             roles.proxy.as_deref(),
             &self.name,
         )
@@ -400,7 +400,7 @@ impl TestDatabase {
 
 pub async fn enroll_embeddings(admin: &PgPool, user_id: Uuid) -> Result<()> {
     admin
-        .execute("CREATE EXTENSION vector; SET LOCAL ROLE context; SELECT context.enable_native_embeddings()")
+        .execute("CREATE EXTENSION vector; SET LOCAL ROLE myctx_owner; SELECT context.enable_native_embeddings()")
         .await?;
     sqlx::query("INSERT INTO context.embedding_users(user_id,include_files) VALUES ($1,true)")
         .bind(user_id)
@@ -425,7 +425,7 @@ pub async fn store_blob(admin: &PgPool, contents: impl AsRef<[u8]>) -> Result<St
 /// Add a file of this person with the text of its first pages, as the worker saves it. Needs an administrator.
 pub async fn add_file(admin: &PgPool, user_id: Uuid, name: &str, pages: &[&str]) -> Result<Uuid> {
     let contents = store_blob(admin, name).await?;
-    let mut tx = begin_role_tx(admin, "myctx_user", user_id).await?;
+    let mut tx = begin_role_tx(admin, "myctx_request", user_id).await?;
     let id: Uuid = sqlx::query_scalar(
         "SELECT context.add_record('file', context.acting_user(), $1, p_mime => 'application/pdf', p_checksum => $2)",
     )

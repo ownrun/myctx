@@ -16,4 +16,4 @@ SELECT
 FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
 LEFT JOIN context.record_links l ON l.to_id = r.id AND l.relation = 'attachment'
 WHERE r.kind = 'file';
-GRANT SELECT ON files TO myctx_user;
+GRANT SELECT ON files TO myctx_request;

@@ -143,10 +143,10 @@ mod tests {
 
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     fn dummy_env() -> anyhow::Result<DummyUploadEnv> {
-        let main_pool =
-            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
-        let file_pool =
-            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
+        let main_pool = PgPoolOptions::new()
+            .connect_lazy("postgres://myctx_runtime:pw@127.0.0.1:5432/context")?;
+        let file_pool = PgPoolOptions::new()
+            .connect_lazy("postgres://myctx_runtime:pw@127.0.0.1:5432/context")?;
         let pools = DbPools::from_pools(
             main_pool,
             file_pool,

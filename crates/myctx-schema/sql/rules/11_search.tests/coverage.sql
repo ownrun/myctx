@@ -17,7 +17,7 @@ DECLARE
   uid uuid := context.resolve_user_id('coverage_user');
   file uuid;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',uid::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   IF context.embedding_access('coverage_user')<2 OR context.file_embedding_access('coverage_user')<>0 THEN
@@ -37,7 +37,7 @@ BEGIN
   END;
   RESET ROLE;
   UPDATE context.embedding_users SET include_files=true WHERE user_id=uid;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.chunk(file, 1, 2, 3);
   PERFORM pg_temp.page(file, 1, 'first'), pg_temp.page(file, 2, 'second');
   IF EXISTS (SELECT FROM pg_temp.hits('frompaperless'))
@@ -68,7 +68,7 @@ DECLARE
   reader_id uuid := context.resolve_user_id('coverage_reader');
   file uuid;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.circles(name) VALUES('coverage_group');
@@ -77,13 +77,13 @@ BEGIN
     'receipts.txt', 'text/plain', pg_temp.blob('sample'));
   RESET ROLE;
   INSERT INTO context.embedding_circles(circle) VALUES('coverage_group');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF context.file_embedding_access('coverage_group')<>0 THEN
     RAISE EXCEPTION 'user enrollment upgraded a notes-only circle';
   END IF;
   RESET ROLE;
   UPDATE context.embedding_circles SET include_files=true WHERE circle='coverage_group';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.record_chunks
     (version_id,record_id,model,extractor,page_no,chunk_no,start_char,end_char,embedding)
     VALUES(pg_temp.current_version(file),file,'compatible/v1/3/test',0,0,0,0,0,ARRAY[1,0,0]::real[]);
@@ -94,13 +94,13 @@ BEGIN
   END IF;
   RESET ROLE;
   UPDATE context.embedding_users SET include_files=true WHERE user_id=reader_id;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF NOT EXISTS (SELECT FROM context.record_chunks WHERE record_id=file) THEN
     RAISE EXCEPTION 'enrolled reader lost shared file matches';
   END IF;
   RESET ROLE;
   DELETE FROM context.embedding_circles WHERE circle='coverage_group';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   -- Use the same keyword policies before and after membership revocation.
   SET LOCAL myctx.keyword_search = 'on';
   IF EXISTS (SELECT FROM context.record_chunks WHERE record_id=file)
@@ -109,7 +109,7 @@ BEGIN
   END IF;
   RESET ROLE;
   INSERT INTO context.embedding_circles(circle,include_files) VALUES('coverage_group',true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   DELETE FROM context.circle_members WHERE circle='coverage_group' AND user_id=reader_id;

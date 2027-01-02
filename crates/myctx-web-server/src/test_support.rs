@@ -108,7 +108,7 @@ pub fn test_options(oauth: &OAuthOptions) -> HttpOptions {
     }
 }
 
-pub const TEST_DB_URL: &str = "postgres://myctx_mcp:pw@127.0.0.1/context";
+pub const TEST_DB_URL: &str = "postgres://myctx_runtime:pw@127.0.0.1/context";
 
 pub fn test_state() -> anyhow::Result<ConsoleState> {
     let mut provider = ProviderOptions {
@@ -262,7 +262,7 @@ pub async fn stored_files<const N: usize>(
             .execute(&db.admin)
             .await?;
             let version = VersionUuid::now_v7();
-            let mut tx = begin_role_tx(&db.admin, "myctx_user", alice).await?;
+            let mut tx = begin_role_tx(&db.admin, "myctx_request", alice).await?;
             sqlx::query(
                 "SELECT context.add_record('file', 'alice', 'scan.pdf', p_mime => 'application/pdf',
                                            p_checksum => $1, p_version => $2)",

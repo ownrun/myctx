@@ -7,7 +7,7 @@ SET LOCAL plan_cache_mode = force_generic_plan;
 SET LOCAL track_functions = 'all';
 INSERT INTO context.users (username) VALUES ('rank_owner');
 SELECT set_config('myctx.user_id', context.resolve_user_id('rank_owner')::text, true);
-SET LOCAL ROLE myctx_user;
+SET LOCAL ROLE myctx_request;
 SELECT set_config('myctx.scopes', 'console:full', true);
 SELECT context.add_record('document', 'rank_owner', 'Memo ' || n, body, p_tags => ARRAY['selected'])
 FROM unnest(ARRAY[
@@ -90,11 +90,11 @@ $$;
 RESET ROLE;
 SELECT set_config('myctx.agent_id', '', true);
 SELECT set_config('myctx.scopes', 'console:full', true);
-SET LOCAL ROLE myctx_user;
+SET LOCAL ROLE myctx_request;
 SELECT context.add_record('document', 'rank_owner', 'Index fixture', 'zx');
 RESET ROLE;
 ANALYZE context.records, context.record_words;
-SET LOCAL ROLE myctx_user;
+SET LOCAL ROLE myctx_request;
 SET LOCAL plan_cache_mode = force_custom_plan;
 SET LOCAL enable_seqscan = off;
 SET LOCAL jit = off;
@@ -122,7 +122,7 @@ BEGIN
     IF context.page_match(fid,hit.extractor,hit.page,'"resume"') IS DISTINCT FROM 'resume text' THEN RAISE EXCEPTION 'Missing excerpt'; END IF;
     RESET ROLE;
     UPDATE context.record_pages SET body='different text' WHERE record_id=fid;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     IF context.page_match(fid,hit.extractor,hit.page,'"resume"') IS NOT NULL THEN RAISE EXCEPTION 'Stale excerpt'; END IF;
     SELECT * INTO STRICT hit FROM context.search_records('"resume"');
     IF hit.record_id IS DISTINCT FROM fid OR hit.page IS NOT NULL THEN RAISE EXCEPTION 'Page obscured the name match: %',hit; END IF;

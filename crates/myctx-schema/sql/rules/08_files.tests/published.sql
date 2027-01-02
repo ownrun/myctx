@@ -23,7 +23,7 @@ DECLARE
   file uuid; version uuid; other uuid; twin uuid; later uuid;
 BEGIN
   PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   file := context.add_record('file', 'p_mom', 'a.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('one'));
   version := pg_temp.current_version(file);
   other := pg_temp.current_version(context.add_record('file', 'p_mom', 'b.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('two')));
@@ -32,23 +32,23 @@ BEGIN
   PERFORM pg_temp.upload(same, version, encode(sha256('one'), 'hex')), pg_temp.upload(failed, version, encode(sha256('one'), 'hex'));
 
   -- The contents that an upload has stored belong to no version of it if publishing failed.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM context.add_blob(encode(sha256('one'), 'hex'), 3, 'store:store/v1/' || failed);
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
   ASSERT NOT mcp.check_file_published(failed), 'an upload that failed after it stored the contents';
 
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   -- Neither another person, nor other contents, nor another file with the same contents count.
   PERFORM set_config('myctx.user_id', dad::text, true);
   ASSERT NOT context.note_upload_published(same, version), 'another person';
   PERFORM set_config('myctx.user_id', mom::text, true);
   ASSERT NOT context.note_upload_published(same, other), 'other contents';
   ASSERT NOT context.note_upload_published(same, twin), 'another file';
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
   ASSERT NOT mcp.check_file_published(same), 'not published yet';
 
   -- Another upload of the same contents has changed their address already.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   ASSERT context.assert_upload_publishable(same, 'store:store/v1/' || same), 'the first request';
   ASSERT context.note_upload_published(same, version), 'the first answer';
   -- A second request to finish the upload comes after somebody renamed the file.
@@ -59,13 +59,13 @@ BEGIN
   PERFORM set_config('myctx.user_id', dad::text, true);
   ASSERT NOT context.note_upload_published(same, version), 'another person does not learn that it is published';
   PERFORM set_config('myctx.user_id', mom::text, true);
-  SET LOCAL ROLE myctx_mcp;
+  SET LOCAL ROLE myctx_runtime;
   ASSERT mcp.check_file_published(same) AND (SELECT published_version_id FROM mcp.blob_uploads WHERE file_id = same) = version, 'published';
 
   -- The emptied trash ended the upload after the server had asked whether it may publish.
   RESET ROLE;
   UPDATE mcp.blob_uploads SET status = 'abort_requested' WHERE file_id = failed;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   ASSERT NOT context.note_upload_published(failed, later), 'ended, with the same contents';
   PERFORM context.replace_file(file, 2, 'application/pdf', pg_temp.blob('three'), p_version => failed);
   ASSERT NOT context.note_upload_published(failed, failed), 'ended, with new contents';
@@ -79,14 +79,14 @@ DECLARE
   doc uuid; refused boolean := false;
 BEGIN
   PERFORM pg_temp.console(mom);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   doc := context.add_record('document', 'p_mom', 'Passport', p_sensitive => true, p_sealed => pg_temp.seal('text'));
   PERFORM pg_temp.file(doc, 'person.pdf', 'application/pdf', pg_temp.blob('one'));
   RESET ROLE;
   PERFORM pg_temp.assistant(mom, 'app');
   INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at)
     VALUES (mom, current_setting('myctx.agent_id'), doc, 'edit', 'edit', now());
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.file(doc, 'sensitive.pdf', 'application/pdf', pg_temp.blob('one'), true);
   BEGIN
     PERFORM pg_temp.file(doc, 'ordinary.pdf', 'application/pdf', pg_temp.blob('one'));

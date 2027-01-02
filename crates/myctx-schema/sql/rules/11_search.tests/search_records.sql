@@ -17,7 +17,7 @@ DECLARE
     aid text;
     hit record;
 BEGIN
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
     INSERT INTO context.circles(name) VALUES ('window_circle'),('window_unselected');
@@ -81,12 +81,12 @@ BEGIN
         THEN RAISE EXCEPTION 'combined access level mismatch'; END IF;
     RESET ROLE;
     DELETE FROM context.circle_members WHERE circle='window_circle' AND user_id=reader;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     SELECT * INTO STRICT hit FROM context.search_records('repo review');
     IF hit.access_level<>1 THEN RAISE EXCEPTION 'stale write access'; END IF;
     RESET ROLE;
     DELETE FROM context.record_members WHERE record_id=selected AND user_id=reader;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     IF EXISTS (SELECT FROM pg_temp.hits('repo review')) OR EXISTS (SELECT FROM pg_temp.hits('needle'))
        OR context.page_match(report,1,1,'needle') IS NOT NULL
        THEN RAISE EXCEPTION 'stale grant or page after revocation'; END IF;
@@ -118,7 +118,7 @@ DO $$
 DECLARE
     archived_id uuid;
 BEGIN
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',context.resolve_user_id('window_owner')::text,true);
     INSERT INTO context.circles(name) VALUES ('filter_circle');
@@ -167,7 +167,7 @@ DECLARE
     aid text;
     problems text;
 BEGIN
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
     trip := context.add_record('document','window_owner','scan trip');

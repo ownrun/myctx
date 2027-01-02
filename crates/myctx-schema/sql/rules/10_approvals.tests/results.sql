@@ -51,7 +51,7 @@ DECLARE
   asked uuid; other uuid;
   n integer;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   INSERT INTO context.circles (name) VALUES ('home'), ('away');
   bank := context.add_record('document', 's_mom', 'Bank', p_sensitive => true, p_sealed => pg_temp.seal('zqtext'));
@@ -171,7 +171,7 @@ BEGIN
   UPDATE context.users SET username = 's_father' WHERE id = dad;
   UPDATE context.users SET username = 's_mother' WHERE id = mom;
   INSERT INTO context.users (username) VALUES ('s_dad');
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   PERFORM pg_temp.same('the new names', (SELECT string_agg((context.request_action(q) - 'ids' - 'do')::text, ' ' ORDER BY asked_at)
     FROM context.action_requests q JOIN context.agents a USING (user_id, agent_id) WHERE a.client_id = 'names'),
@@ -207,7 +207,7 @@ BEGIN
   RESET ROLE;
   INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, denied_at, answer_until)
     SELECT mom, agent_id, access_revision, '{"do":"leave"}', ARRAY[far], now(), now() FROM context.agents WHERE client_id = 'denied';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   PERFORM pg_temp.same('the person sees them', (SELECT count(*)::text FROM context.action_requests WHERE denied_at IS NOT NULL), '1');
   PERFORM pg_temp.same('the person', context.end_denials(pg_temp.agent('denied'))::text, '2');
@@ -248,26 +248,26 @@ BEGIN
   -- The pause counts from the last denial, not from the first.
   UPDATE context.agents SET denials = ARRAY(SELECT x - interval '23 hours' FROM unnest(denials) x ORDER BY x) WHERE client_id = 'pushy';
   UPDATE context.action_requests SET answer_until = now() WHERE denied_at IS NOT NULL;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.assistant(mom, 'pushy');
   PERFORM pg_temp.same('almost a day later', pg_temp.status('{"do":"restore"}', ARRAY[far]), 'denied');
   -- One more denial during the pause does not end it, although the last 5 are then further apart.
   RESET ROLE;
   UPDATE context.agents SET denials = ARRAY(SELECT clock_timestamp() - x * interval '1 hour' FROM unnest('{25,25,25,25,2}'::integer[]) x)
     WHERE client_id = 'pushy';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   PERFORM context.answer_request(other, false);
   PERFORM pg_temp.assistant(mom, 'pushy');
   PERFORM pg_temp.same('a denial during the pause', pg_temp.status('{"do":"restore"}', ARRAY[far]), 'denied');
   RESET ROLE;
   UPDATE context.agents SET denials[1] = denials[1] - interval '1 day' WHERE client_id = 'pushy';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.assistant(mom, 'pushy');
   PERFORM pg_temp.same('5 denials in more than a day', pg_temp.status('{"do":"restore"}', ARRAY[far]), 'new');
   RESET ROLE;
   UPDATE context.agents SET denials[1] = denials[5] WHERE client_id = 'pushy';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.console(mom);
   PERFORM context.end_denials(pg_temp.agent('pushy'));
   PERFORM pg_temp.assistant(mom, 'pushy');

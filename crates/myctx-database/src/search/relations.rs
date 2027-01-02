@@ -423,7 +423,7 @@ mod tests {
             .bind(ids[0])
             .execute(&mut *tx)
             .await?;
-        tx.execute("RESET ROLE; ANALYZE context.record_links; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user")
+        tx.execute("RESET ROLE; ANALYZE context.record_links; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_request")
         .await?;
         let before = checks(&mut tx).await?;
         let by_key: Uuid = sqlx::query_scalar(

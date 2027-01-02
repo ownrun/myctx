@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_blobs::options::RecipientPolicy;
+use myctx_secret::SecretText;
 use myctx_types::StoreName;
 use serde::Deserialize;
 
@@ -295,6 +296,41 @@ impl Config {
             load_identities,
         };
         Self::load_encrypted_store(store_name, opts)
+    }
+
+    /// Load the store and the address paired with it from the same copy of the settings.
+    pub fn load_encrypted_store_with_database(
+        store_name: &StoreName,
+        load_identities: bool,
+    ) -> Result<(EncryptedStoreCliConfig, Option<SecretText>)> {
+        refuse_old_variables()?;
+        #[derive(Deserialize, Default)]
+        struct Address {
+            db_url: Option<crate::secrets::SecretSetting>,
+        }
+        #[derive(Deserialize)]
+        struct Settings {
+            #[serde(default)]
+            server: Address,
+            files: RawFilesConfig,
+        }
+        let config = Self::read_config_toml()?;
+        let raw: Settings =
+            crate::parse_toml(&config.contents).context("failed to parse store settings")?;
+        config.refuse_open_secret(raw.files.has_secret() || raw.server.db_url.is_some())?;
+        let db_url = raw
+            .server
+            .db_url
+            .map(crate::secrets::SecretSetting::into_text)
+            .transpose()
+            .context("invalid server.db_url")?;
+        let opts = EncryptedStoreLoadOpts {
+            files_mode: FilesValidationMode::Strict,
+            require_pq_writable: false,
+            load_identities,
+        };
+        let store = Self::encrypted_store(raw.files, store_name, opts, |k| std::env::var(k).ok())?;
+        Ok((store, db_url))
     }
 
     /// Pure/testable strict CLI loader for either `LocalEncrypted` or `S3Encrypted` stores.

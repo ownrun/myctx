@@ -188,7 +188,7 @@ GRANT EXECUTE ON FUNCTION context.lock_to_delete(uuid[]), context.move_to_trash(
 context.restore_from_trash(uuid, uuid),
 context.delete_now(uuid, timestamptz, uuid),
 context.my_trash(),
-context.my_overdue_trash() TO myctx_user;
+context.my_overdue_trash() TO myctx_request;
 
 -- Once a record is gone, the log still tells its last owners what it was called, who deleted it and when.
 CREATE POLICY removed ON context.audit_log FOR SELECT

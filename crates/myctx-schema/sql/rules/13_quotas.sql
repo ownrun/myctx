@@ -74,7 +74,7 @@ BEGIN
   PERFORM context._quota_charge(account, 'embedding_bytes', p_bytes);
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.reserve_embedding_bytes(bigint, uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.reserve_embedding_bytes(bigint, uuid) TO myctx_request;
 
 -- What the caller can still add: with a new record its title, text and contents, with an edited document new text and
 -- files, and without both only contents.
@@ -120,7 +120,7 @@ BEGIN
   END LOOP;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.upload_budget(boolean, uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.upload_budget(boolean, uuid) TO myctx_request;
 
 -- context.quota_objects has row security and no policy, so only its owner can use it.
 -- context.quota_usage has row security and no policy, so only its owner can use it.

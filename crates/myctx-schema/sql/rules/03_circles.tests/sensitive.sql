@@ -14,7 +14,7 @@ DECLARE
   v_id uuid;
   v_kind text;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.scopes', 'console:full', true);
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   INSERT INTO context.circles (name) VALUES ('s_home');
@@ -76,7 +76,7 @@ BEGIN
     RESET ROLE;
     -- What is in the trash opens for nobody.
     UPDATE context.records SET archived_at = NULL, deleted_at = now(), purge_at = now() + interval '1 day' WHERE id = v_id;
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
     IF context.circle_has_sensitive('s_home') THEN RAISE EXCEPTION 'FAIL: a deleted % counts', v_kind; END IF;
   END LOOP;
 END $$;

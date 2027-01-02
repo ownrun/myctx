@@ -22,7 +22,7 @@ DECLARE
   problems text := '';
 BEGIN
   PERFORM set_config('myctx.user_id', context.resolve_user_id('f_mom')::text, true), set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   FOREACH this_kind IN ARRAY ARRAY['document', 'file'] LOOP
     item := context.add_record(this_kind, 'f_mom', 'Trip', 'The way', ARRAY['red'], p_starts => '2027-01-01', p_ends => '2027-02-01',
       p_mime => CASE this_kind WHEN 'file' THEN 'text/plain' END, p_checksum => CASE this_kind WHEN 'file' THEN pg_temp.blob('one') END);
@@ -77,7 +77,7 @@ DECLARE
 BEGIN
   RESET ROLE;
   UPDATE context.record_versions SET tags = NULL, starts_on = NULL, ends_on = NULL WHERE id = first;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.save(file, 'Now', p_tags => '{now}', p_ends => '2028-01-01');
   PERFORM context.restore_version(file, r.revision, first) FROM context.records r WHERE r.id = file;
   ASSERT (SELECT (title, tags, starts_on = '2027-01-01', ends_on = '2028-01-01')::text FROM context.records WHERE id = file) = '(Trip,{now},t,t)', 'going back';
@@ -93,14 +93,14 @@ DECLARE
   file uuid := (SELECT id FROM context.records WHERE kind = 'file');
   work bigint[];
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.page(file, n, 'page ' || n) FROM generate_series(1, 3) n;
   PERFORM pg_temp.chunk(file, 5, n) FROM generate_series(0, 3) n;
   RESET ROLE;
   DELETE FROM context.embedding_work;
   work := ARRAY(SELECT pg_stat_get_xact_tuples_inserted(t::regclass) + CASE t WHEN 'context.embedding_work' THEN pg_stat_get_xact_tuples_updated(t::regclass) ELSE 0 END
     FROM unnest('{context.embedding_work,context.record_pages,context.record_chunks,context.blobs}'::text[]) WITH ORDINALITY u (t, n) ORDER BY n);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.save(file, p_tags => '{later}');
   PERFORM pg_temp.save(file, p_starts => NULL);
   RESET ROLE;
@@ -109,7 +109,7 @@ BEGIN
   ASSERT (SELECT count(*) FROM context.record_pages WHERE version_id = pg_temp.current_version(file)) = 3
     AND (SELECT count(*) FROM context.record_chunks WHERE version_id = pg_temp.current_version(file)) = 4, 'texts and vectors of the current version';
   -- A new title is indexed again. The pages keep their vectors.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.save(file, 'Again');
   RESET ROLE;
   ASSERT (SELECT array_agg(page_no ORDER BY page_no) FROM context.record_chunks WHERE version_id = pg_temp.current_version(file)) = '{1,2,3}'

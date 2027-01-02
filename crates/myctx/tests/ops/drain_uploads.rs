@@ -20,7 +20,7 @@ struct Uploads<'a> {
 
 impl<'a> Uploads<'a> {
     async fn new(db: &'a TestDatabase) -> Result<Self> {
-        db.prepare().await?;
+        let runtime = db.prepare().await?;
         let mom = db.create_user("mom").await?;
         let s3 = MockS3Server::start("myctx-drain").await?;
         let store = StoreId::now_v7();
@@ -28,6 +28,8 @@ impl<'a> Uploads<'a> {
         let (old_commitment, active) = ("a".repeat(64), "b".repeat(64));
         let toml = format!(
             r#"
+[server]
+db_url = "{runtime}"
 [files]
 default_store = "myb2"
 
@@ -100,7 +102,7 @@ allow_insecure_http = true
             .args(["keys", "--store", "myb2", "drain-uploads"])
             .args(gens)
             .env_clear()
-            .env("DATABASE_URL", &self.db.owner_url)
+            .env("MYCTX_DATABASE_URL", &self.db.owner_url)
             .env("MYCTX_CONFIG_TOML", &self.toml)
             .output()
             .await?;

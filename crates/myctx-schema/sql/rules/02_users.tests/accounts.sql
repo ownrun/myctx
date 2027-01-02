@@ -80,7 +80,7 @@ BEGIN
   END IF;
 
   -- Seed one private document + file as u7_owner1 so empty/invalid-GUC probes prove non-empty tables return 0 rows
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_owner1_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 'suite-07', true);
@@ -101,7 +101,7 @@ BEGIN
 
   -- Have u7_member create a private circle u7_member_circle
   RESET ROLE;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
   INSERT INTO context.circles (name, description) VALUES ('u7_member_circle', 'Owned by member only');
@@ -128,7 +128,7 @@ BEGIN
     RESET ROLE;
     PERFORM pg_catalog.set_config('myctx.user_id', v_text, true);
     PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
-    SET LOCAL ROLE myctx_user;
+    SET LOCAL ROLE myctx_request;
 
     IF context.acting_user_id() IS NOT NULL THEN
       RAISE EXCEPTION 'FAIL: acting_user_id() should be NULL for GUC %, got %', v_text, context.acting_user_id();
@@ -179,7 +179,7 @@ BEGIN
 
   -- Non-existent valid UUID GUC fails closed across reads & writes (42501/user_disabled)
   RESET ROLE;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', '00000000-0000-7000-8000-000000000000', true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
@@ -204,17 +204,17 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.scopes', '', true);
 
   -- ==========================================================================
-  -- 2. myctx_mcp Firewall: ZERO USAGE on context + SELECT ONLY on mcp.users_ro
+  -- 2. myctx_runtime Firewall: ZERO USAGE on context + SELECT ONLY on mcp.users_ro
   -- ==========================================================================
   RESET ROLE;
-  IF pg_catalog.has_function_privilege('myctx_mcp', 'context.search(TEXT, TEXT, TEXT[], BOOLEAN, INTEGER, TEXT, TEXT)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp has EXECUTE on context.search';
+  IF pg_catalog.has_function_privilege('myctx_runtime', 'context.search(TEXT, TEXT, TEXT[], BOOLEAN, INTEGER, TEXT, TEXT)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL: myctx_runtime has EXECUTE on context.search';
   END IF;
 
-  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_runtime;
 
   IF pg_catalog.has_schema_privilege(current_user, 'context', 'USAGE') THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp has USAGE on schema context';
+    RAISE EXCEPTION 'FAIL: myctx_runtime has USAGE on schema context';
   END IF;
 
   v_blocked := FALSE;
@@ -224,25 +224,25 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp executed context.search without schema USAGE';
+    RAISE EXCEPTION 'FAIL: myctx_runtime executed context.search without schema USAGE';
   END IF;
   IF pg_catalog.has_table_privilege(current_user, 'mcp.users_ro', 'INSERT')
      OR pg_catalog.has_table_privilege(current_user, 'mcp.users_ro', 'UPDATE')
      OR pg_catalog.has_table_privilege(current_user, 'mcp.users_ro', 'DELETE')
      OR NOT pg_catalog.has_table_privilege(current_user, 'mcp.users_ro', 'SELECT') THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp must have SELECT ONLY on mcp.users_ro';
+    RAISE EXCEPTION 'FAIL: myctx_runtime must have SELECT ONLY on mcp.users_ro';
   END IF;
 
   SELECT count(*) INTO v_cnt
   FROM mcp.users_ro
   WHERE user_id = v_owner1_uid AND username = 'u7_owner1' AND enabled AND merged_into_user_id IS NULL;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: myctx_mcp could not read u7_owner1 from mcp.users_ro'; END IF;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: myctx_runtime could not read u7_owner1 from mcp.users_ro'; END IF;
 
   -- ==========================================================================
   -- 3. Files Need Their Own Scopes
   -- ==========================================================================
   RESET SESSION AUTHORIZATION;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
 
@@ -259,14 +259,14 @@ BEGIN
   VALUES ('u7_member_circle', v_vaulted_uid, 'write');
 
   RESET ROLE;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_vaulted_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   v_vault_record_c := context.add_record('file', 'u7_member_circle', 'pin.txt', p_mime => 'text/plain',
     p_checksum => pg_temp.blob('9999'));
 
   RESET ROLE;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
   DELETE FROM context.circle_members
@@ -279,7 +279,7 @@ BEGIN
   END IF;
 
   -- Without vault:read a file can only be found.
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
   IF NOT EXISTS (SELECT FROM context.records WHERE id = v_file)
@@ -321,7 +321,7 @@ BEGIN
   END IF;
 
   -- Verify another user CANNOT see u7_newbie's context.users audit_log row (zero runtime admin!)
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_owner1_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name = 'context.users' AND space = 'u7_newbie';
@@ -394,7 +394,7 @@ BEGIN
   INSERT INTO context.circle_members (circle, user_id, role, invited_by)
   VALUES ('u7_circle_a', v_rename_uid, 'write', v_owner1_uid);
 
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   v_rename_record_id := context.add_record('document', 'u7_rename_src', 'Rename Vaulted Note', 'Original body before rename', p_tags => ARRAY['rename']);
@@ -429,7 +429,7 @@ BEGIN
   -- Valid offline rename succeeds and syncs the personal space, files too
   UPDATE context.users SET username = 'u7_rename_dst' WHERE id = v_rename_uid;
 
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
@@ -465,7 +465,7 @@ BEGIN
   v_key_src32 := replace(v_rename_src_id::text, '-', '');
   v_key_thread := 'thread:' || v_key_src32 || ':0123456789abcdef01234567';
 
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
   INSERT INTO context.circles (name, description, auto_co_own) VALUES ('u7_key_circle', 'Shared imports', TRUE);
@@ -516,7 +516,7 @@ BEGIN
   -- Before, one person could have an import twice.
   RESET ROLE;
   UPDATE context.records SET external_key = v_key_thread WHERE space = 'u7_rename_dst' AND title = 'Personal twin';
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   DELETE FROM context.record_circles WHERE record_id = v_key_record AND circle = 'u7_key_circle';
   IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: circle owner could not unlink a keyed record'; END IF;
@@ -555,10 +555,10 @@ BEGIN
     'https://pinned.example.com', 'Expected@Example.COM'
   );
 
-  -- Switch to myctx_mcp for mcp.redeem_invite, mcp.touch_identity_login, mcp.advance_identity_tokens_valid_after
+  -- Switch to myctx_runtime for mcp.redeem_invite, mcp.touch_identity_login, mcp.advance_identity_tokens_valid_after
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   PERFORM pg_catalog.set_config('myctx.scopes', '', true);
-  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_runtime;
 
   -- Reject invalid metadata before consuming the invite. The valid redemption below must still work.
   BEGIN
@@ -661,7 +661,7 @@ BEGIN
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: invite from disabled creator unexpectedly granted starter_circles';
   END IF;
-  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_runtime;
 
   -- Cross-user identity conflict MUST fail 23505 AND leave invite unconsumed
   v_sqlstate := NULL; v_detail := NULL;
@@ -723,7 +723,7 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: sensitive email or token_hash leaked into audit_log'; END IF;
 
   -- Test mcp.touch_identity_login(TEXT, TEXT) and mcp.advance_identity_tokens_valid_after(TEXT, TEXT, TIMESTAMPTZ)
-  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_runtime;
   PERFORM mcp.touch_identity_login('https://id.example.com', 'sub-vaulted');
   SELECT email, last_login_at INTO v_email, v_last_login
   FROM mcp.user_identities WHERE issuer = 'https://id.example.com' AND subject = 'sub-vaulted';
@@ -762,7 +762,7 @@ BEGIN
     (sha256('u7-ws-3'::bytea), v_newbie_uid,  'https://id.example.com', 'sub-newbie',  sha256('c3'::bytea), now(), now(), now(), now() + interval '7 days', now() + interval '30 days');
 
   RESET SESSION AUTHORIZATION;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_catalog.set_config('myctx.user_id', v_vaulted_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
@@ -828,7 +828,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.actor', '', true);
   PERFORM pg_catalog.set_config('myctx.reason', '', true);
 
-  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_runtime;
 
   -- 7a. Provision a new user with verified email and starter circles (active + archived + missing)
   SELECT user_id, username, display_name, enabled, created
@@ -875,7 +875,7 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: provision_oidc_user leaked email into audit_log'; END IF;
 
   -- 7b. Verified-email collision across DIFFERENT (issuer, subject) -> 23505/verified_email_exists!
-  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_runtime;
   v_sqlstate := NULL; v_detail := NULL;
   BEGIN
     PERFORM * FROM mcp.provision_oidc_user(
@@ -969,7 +969,7 @@ BEGIN
   -- 7d. Disabled user MUST fail closed 42501/user_disabled without creating a second account
   RESET SESSION AUTHORIZATION;
   SELECT count(*) INTO v_user_cnt_pre FROM context.users;
-  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_runtime;
 
   v_sqlstate := NULL; v_detail := NULL;
   BEGIN
@@ -996,7 +996,7 @@ BEGIN
   END IF;
 
   -- 7e. Circle collisions, 63-char truncation, and names that do not start with a letter
-  SET LOCAL SESSION AUTHORIZATION myctx_mcp;
+  SET LOCAL SESSION AUTHORIZATION myctx_runtime;
   SELECT username INTO v_prov_user
   FROM mcp.provision_oidc_user('https://accounts.google.com', 'google-sub-circle-collide', 'u7_circle_a', 'Circle Collide', '', FALSE, '{}');
   IF v_prov_user <> 'u7_circle_a_2' THEN
@@ -1029,14 +1029,14 @@ BEGIN
     RAISE EXCEPTION 'FAIL: a long issuer mapped to username %', v_prov_user;
   END IF;
 
-  -- 7f. myctx_user CANNOT execute mcp.provision_oidc_user
+  -- 7f. myctx_request CANNOT execute mcp.provision_oidc_user
   RESET SESSION AUTHORIZATION;
   IF pg_catalog.has_function_privilege(
-    'myctx_user',
+    'myctx_request',
     'mcp.provision_oidc_user(TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, TEXT[])',
     'EXECUTE'
   ) THEN
-    RAISE EXCEPTION 'FAIL: myctx_user unexpectedly has EXECUTE on mcp.provision_oidc_user';
+    RAISE EXCEPTION 'FAIL: myctx_request unexpectedly has EXECUTE on mcp.provision_oidc_user';
   END IF;
 
 END $$;

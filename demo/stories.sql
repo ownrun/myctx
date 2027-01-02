@@ -27,7 +27,7 @@ DECLARE
   answer text;
   revisions text[];
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id', mom::text, true);
   PERFORM set_config('myctx.scopes', 'console:full', true);
   PERFORM set_config('myctx.actor', 'demo-client-a', true);

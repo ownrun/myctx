@@ -403,7 +403,7 @@ impl OpenedGc {
 ///    `.myctx-store` `store_id` AND strict `initial_store_name == configured store_name` on
 ///    every `LocalEncrypted` store, with zero `age` private identities required).
 /// 3. Captures `cutoff_now` BEFORE opening the single `REPEATABLE READ READ ONLY` PostgreSQL
-///    snapshot transaction (asserting `current_user == "context"`).
+///    snapshot transaction (asserting `current_user == "myctx_owner"`).
 /// 4. Fails closed if any `context.blobs` `store:*` URI or non-terminal `mcp.blob_uploads` row is
 ///    unparseable, references an unconfigured store name, or has a mismatched `store_id`.
 /// 5. Sweeps unreferenced blobs (and `.tmp/*.part` orphans on `LocalEncrypted` stores), strictly
@@ -611,7 +611,7 @@ required_scopes = ["context:read"]
         // 1. Conflicting options: store = Some(...) AND all_stores = true
         let err = run_gc_blobs_with_options(
             &config,
-            &DatabaseUrl::try_new("postgres://context:pw@127.0.0.1:1/context".into())?,
+            &DatabaseUrl::try_new("postgres://myctx_owner:pw@127.0.0.1:1/context".into())?,
             GcBlobsOptions {
                 store: Some(StoreName::try_new("local")?),
                 all_stores: true,
@@ -631,7 +631,7 @@ required_scopes = ["context:read"]
         // 1b. Short grace period without allow_short_grace MUST fail closed
         let short_err = run_gc_blobs_with_options(
             &config,
-            &DatabaseUrl::try_new("postgres://context:pw@127.0.0.1:1/context".into())?,
+            &DatabaseUrl::try_new("postgres://myctx_owner:pw@127.0.0.1:1/context".into())?,
             GcBlobsOptions {
                 store: Some(StoreName::try_new("local")?),
                 all_stores: false,
@@ -648,7 +648,7 @@ required_scopes = ["context:read"]
         // 2. Unknown store name rejected
         let err = run_gc_blobs_with_options(
             &config,
-            &DatabaseUrl::try_new("postgres://context:pw@127.0.0.1:1/context".into())?,
+            &DatabaseUrl::try_new("postgres://myctx_owner:pw@127.0.0.1:1/context".into())?,
             GcBlobsOptions {
                 store: Some(StoreName::try_new("missing_store")?),
                 all_stores: false,
@@ -690,7 +690,7 @@ required_scopes = ["context:read"]
 
         let err = run_gc_blobs_with_options(
             &config,
-            &DatabaseUrl::try_new("postgres://context:pw@127.0.0.1:1/context".into())?,
+            &DatabaseUrl::try_new("postgres://myctx_owner:pw@127.0.0.1:1/context".into())?,
             GcBlobsOptions::default(),
         )
         .await

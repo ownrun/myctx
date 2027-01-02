@@ -19,7 +19,7 @@ DECLARE
   fetched bigint;
   scope text;
 BEGIN
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',uid::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   sha := pg_temp.blob('sample');
@@ -40,7 +40,7 @@ BEGIN
   SELECT pg_stat_get_xact_tuples_fetched('context.record_pages_pkey'::regclass)
        + pg_stat_get_xact_tuples_fetched('context.record_pages'::regclass)
        + pg_stat_get_xact_tuples_returned('context.record_pages'::regclass) INTO fetched;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   SELECT * INTO STRICT hit FROM pg_temp.hits('NEEDLE');
   IF hit.id IS DISTINCT FROM pdf OR hit.excerpt IS DISTINCT FROM 'Extra needle 7' OR hit.match_type<>'page'
      OR EXISTS (SELECT FROM pg_temp.hits('unmatched')) THEN
@@ -54,7 +54,7 @@ BEGIN
   IF scans<2 OR fetched>32 THEN
     RAISE EXCEPTION 'search used % index scans and read % pages',scans,fetched;
   END IF;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF (SELECT count(*) FROM context.search_records('ordinary') WHERE page=1)<>10
      OR (SELECT count(*) FROM pg_temp.hits('ordinary') WHERE page=1)<>100
      OR (SELECT count(*) FROM pg_temp.hits('extra'))<>1
@@ -131,7 +131,7 @@ DECLARE
 BEGIN
   -- Dead rows from other suites would make a full scan look expensive.
   TRUNCATE context.record_pages;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.user_id',context.resolve_user_id('long_page_owner')::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   sha := pg_temp.blob('sample');
@@ -147,7 +147,7 @@ BEGIN
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   scans := pg_stat_get_xact_numscans('context.record_pages_terms'::regclass);
   loaded := pg_stat_get_xact_numscans(text_index);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   IF (SELECT count(*) FROM context.search_records('longneedle'))<>1 THEN
     RAISE EXCEPTION 'wrong long page match';
   END IF;

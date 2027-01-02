@@ -7,11 +7,11 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.may_edit(p_from) AND context.my_record_access(p_to) >= 1
     AND (p_relation <> 'attachment' OR context.has_scope('vault:write'))
 $$;
-GRANT EXECUTE ON FUNCTION context.may_link(uuid, uuid, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.may_link(uuid, uuid, text) TO myctx_request;
 
 -- context.record_links
 -- Someone who cannot find both records does not learn that there is a link.
-GRANT SELECT, INSERT, UPDATE, DELETE ON context.record_links TO myctx_user;
+GRANT SELECT, INSERT, UPDATE, DELETE ON context.record_links TO myctx_request;
 CREATE POLICY find ON context.record_links FOR SELECT
 USING ((SELECT context.has_scope('context:read')) AND CASE
   WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on')

@@ -1,7 +1,7 @@
 -- Who can share a record with people and circles.
 
 -- context.record_members
-GRANT SELECT, INSERT, UPDATE, DELETE ON context.record_members TO myctx_user;
+GRANT SELECT, INSERT, UPDATE, DELETE ON context.record_members TO myctx_request;
 CREATE POLICY rls_record_members_delete ON context.record_members FOR DELETE
 USING (
   context.my_record_access(record_id) = 3 AND role <> 'owner'
@@ -36,7 +36,7 @@ USING (
 WITH CHECK (role IN ('owner', 'write', 'read'));
 
 -- context.record_circles
-GRANT SELECT, INSERT, UPDATE, DELETE ON context.record_circles TO myctx_user;
+GRANT SELECT, INSERT, UPDATE, DELETE ON context.record_circles TO myctx_request;
 CREATE POLICY rls_record_circles_delete ON context.record_circles FOR DELETE
 USING (context.my_record_access(record_id) = 3 OR context.my_circle_access(circle) = 3);
 CREATE POLICY rls_record_circles_insert ON context.record_circles FOR INSERT
@@ -75,7 +75,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       SELECT FROM context.record_circles l JOIN context.circles c ON c.name = l.circle
       WHERE l.record_id = p_record_id AND l.circle = p_circle AND c.archived_at IS NULL)
 $$;
-GRANT EXECUTE ON FUNCTION context.circle_opens_record(text, uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.circle_opens_record(text, uuid) TO myctx_request;
 
 -- Moves a record to this circle, or without one to the personal space of an owner that is left. Only triggers
 -- with the rights of the owner call it.
@@ -384,4 +384,4 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   WHERE l.from_id = p_document AND l.relation = 'attachment'
     AND (r.archived_at IS NULL OR s.role IS NOT NULL OR s.circle OR s.through)
 $$;
-GRANT EXECUTE ON FUNCTION context.files_to_share(uuid, uuid, text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.files_to_share(uuid, uuid, text) TO myctx_request;

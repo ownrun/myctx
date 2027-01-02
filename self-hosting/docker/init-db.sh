@@ -6,6 +6,6 @@ psql -v ON_ERROR_STOP=1 \
   -v mcp_pw="$MYCTX_MCP_PASSWORD" \
   --username "$POSTGRES_USER" \
   --dbname "$POSTGRES_DB" <<'SQL'
-ALTER ROLE context PASSWORD :'owner_pw';
-ALTER ROLE myctx_mcp PASSWORD :'mcp_pw';
+ALTER ROLE myctx_owner PASSWORD :'owner_pw';
+ALTER ROLE myctx_runtime PASSWORD :'mcp_pw';
 SQL

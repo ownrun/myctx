@@ -88,7 +88,7 @@ restic restore latest --tag myctx-complete --target ./restored
 
 Use the dump and stores from that same snapshot. For an older backup with only the `myctx` and `automated` tags, check that the job succeeded and restore by its exact snapshot ID. Never fall back to an unfiltered `latest`.
 
-Always restore as `context`, never as `postgres`. A backup can contain code that runs during the restore. `postgres` only loads `pg_trgm` for that login, which one of the search functions needs.
+Always restore as `myctx_owner`, never as `postgres`. A backup can contain code that runs during the restore. `postgres` only loads `pg_trgm` for that login, which one of the search functions needs.
 
 <a name="restore-docker-compose"></a>
 
@@ -112,13 +112,13 @@ Use a clean checkout of the same release, without `pgdata`, `myctx_state` or `my
      docker compose exec -T postgres sh -eu -c '
        toc=$(mktemp)
        dump=$(mktemp)
-       preload="ALTER ROLE context IN DATABASE context"
+       preload="ALTER ROLE myctx_owner IN DATABASE context"
        trap "rm -f \"\$toc\" \"\$dump\"; psql -Xq -U postgres -c \"\$preload RESET session_preload_libraries\"" EXIT
        cat > "$dump"
        pg_restore --list "$dump" | sed "/ COMMENT - EXTENSION /d" > "$toc"
        psql -Xq -v ON_ERROR_STOP=1 -U postgres -c "$preload SET session_preload_libraries = pg_trgm"
        pg_restore --exit-on-error --single-transaction --no-owner \
-         --use-list="$toc" -U context -d context "$dump"
+         --use-list="$toc" -U myctx_owner -d context "$dump"
      ' < context.dump
    )
    ```
@@ -131,7 +131,7 @@ Use a clean checkout of the same release, without `pgdata`, `myctx_state` or `my
    # Encrypted stores only:
    # docker compose run --rm \
    #   -v "$PWD/secrets/owner_url:/etc/myctx/owner_url:ro" \
-   #   -e DATABASE_URL_FILE=/etc/myctx/owner_url \
+   #   -e MYCTX_DATABASE_URL_FILE=/etc/myctx/owner_url \
    #   myctx verify-blobs --all-stores
    docker compose run --rm myctx doctor
    docker compose up -d --wait myctx worker gc
@@ -179,18 +179,18 @@ When everything works, run `DROP DATABASE context_empty` as `postgres`.
    ```bash
    (
      set -euo pipefail
-     toc=$(sudo -u context mktemp)
-     preload="ALTER ROLE context IN DATABASE context"
-     trap 'sudo -u context rm -f -- "$toc"; sudo -u postgres psql -Xq -c "$preload RESET session_preload_libraries"' EXIT
-     pg_restore --list context.dump | sed '/ COMMENT - EXTENSION /d' | sudo -u context tee "$toc" >/dev/null
+     toc=$(sudo -u myctx_owner mktemp)
+     preload="ALTER ROLE myctx_owner IN DATABASE context"
+     trap 'sudo -u myctx_owner rm -f -- "$toc"; sudo -u postgres psql -Xq -c "$preload RESET session_preload_libraries"' EXIT
+     pg_restore --list context.dump | sed '/ COMMENT - EXTENSION /d' | sudo -u myctx_owner tee "$toc" >/dev/null
      sudo -u postgres psql -Xq -v ON_ERROR_STOP=1 -c "$preload SET session_preload_libraries = pg_trgm"
-     sudo -u context pg_restore --exit-on-error --single-transaction --no-owner \
+     sudo -u myctx_owner pg_restore --exit-on-error --single-transaction --no-owner \
        --use-list="$toc" -d context < context.dump
    )
    ```
 
 3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd units, `main_key`, and private `age` identities (`0400` or `0600`). [Give `config.toml` to its group](../server-installation.md#protect-config) again, because the group can have another number on this machine. Recreate `.tmp` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
-4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` as `context`, for encrypted stores also `myctx verify-blobs --all-stores` [with the right to read them](../operations.md#store-commands-on-a-host), and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service`, `myctx-worker.service` and `myctx-gc.timer` and [test access](#test-access).
+4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` as `myctx_owner`, for encrypted stores also `myctx verify-blobs --all-stores` [with the right to read them](../operations.md#store-commands-on-a-host), and `myctx doctor` as `myctx_runtime`. After they pass, start `myctx.service`, `myctx-worker.service` and `myctx-gc.timer` and [test access](#test-access).
 
 <a name="23-post-restore-checks"></a>
 <a name="post-restore-checks"></a>
@@ -232,13 +232,13 @@ Use this when [undoing an upgrade](../operations.md#undo-an-upgrade) needs the b
      docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1
    docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1 \
      -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm' -c 'CREATE EXTENSION IF NOT EXISTS unaccent' \
-     -c 'ALTER DATABASE context OWNER TO context'
+     -c 'ALTER DATABASE context OWNER TO myctx_owner'
 
    # Host:
    /usr/local/bin/myctx db roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
    sudo -u postgres psql -d context -v ON_ERROR_STOP=1 \
      -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm' -c 'CREATE EXTENSION IF NOT EXISTS unaccent' \
-     -c 'ALTER DATABASE context OWNER TO context'
+     -c 'ALTER DATABASE context OWNER TO myctx_owner'
    ```
 
 5. Continue at step 2 of the restore for [Compose](#restore-docker-compose) or a [host](#restore-host-postgresql). In step 3, the setup files are done already. The file stores depend on the clean-up:

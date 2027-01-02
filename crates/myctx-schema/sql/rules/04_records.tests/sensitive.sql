@@ -24,7 +24,7 @@ BEGIN
     (context.resolve_user_id('fp_writer'), writers, 'https://id.example.com', 'writer', 'known', 'Helper');
   PERFORM set_config('myctx.scopes', 'console:full', true);
   PERFORM set_config('myctx.user_id', context.resolve_user_id('fp_owner')::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   INSERT INTO context.circles (name) VALUES ('fp_home');
   doc := context.add_record('document', 'fp_owner', 'Bank', 'The number is 5.', p_aliases => ARRAY['account']);
   file := context.add_record('file', 'fp_owner', 'Pass', p_mime => 'text/plain', p_checksum => pg_temp.blob('x'));
@@ -50,7 +50,7 @@ BEGIN
 
   RESET ROLE;
   UPDATE context.records SET external_key = 'thread:' || replace(id::text, '-', '') || ':1' WHERE id IN (doc, file);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   -- What an assistant with all rights does with a record that is ordinary. If it is sensitive, only what takes it away.
   FOR attempt IN SELECT * FROM (VALUES
       ('archive', 'UPDATE context.records SET archived_at = now() WHERE id = $1'),
@@ -89,13 +89,13 @@ BEGIN
   RESET ROLE;
   UPDATE context.agents SET level = 'read' WHERE agent_id = aid;
   UPDATE context.records SET archived_at = now() WHERE id = doc;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   UPDATE context.records SET archived_at = NULL WHERE id = doc;
   IF FOUND THEN problems := problems || E'\nan assistant that may only read restored a record'; END IF;
   RESET ROLE;
   UPDATE context.agents SET level = 'edit' WHERE agent_id = aid;
   UPDATE context.records SET archived_at = NULL WHERE id = doc;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
 
   -- It can add a sensitive record, and then only find it.
   n := pg_temp.sensitive(context.add_record('document', 'fp_owner', 'Mine'));
@@ -120,7 +120,7 @@ BEGIN
   RESET ROLE;
   INSERT INTO context.record_grants (user_id, record_id, agent_id, asked, level, granted_at)
     VALUES (context.resolve_user_id('fp_owner'), doc, aid, 'edit', 'edit', now());
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   -- Not while the document is archived.
   UPDATE context.records SET archived_at = now() WHERE id = doc;
   BEGIN
@@ -137,7 +137,7 @@ BEGIN
   END IF;
   RESET ROLE;
   DELETE FROM context.record_grants;
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM set_config('myctx.scopes', 'context:read', true);
   BEGIN
     PERFORM context.set_record_key(file, 'other');

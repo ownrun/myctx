@@ -19,7 +19,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true);
   PERFORM set_config('myctx.user_id', mom::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   doc := context.add_record('document', 'long_mom', 'Diary', body, p_tags => ARRAY['family']);
   short := context.add_record('document', 'long_mom', 'Lamp', 'A silver lamp and a lantern');
   SELECT count(*) INTO parts FROM context.record_words WHERE record_id = doc;
@@ -108,7 +108,7 @@ DECLARE
   missed text;
 BEGIN
   PERFORM set_config('myctx.user_id', context.resolve_user_id('long_dad')::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM context.add_record('document', 'long_dad', 'Border ' || place,
     rpad('', place, 'quiet garden path ') || ' silver lantern swings ' || repeat('quiet garden path ', 1000))
   FROM (SELECT generate_series(22580, 22640, 6) UNION ALL SELECT generate_series(24760, 25020, 6)) p (place);
@@ -129,7 +129,7 @@ DECLARE
   agent text;
 BEGIN
   PERFORM set_config('myctx.user_id', mom::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   doc := context.add_record('document', 'long_mom', 'Bank codes', repeat('quiet garden path ', 5000) || 'heron');
   PERFORM set_config('myctx.scopes', 'context:read', true);
   SELECT id INTO agent FROM context.observe_agent(
@@ -183,7 +183,7 @@ DECLARE
 BEGIN
   PERFORM context.search_set_languages(languages);
   PERFORM set_config('myctx.user_id', context.resolve_user_id('long_mom')::text, true);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   doc := context.add_record('document', 'long_mom', 'Letters',
     (SELECT string_agg(chr(1072 + n % 32) || chr(1072 + n / 32 % 32) || chr(1072 + n / 1024 % 32), ' ')
      FROM generate_series(1, 30000) n));

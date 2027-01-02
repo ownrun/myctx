@@ -42,7 +42,7 @@ pub async fn run_keys_drain_uploads(
 ) -> Result<DrainUploadsReport> {
     assert_owner(pool)
         .await
-        .context("keys drain-uploads MUST connect as PostgreSQL owner role `context`")?;
+        .context("keys drain-uploads MUST connect as PostgreSQL owner role `myctx_owner`")?;
 
     let store_id = store.encryption.require_store_id()?;
     let cleanup = S3EncryptedGcStore::open(

@@ -16,7 +16,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.user_id', alice::TEXT, TRUE);
   PERFORM set_config('myctx.scopes', 'context:read,context:write', TRUE);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   doc := context.add_record('document', 'alias_alice', 'Dental plan', 'Orthodontic treatment', p_tags => ARRAY['benefits']);
 
   SELECT count(*) INTO audit_before FROM context.audit_log WHERE record_id = doc;
@@ -42,7 +42,7 @@ BEGIN
   RESET ROLE;
   PERFORM set_config('myctx.user_id', alice::TEXT, TRUE);
   PERFORM context.search_set_languages(ARRAY['english','russian']::REGCONFIG[]);
-  SET LOCAL ROLE myctx_user;
+  SET LOCAL ROLE myctx_request;
   PERFORM pg_temp.save(doc, p_ends => now());
   IF NOT EXISTS (SELECT 1 FROM context.search('брекеты') WHERE id = doc)
      OR NOT EXISTS (SELECT 1 FROM context.search('брекетты') WHERE id = doc)

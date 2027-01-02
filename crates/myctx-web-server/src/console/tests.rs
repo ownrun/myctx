@@ -416,7 +416,7 @@ async fn api_auth_providers_and_login_multi_provider_chooser_and_validation() ->
     ];
     let app = router(Arc::new(test_state_with(
         test_oauth_options("https://ctx.example.com", providers),
-        "postgres://myctx_mcp:pw@127.0.0.1/context",
+        "postgres://myctx_runtime:pw@127.0.0.1/context",
     )?));
 
     // 1. Unauthenticated GET /api/auth/providers returns ordered providers without leaking issuer/client_id/allowlists.
@@ -553,7 +553,10 @@ async fn requests_for_files_end_after_their_own_time() -> anyhow::Result<()> {
         "https://ctx.example.com",
         vec![test_provider("rauthy", "https://id.example.com")?],
     );
-    let url = format!("postgres://myctx_mcp:pw@{}/context", database.local_addr()?);
+    let url = format!(
+        "postgres://myctx_runtime:pw@{}/context",
+        database.local_addr()?
+    );
     let mut state = test_state_with(oauth, &url)?;
     Arc::make_mut(&mut state.options).file_request_timeout = Duration::from_millis(100);
     let app = router(Arc::new(state));
