@@ -307,7 +307,7 @@ impl FileTransfers {
             Some(session.upload.store_id),
             stop,
             async {
-                // Step 5a: Abort multipart upload if an s3_upload_id exists (tolerates NoSuchUpload).
+                // Abort multipart upload if an s3_upload_id exists (tolerates NoSuchUpload).
                 if let Some(ref s3_upload_id) = session.upload.s3_upload_id
                     && let Err(err) = upload_store
                         .abort_upload(&session.upload.s3_key, s3_upload_id)
@@ -323,7 +323,7 @@ impl FileTransfers {
                     return maintenance::check().await;
                 }
 
-                // Step 5b: If all parts were sent, S3 may have joined them. So check under the lock of the upload that it is still
+                // If all parts were sent, S3 may have joined them. So check under the lock of the upload that it is still
                 // `abort_requested` and that nobody published the file, BEFORE the object is deleted.
                 if session.all_parts_sent() {
                     if stopping(stop) {
@@ -370,7 +370,7 @@ impl FileTransfers {
                     }
                 }
 
-                // Step 5c: Cleanup succeeded -> mark terminal `aborted` and clear `encrypted_dek`.
+                // Cleanup succeeded -> mark terminal `aborted` and clear `encrypted_dek`.
                 match note_session_aborted(&self.pools, session.id).await {
                     Ok(aborted) => stats.abort_requested_finalized += u64::from(aborted),
                     Err(err) => {
@@ -385,10 +385,11 @@ impl FileTransfers {
                 Ok(())
             },
         )
-        .await?
+        .await
+        .inspect_err(|err| tracing::error!(error = %err, "could not record upload cleanup"))?
     }
 
-    /// Finish the current request on shutdown, without starting another upload.
+    /// Run a pass on each interval. On shutdown finish the current step and take no more uploads.
     pub async fn run_background_sweeper(
         self: Arc<Self>,
         interval: Duration,
@@ -409,11 +410,7 @@ impl FileTransfers {
                         }
                     }
                 }
-                changed = shutdown_rx.changed() => {
-                    if changed.is_err() || *shutdown_rx.borrow() {
-                        break;
-                    }
-                }
+                _ = shutdown_rx.changed() => {}
             }
         }
     }

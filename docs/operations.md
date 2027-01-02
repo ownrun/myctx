@@ -110,7 +110,9 @@ You can run several workers. They share the work through PostgreSQL. Together, a
 
 **The daily clean-up.** The worker empties overdue [trash](using.md#delete-and-restore) and deletes unused files under `myctx_runtime`. PostgreSQL selects one worker at a time. The first run is due immediately, then 24 hours after success or one hour after failure. A full manual run with default settings counts too. A partial run or preview leaves the schedule alone.
 
-For a longer rollback window set `clean_up = false` under `[worker]` on every worker and avoid manual collection. Upload expiry still runs hourly. On shutdown the worker stops taking more uploads for clean-up and lets the current store request finish within its timeout. A server started without a worker never schedules collection.
+For a longer rollback window set `clean_up = false` under `[worker]` on every worker and avoid manual collection. Upload expiry still runs hourly. A server started without a worker never schedules collection.
+
+On shutdown the worker stops taking more uploads for clean-up. Give it time to finish the current upload step. The service manager can kill it before the store answers. If that leaves a deletion unconfirmed, clean-up and backups wait for [reconciliation](decisions/0026-clean-up-in-the-worker.md#52-a-deletion-can-outlive-its-ticket).
 
 Without clean-up, nobody can open what was deleted, but it stays on your disk and counts against the quotas. The **Trash** page then tells people that their deleted records wait for the operator. Set the number of days with `trash_days` in [`config.toml`](../self-hosting/config.toml). A change is for what people delete from then on.
 
