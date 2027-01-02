@@ -14,6 +14,7 @@ DECLARE
   ticket uuid;
   keys text[];
   question uuid;
+  asking_agent text;
   another uuid;
   original uuid;
   archived uuid[] := ARRAY[uuidv7(), uuidv7()];
@@ -63,6 +64,7 @@ BEGIN
   PERFORM pg_temp.assistant(alice, 'app');
   EXECUTE ask INTO answer;
   question := answer.request_id;
+  asking_agent := current_setting('myctx.agent_id');
   PERFORM pg_temp.same('a question', answer.status, 'pending');
   EXECUTE ask INTO answer;
   PERFORM pg_temp.same('same list, same question', answer.request_id::text, question::text);
@@ -122,8 +124,9 @@ BEGIN
   ASSERT context.answer_request(question, false) IS NULL, 'denied an action already started';
   ASSERT (SELECT count(*) FROM ingest.mail_changes WHERE state = 'unknown' AND action = 'delete') = 2, 'wrong number of changes';
   ASSERT NOT EXISTS (SELECT FROM ingest.mail_changes WHERE external_key = keys[2]), 'moved the mail that the person kept';
-  ASSERT (SELECT count(*) FROM context.assistant_actions() a JOIN context.action_requests q ON q.agent_id = a.agent_id
-    WHERE q.id = question AND a.action = 'delete_mail' AND a.allowed AND a.reason = 'test') = 1, 'who asked and why';
+  ASSERT NOT EXISTS (SELECT FROM context.action_requests WHERE id = question), 'answered question still visible';
+  ASSERT (SELECT count(*) FROM context.assistant_actions() a
+    WHERE a.agent_id = asking_agent AND a.action = 'delete_mail' AND a.allowed AND a.reason = 'test') = 1, 'who asked and why';
   PERFORM pg_temp.assistant(alice, 'app');
   SELECT * INTO STRICT answer FROM context.mail_delete_answer(question);
   ASSERT answer.mail_changes IS NOT DISTINCT FROM chosen, 'wrong order or lost kept mail';
