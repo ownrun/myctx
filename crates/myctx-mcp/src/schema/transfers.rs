@@ -11,28 +11,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::schema::access::sharing::CannotSeeOutput;
 
-/// Without `Debug`, because the description can be sensitive.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct CreateUploadLinkInput {
-    /// Attach to it. Sensitive if it is.
-    pub document_id: Option<String>,
-    /// New file only. Later reads need approval.
-    pub sensitive: Option<bool>,
-    pub space: Option<String>,
-    pub prefix: Option<String>,
-    /// The description of a new file.
-    pub text: Option<String>,
-    /// Without it, the file name.
-    pub title: Option<String>,
-    pub tags: Option<Vec<String>>,
-    pub starts_on: Option<String>,
-    pub ends_on: Option<String>,
-    pub search_aliases: Option<Vec<String>>,
-    /// Add a version (needs `expected_revision`). Change the `text` with `save_record`.
-    pub replace_file_id: Option<String>,
-    pub expected_revision: Option<i32>,
-    pub reason: String,
+/// The outer option says whether the client sent this field. A direct upload can
+/// include null for an unused field, but only omitted fields request a link.
+fn supplied<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(value).map(Some)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -44,11 +28,20 @@ pub(crate) struct UploadFileInput {
     pub sensitive: Option<bool>,
     pub space: Option<String>,
     pub prefix: Option<String>,
-    pub filename: String,
+    /// Required with contents. Omit for a link.
+    #[serde(default, deserialize_with = "supplied")]
+    #[schemars(!default)]
+    pub filename: Option<Option<String>>,
     /// UTF-8 text (or `content_base64`).
-    pub content_text: Option<String>,
-    pub content_base64: Option<String>,
-    pub mime_type: Option<String>,
+    #[serde(default, deserialize_with = "supplied")]
+    #[schemars(!default)]
+    pub content_text: Option<Option<String>>,
+    #[serde(default, deserialize_with = "supplied")]
+    #[schemars(!default)]
+    pub content_base64: Option<Option<String>>,
+    #[serde(default, deserialize_with = "supplied")]
+    #[schemars(!default)]
+    pub mime_type: Option<Option<String>>,
     /// The description. For a PDF or scan, what it says, so that a search finds it.
     pub text: Option<String>,
     /// Without it, `filename`.
@@ -66,30 +59,24 @@ pub(crate) struct UploadFileInput {
 impl fmt::Debug for UploadFileInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UploadFileInput")
-            .field("document_id", &self.document_id)
-            .field("sensitive", &self.sensitive)
-            .field("space", &self.space)
-            .field("prefix", &self.prefix)
-            .field("filename", &self.filename)
             .field(
                 "content_text_bytes",
-                &self.content_text.as_ref().map(String::len),
+                &self
+                    .content_text
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(String::len),
             )
             .field(
                 "content_base64_len",
-                &self.content_base64.as_ref().map(String::len),
+                &self
+                    .content_base64
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(String::len),
             )
-            .field("mime_type", &self.mime_type)
             .field("text_bytes", &self.text.as_ref().map(String::len))
-            .field("title", &self.title)
-            .field("tags", &self.tags)
-            .field("starts_on", &self.starts_on)
-            .field("ends_on", &self.ends_on)
-            .field("search_aliases", &self.search_aliases)
-            .field("replace_file_id", &self.replace_file_id)
-            .field("expected_revision", &self.expected_revision)
-            .field("reason", &self.reason)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -174,7 +161,7 @@ pub(crate) fn decode_upload_content(
                 return Err(ServiceError::tool(
                     ErrorCode::InvalidInput,
                     format!(
-                        "File content ({} bytes) exceeds direct upload limit of {max_bytes} bytes; call `create_upload_link` and stream to `raw_upload_url` instead.",
+                        "File content ({} bytes) exceeds direct upload limit of {max_bytes} bytes. Call `upload_file` without contents, `filename` or `mime_type`, then PUT to `raw_upload_url`.",
                         text.len()
                     ),
                 ));
@@ -194,7 +181,7 @@ pub(crate) fn decode_upload_content(
                 return Err(ServiceError::tool(
                     ErrorCode::InvalidInput,
                     format!(
-                        "`content_base64` ({} encoded bytes) exceeds direct upload limit of {max_bytes} bytes; call `create_upload_link` and stream to `raw_upload_url` instead.",
+                        "`content_base64` ({} encoded bytes) exceeds direct upload limit of {max_bytes} bytes. Call `upload_file` without contents, `filename` or `mime_type`, then PUT to `raw_upload_url`.",
                         cleaned.len()
                     ),
                 ));
@@ -223,7 +210,7 @@ pub(crate) fn decode_upload_content(
                 return Err(ServiceError::tool(
                     ErrorCode::InvalidInput,
                     format!(
-                        "Decoded file ({} bytes) exceeds direct upload limit of {max_bytes} bytes; call `create_upload_link` and stream to `raw_upload_url` instead.",
+                        "Decoded file ({} bytes) exceeds direct upload limit of {max_bytes} bytes. Call `upload_file` without contents, `filename` or `mime_type`, then PUT to `raw_upload_url`.",
                         decoded.len()
                     ),
                 ));

@@ -26,7 +26,7 @@ use crate::schema::records::manage::{ManageRecordAction, ManageRecordInput};
 use crate::schema::records::read::GetRecordInput;
 use crate::schema::records::save::SaveRecordInput;
 use crate::schema::search::{OrientInput, SearchInput};
-use crate::schema::transfers::{CreateUploadLinkInput, UploadFileInput};
+use crate::schema::transfers::UploadFileInput;
 
 fn test_file_options() -> FileOptions {
     FileOptions {
@@ -439,7 +439,11 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         .context("search must reject a token without a scope")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    let upload_link = |document_id: Option<String>| CreateUploadLinkInput {
+    let upload_link = |document_id: Option<String>| UploadFileInput {
+        filename: None,
+        content_text: None,
+        content_base64: None,
+        mime_type: None,
         document_id,
         sensitive: None,
         space: None,
@@ -454,15 +458,15 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         expected_revision: None,
         reason: "test".to_string(),
     };
-    let err = create_upload_link(&deps, &vault_read, upload_link(None))
+    let err = upload_file(&deps, &vault_read, upload_link(None))
         .await
         .err()
-        .context("create_upload_link must require vault:write")?;
+        .context("an upload link must require vault:write")?;
     assert_insufficient_scope(err, &["vault:read", "vault:write"])?;
 
     // Attaching also changes the document.
     let vault_rw = auth_with_scopes(&[AuthScope::VaultRead, AuthScope::VaultWrite])?;
-    let err = create_upload_link(
+    let err = upload_file(
         &deps,
         &vault_rw,
         upload_link(Some(Uuid::now_v7().to_string())),
@@ -476,23 +480,11 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )?;
 
     let upload = |replace_file_id: Option<String>, expected_revision| UploadFileInput {
-        document_id: None,
-        sensitive: None,
-        space: None,
-        prefix: None,
-        filename: "note.txt".to_string(),
-        content_text: Some("hi".to_string()),
-        content_base64: None,
-        mime_type: None,
-        text: None,
-        title: None,
-        tags: None,
-        starts_on: None,
-        ends_on: None,
-        search_aliases: None,
+        filename: Some(Some("note.txt".to_string())),
+        content_text: Some(Some("hi".to_string())),
         replace_file_id,
         expected_revision,
-        reason: "test".to_string(),
+        ..upload_link(None)
     };
     let err = upload_file(&deps, &vault_read, upload(None, None))
         .await

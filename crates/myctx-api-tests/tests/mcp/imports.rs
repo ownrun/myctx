@@ -491,7 +491,8 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
     let stored = async |connected_account: &str| -> Result<String> {
         let sql = format!(
             "SELECT jsonb_build_array(
-               (SELECT jsonb_agg(to_jsonb(p) - 'assistant_access' - 'changes_explained_at' - 'login_refused') FROM ingest.{connected_account}s p),
+               (SELECT jsonb_agg(to_jsonb(p) - 'assistant_access' - 'changes_explained_at'
+                     - 'requests_since' - 'account_changes_explained_at' - 'login_refused') FROM ingest.{connected_account}s p),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, part, place, updated_at)) FROM ingest.sync_places),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, external_key)) FROM ingest.email_triage),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, action, details) ORDER BY id) FROM ingest.audit_log),

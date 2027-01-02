@@ -82,6 +82,9 @@ impl Change {
             CallAction::Unlink => "Removed the link from",
             CallAction::ArchiveMail => return self.moved("Archived", "archive"),
             CallAction::UnarchiveMail => return self.moved("Moved back", "move back"),
+            CallAction::DeleteMail => {
+                return format!("{} to the trash", self.moved("Moved", "move"));
+            }
             CallAction::DraftMail => match self.mails.first().map(|mail| mail.state) {
                 Some(MailChangeState::Failed | MailChangeState::Unknown) => "Tried to save a draft",
                 // The details went with the account.
@@ -131,7 +134,10 @@ impl Change {
             | CallAction::Archive
             | CallAction::Restore
             | CallAction::Delete => None,
-            CallAction::ArchiveMail | CallAction::UnarchiveMail | CallAction::DraftMail => to("in"),
+            CallAction::ArchiveMail
+            | CallAction::UnarchiveMail
+            | CallAction::DraftMail
+            | CallAction::DeleteMail => to("in"),
         }
         .unwrap_or_default()
     }
@@ -354,6 +360,14 @@ mod tests {
             mail(MailChangeState::Unknown, true),
         );
         [
+            (
+                of(
+                    CallAction::DeleteMail,
+                    vec![mail(MailChangeState::Done, false)],
+                ),
+                "Moved 1 mail to the trash in Gmail",
+                None,
+            ),
             (
                 of(CallAction::ArchiveMail, Vec::new()),
                 "Archived mails in Gmail",

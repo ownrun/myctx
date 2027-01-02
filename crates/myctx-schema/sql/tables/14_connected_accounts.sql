@@ -23,6 +23,10 @@ CREATE TABLE ingest.connected_accounts (
   -- When the person saw that assistants can also change mails. Missing for an account from before that, until they open
   -- its page. For a new one the page for connecting says it.
   changes_explained_at timestamptz DEFAULT now(),
+  -- A request may use any revision since the last change of settings, login, owner or enabled flag.
+  requests_since timestamptz DEFAULT '-infinity' NOT NULL,
+  -- When the person saw that assistants may ask to move mails to the trash.
+  account_changes_explained_at timestamptz DEFAULT now(),
   -- Only a change of login lets the worker try again. A person can still ask for a sync.
   login_refused boolean DEFAULT false NOT NULL
 );

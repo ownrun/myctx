@@ -61,6 +61,8 @@ pub(crate) enum FolderUse {
     /// Trash, spam, drafts, and a folder that cannot have mails.
     LeftOut,
     Drafts,
+    /// A selectable folder that the server marks as trash.
+    Trash,
 }
 
 impl FolderUse {
@@ -96,8 +98,11 @@ pub(crate) async fn list_folders<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
         Response::MailboxData(MailboxDatum::List(folder)) => {
             let attributes = &folder.name_attributes;
             let drafts = attributes.contains(&NameAttribute::Drafts);
+            let trash = attributes.contains(&NameAttribute::Trash)
+                && !attributes.contains(&NameAttribute::NoSelect);
             let uses = attributes.iter().filter_map(FolderUse::of);
             let uses = uses.chain(drafts.then_some(FolderUse::Drafts));
+            let uses = uses.chain(trash.then_some(FolderUse::Trash));
             Some((folder.name.to_string(), uses.collect()))
         }
         _ => None,

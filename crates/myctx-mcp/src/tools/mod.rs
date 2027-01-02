@@ -33,7 +33,7 @@ pub(crate) use crate::tools::records::{
     get_record, manage_record, manage_record_links, save_record,
 };
 pub(crate) use crate::tools::search::search;
-pub(crate) use crate::tools::transfers::{create_upload_link, upload_file};
+pub(crate) use crate::tools::transfers::upload_file;
 
 /// All that the tools can use.
 #[derive(Clone)]

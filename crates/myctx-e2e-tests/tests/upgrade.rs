@@ -4,7 +4,7 @@
 //! In a file of its own, because Cargo runs these one after the other.
 
 use anyhow::Result;
-use myctx_e2e_tests::agent::{ALICE, Agent, BOB, upload};
+use myctx_e2e_tests::agent::{ALICE, Agent, BOB, put_file};
 use myctx_e2e_tests::console::{CONSOLE_URL, sign_in_to_console};
 use myctx_e2e_tests::key::Key;
 use myctx_e2e_tests::stack::{CONFIG, Settings, Stack, compose};
@@ -85,7 +85,9 @@ async fn save() -> Result<(Value, Value)> {
     let agent = Agent::connect(ALICE, &["vault:read", "vault:write"]).await?;
     let note = json!({"space": "alice", "title": "Boat", "body": NOTE, "reason": "test"});
     let note = agent.call("save_document", note).await?["id"].take();
-    let file = upload(&agent, &note, "boat.txt", FILE).await?;
+    let link = json!({"document_id": note, "reason": "test"});
+    let link = agent.call("create_upload_link", link).await?;
+    let file = put_file(&link, "boat.txt", FILE).await?;
 
     // An agent cannot do this.
     let console = sign_in_to_console(ALICE).await?;

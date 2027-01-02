@@ -263,6 +263,7 @@ pub enum CallAction {
     ArchiveMail,
     UnarchiveMail,
     DraftMail,
+    DeleteMail,
 }
 
 impl CallAction {

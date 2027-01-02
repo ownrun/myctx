@@ -32,16 +32,21 @@ const CONNECTED_ACCOUNT_QUOTA_LOCK: i64 = 0x6c63_7371;
 pub fn parse_connected_account_row(
     row: &sqlx::postgres::PgRow,
 ) -> Result<ConnectedAccountRecord<Value>, ServiceError> {
+    let kind = row.validated("kind")?;
+    let current = row.opt_timestamp("account_changes_explained_at").is_some();
     Ok(ConnectedAccountRecord {
         id: row.entity_uuid("id")?,
         owner_user_id: row.entity_uuid("owner_user_id")?,
         name: row.validated("name")?,
-        kind: row.validated("kind")?,
+        kind,
         settings: row.get("config"),
         login: row.sealed("login")?.into(),
         enabled: row.get("enabled"),
         assistant_access: row.validated("assistant_access")?,
-        changes_explained: row.opt_timestamp("changes_explained_at").is_some(),
+        changes_explained: match kind {
+            ConnectorKind::Imap => current && row.opt_timestamp("changes_explained_at").is_some(),
+            ConnectorKind::Paperless | ConnectorKind::Bitwarden => true,
+        },
         last_sync_at: row.opt_timestamp("last_sync_at"),
         last_success_at: row.opt_timestamp("last_success_at"),
         next_sync_at: row.opt_timestamp("next_sync_at"),
@@ -58,7 +63,7 @@ macro_rules! account_columns {
     () => {
         "id, owner_user_id, name, kind, config, \
          login, \
-         enabled, assistant_access, changes_explained_at, last_sync_at, last_success_at, next_sync_at, \
+         enabled, assistant_access, changes_explained_at, account_changes_explained_at, last_sync_at, last_success_at, next_sync_at, \
          last_sync_count, consecutive_errors, last_error, created_at, updated_at"
     };
 }

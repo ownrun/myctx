@@ -326,6 +326,13 @@ fn a_subject_of_a_mail_is_one_line(#[case] text: &str, #[case] expected: Option<
 }
 
 #[test]
-fn no_change_of_a_mail_asks_yet() {
-    assert!(MailAction::VARIANTS.iter().all(|one| !one.asks_first()));
+fn only_moving_mail_to_the_trash_needs_a_click() {
+    assert_eq!(
+        MailAction::VARIANTS
+            .iter()
+            .copied()
+            .filter(|action| action.asks_first())
+            .collect::<Vec<_>>(),
+        [MailAction::Delete]
+    );
 }

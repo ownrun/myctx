@@ -48,11 +48,11 @@ pub enum ErrorCode {
     ExternalKeyConflict,
     /// Something else is in the way, such as a name that is taken or a change by somebody else. The message says what.
     Conflict,
-    /// The person must allow it first. An assistant asks with `create_approval_link`.
+    /// The assistant needs the person's approval before it can go on.
     ApprovalRequired,
     /// The person must allow it, and then the server does it. An assistant gets the link with this error.
     PersonRequired,
-    /// The connected account is set to Ask or Deny for this assistant. With Ask it can ask with `manage_assistant`.
+    /// The assistant cannot do this with the connected account now. The message says what the person can do.
     AccountNotAllowed,
     /// The person said no, so the assistant cannot ask about the same for a day.
     RequestDenied,
@@ -72,7 +72,7 @@ pub enum ErrorCode {
 impl ErrorCode {
     pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
 
-    /// Lowercase `snake_case` wire slug emitted in Console HTTP error envelopes.
+    /// The error code in lowercase with underscores.
     pub fn slug(self) -> &'static str {
         self.into()
     }
