@@ -7,7 +7,7 @@ use myctx_embeddings::{
 };
 use myctx_search::options::EmbeddingMode;
 use myctx_types::EmbeddingProfile;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use url::Url;
 
 use crate::secrets::SecretSetting;
@@ -22,7 +22,18 @@ pub struct EmbeddingsConfig {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct RawEmbeddingsConfig {
     mode: EmbeddingMode,
+    #[serde(deserialize_with = "profiles_by_name")]
     profiles: BTreeMap<EmbeddingProfile, RawProvider>,
+}
+
+fn profiles_by_name<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<EmbeddingProfile, RawProvider>, D::Error> {
+    crate::entered::by_name(
+        deserializer,
+        "a table of profiles",
+        "two profiles have the same name after trimming whitespace",
+    )
 }
 
 impl RawEmbeddingsConfig {

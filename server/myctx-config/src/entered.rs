@@ -1,15 +1,72 @@
 //! How a text or an address gets from the file into its type. No error shows what was entered: it can be a secret in the
 //! wrong line.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 use std::marker::PhantomData;
 
 use myctx_types::is_loopback_url;
-use serde::de::{Error as _, IntoDeserializer, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Error as _, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use url::Url;
+
+/// Check each name before its settings. Two different spellings can become the same key.
+pub(crate) fn by_name<'de, D, K, V>(
+    deserializer: D,
+    expected: &'static str,
+    duplicate: &'static str,
+) -> Result<BTreeMap<K, V>, D::Error>
+where
+    D: Deserializer<'de>,
+    K: Deserialize<'de> + Ord,
+    V: Deserialize<'de>,
+{
+    struct Named<K, V> {
+        entries: BTreeMap<K, V>,
+        expected: &'static str,
+        duplicate: &'static str,
+    }
+
+    impl<'de, K: Deserialize<'de> + Ord, V: Deserialize<'de>> Visitor<'de> for Named<K, V> {
+        type Value = BTreeMap<K, V>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.expected)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Self::Value, A::Error> {
+            std::iter::from_fn(|| {
+                let name = map.next_key_seed(&self).transpose()?;
+                Some(name.and_then(|name| {
+                    self.entries.insert(name, map.next_value()?);
+                    Ok(())
+                }))
+            })
+            .collect::<Result<(), _>>()?;
+            Ok(self.entries)
+        }
+    }
+
+    // Refuse a duplicate while we still have the place of the second name.
+    impl<'de, K: Deserialize<'de> + Ord, V> DeserializeSeed<'de> for &Named<K, V> {
+        type Value = K;
+
+        fn deserialize<D: Deserializer<'de>>(self, key: D) -> Result<K, D::Error> {
+            let name = K::deserialize(key)?;
+            if self.entries.contains_key(&name) {
+                return Err(D::Error::custom(self.duplicate));
+            }
+            Ok(name)
+        }
+    }
+
+    deserializer.deserialize_map(Named {
+        entries: BTreeMap::new(),
+        expected,
+        duplicate,
+    })
+}
 
 /// Why an address is refused. The texts end with a full stop, because `nutype` puts another sentence after them.
 #[derive(Debug, thiserror::Error)]

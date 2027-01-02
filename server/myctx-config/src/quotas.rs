@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Username;
 
@@ -30,7 +30,18 @@ pub struct QuotasConfig {
     pub period: QuotaPeriod,
     pub server: QuotaLimits,
     pub per_user: QuotaLimits,
+    #[serde(deserialize_with = "users_by_name")]
     pub users: BTreeMap<Username, QuotaLimits>,
+}
+
+fn users_by_name<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<Username, QuotaLimits>, D::Error> {
+    crate::entered::by_name(
+        deserializer,
+        "a table of users",
+        "two users have the same name after trimming whitespace",
+    )
 }
 
 impl QuotasConfig {

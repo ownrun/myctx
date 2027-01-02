@@ -943,6 +943,70 @@ required_scopes = ["context:read"]
     )
 }
 
+#[rstest]
+#[case::user("alice", "' alice'")]
+#[case::user_trimmed_first("' alice'", "alice")]
+fn repeated_quota_user_points_to_the_second_name(
+    #[case] first: &str,
+    #[case] second: &str,
+) -> Result<()> {
+    let settings = format!(
+        "[quotas.users.{first}]\ndocuments = 0\n[quotas.users.{second}]\ndocuments = 200\n{}",
+        base_toml("")
+    );
+    let error = parse_toml::<RawConfig>(&settings)
+        .err()
+        .context("one quota replaced another")?;
+    assert_eq!(
+        format!("{error:#}"),
+        "line 3, column 15: quotas.users, entry 2: two users have the same name after trimming whitespace"
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case::profile("default", "' default'")]
+#[case::profile_trimmed_first("' default'", "default")]
+fn repeated_profile_points_to_the_second_name(
+    #[case] first: &str,
+    #[case] second: &str,
+) -> Result<()> {
+    let settings = format!(
+        "[embeddings.profiles.{first}]\nprovider='bge-m3'\nhost='novita'\ntoken='DEMO-token'\n\
+         [embeddings.profiles.{second}]\nprovider='bge-m3'\nhost='ovhcloud'\ntoken='DEMO-other'\n{}",
+        base_toml("")
+    );
+    let error = parse_toml::<RawConfig>(&settings)
+        .err()
+        .context("one profile replaced another")?;
+    assert_eq!(
+        format!("{error:#}"),
+        "line 5, column 22: embeddings.profiles, entry 2: two profiles have the same name after trimming whitespace"
+    );
+    Ok(())
+}
+
+#[test]
+fn distinct_users_and_profiles_keep_their_settings_after_trimming() -> Result<()> {
+    let settings = base_toml(
+        "[quotas.users.' alice ']\ndocuments = 0\n[quotas.users.bob]\ndocuments = 200\n\
+         [embeddings.profiles.' default ']\nprovider='bge-m3'\nhost='novita'\ntoken='DEMO-token'\n\
+         [embeddings.profiles.other]\nprovider='bge-m3'\nhost='ovhcloud'\ntoken='DEMO-other'",
+    );
+    let config = Config::from_toml_and_secrets(&settings, RuntimeSecrets::default())?;
+    assert_eq!(
+        config.quotas.users[&Username::try_new("alice")?].documents,
+        Some(0)
+    );
+    assert_eq!(
+        config.quotas.users[&Username::try_new("bob")?].documents,
+        Some(200)
+    );
+    assert_eq!(config.embeddings.profiles["default"].name(), "novita");
+    assert_eq!(config.embeddings.profiles["other"].name(), "ovhcloud");
+    Ok(())
+}
+
 /// Each of these stores is encrypted and has a private key.
 fn store_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
     let mut secrets = RuntimeSecrets::default();

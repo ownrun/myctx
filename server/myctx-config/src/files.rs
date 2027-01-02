@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -15,7 +14,6 @@ use myctx_types::{
     GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
 };
 use nutype::nutype;
-use serde::de::{DeserializeSeed, Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use url::Url;
 
@@ -376,47 +374,12 @@ impl RawStoreConfig {
 fn stores_by_name<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<BTreeMap<StoreName, RawStoreConfig>>, D::Error> {
-    struct Stores;
-
-    impl<'de> Visitor<'de> for Stores {
-        type Value = BTreeMap<StoreName, RawStoreConfig>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a table of stores")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut stores = BTreeMap::new();
-            std::iter::from_fn(|| {
-                let name = map.next_key_seed(NewName(&stores)).transpose()?;
-                Some(name.and_then(|name| {
-                    stores.insert(name, map.next_value()?);
-                    Ok(())
-                }))
-            })
-            .collect::<Result<(), _>>()?;
-            Ok(stores)
-        }
-    }
-
-    // Refuse a duplicate while we still have the place of the second name.
-    struct NewName<'a>(&'a BTreeMap<StoreName, RawStoreConfig>);
-
-    impl<'de> DeserializeSeed<'de> for NewName<'_> {
-        type Value = StoreName;
-
-        fn deserialize<D: Deserializer<'de>>(self, key: D) -> Result<StoreName, D::Error> {
-            let name = StoreName::deserialize(key)?;
-            if self.0.contains_key(&name) {
-                return Err(D::Error::custom(
-                    "two stores have the same name, because capital letters do not count",
-                ));
-            }
-            Ok(name)
-        }
-    }
-
-    deserializer.deserialize_map(Stores).map(Some)
+    crate::entered::by_name(
+        deserializer,
+        "a table of stores",
+        "two stores have the same name, because capital letters do not count",
+    )
+    .map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]
