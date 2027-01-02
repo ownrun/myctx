@@ -60,12 +60,10 @@ pub struct RecoverBlobArgs {
 }
 
 pub async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
-    let blob_id = BlobId::parse(&args.blob_id)
-        .map_err(|e| anyhow::anyhow!("invalid --blob-id {:?}: {e}", args.blob_id))?;
+    let blob_id = BlobId::parse(&args.blob_id).context("invalid --blob-id")?;
 
     let info = if let Some(ref raw_store) = args.store {
-        let store_name = StoreName::parse_strict(raw_store)
-            .map_err(|e| anyhow::anyhow!("invalid --store {raw_store:?}: {e}"))?;
+        let store_name = StoreName::parse_strict(raw_store).context("invalid --store")?;
         let mut bundle =
             Config::load_encrypted_store_for_cli(&store_name, args.identity.is_none())?;
         let options = RecoverBlobFromStoreOptions {
@@ -93,8 +91,7 @@ pub async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
         let input_path = args
             .input
             .context("--input is required in offline recover-blob mode")?;
-        let store_id = StoreId::parse(&raw_store_id)
-            .map_err(|e| anyhow::anyhow!("invalid --store-id {raw_store_id:?}: {e}"))?;
+        let store_id = StoreId::parse(&raw_store_id).context("invalid --store-id")?;
 
         if args.commitment.is_none() {
             tracing::warn!(

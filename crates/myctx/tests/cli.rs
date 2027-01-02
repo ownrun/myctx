@@ -167,6 +167,55 @@ recipients = ["{recipient}"]
     Ok(())
 }
 
+/// Somebody may paste a secret in place of a name, an ID or the path of a key file.
+#[rstest]
+#[case::keys("keys --store DEMO-key drain-uploads --all-gens", "invalid --store")]
+#[case::migrate_from("migrate-blobs --from DEMO-key --to local", "invalid --from")]
+#[case::migrate_to("migrate-blobs --from local --to DEMO-key", "invalid --to")]
+#[case::recover_blob(
+    "recover-blob --store local --blob-id DEMO-key --output out",
+    "invalid --blob-id"
+)]
+#[case::recover_store(
+    "recover-blob --store DEMO-key --blob-id 0190f000-0000-7000-8000-000000000001 --output out",
+    "invalid --store"
+)]
+#[case::recover_store_id(
+    "recover-blob --gen-file key --identity key --input in --store-id DEMO-key --blob-id 0190f000-0000-7000-8000-000000000001 --output out",
+    "invalid --store-id"
+)]
+#[case::verify("verify-blobs --store DEMO-key", "invalid --store")]
+#[case::gc("gc --store DEMO-key", "invalid --store")]
+#[case::gc_blobs("gc-blobs --store DEMO-key", "invalid --store")]
+#[case::identity(
+    "recover-blob --gen-file key --identity DEMO-key --input in --store-id 0190f000-0000-7000-8000-000000000002 --blob-id 0190f000-0000-7000-8000-000000000001 --output out",
+    "cannot use the file in --identity"
+)]
+#[case::restore_key(
+    "db key test --restore-key-file DEMO-key",
+    "cannot use the file in --restore-key-file"
+)]
+fn an_invalid_argument_is_named_but_not_shown(
+    #[case] command: &str,
+    #[case] reason: &str,
+) -> Result<()> {
+    let dir = TestTempDir::new("cli-invalid-argument")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env(
+            "MYCTX_DATABASE_URL",
+            "postgresql://myctx_owner@127.0.0.1:1/context",
+        )
+        .current_dir(dir.path())
+        .args(command.split(' '))
+        .output()?;
+    let shown = format!("{output:?}");
+    assert!(!output.status.success(), "{shown}");
+    assert!(shown.contains(reason), "{shown}");
+    assert!(!shown.contains("DEMO"), "{shown}");
+    Ok(())
+}
+
 /// Somebody may take `MYCTX_DATABASE_URL_FILE` for the address itself.
 #[test]
 fn an_address_in_place_of_its_file_is_not_shown() -> Result<()> {

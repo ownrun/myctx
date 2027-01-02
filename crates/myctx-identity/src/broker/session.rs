@@ -99,13 +99,16 @@ impl WebSessionUser {
 
     /// Returns `true` when the session's `authenticated_at` is within `fresh_auth_ttl`.
     pub fn is_fresh(&self, fresh_auth_ttl: Duration) -> bool {
-        Timestamp::now() <= self.fresh_auth_until(fresh_auth_ttl)
+        self.fresh_auth_until(fresh_auth_ttl)
+            .inspect_err(
+                |err| tracing::error!(error = %err, "cannot calculate how long sign-in is fresh"),
+            )
+            .is_ok_and(|until| Timestamp::now() <= until)
     }
 
     /// Timestamp until which this session satisfies fresh-auth checks for sensitive mutations.
-    pub fn fresh_auth_until(&self, fresh_auth_ttl: Duration) -> Timestamp {
-        let ttl = SignedDuration::try_from(fresh_auth_ttl).unwrap_or(SignedDuration::MAX);
-        self.authenticated_at + ttl
+    pub fn fresh_auth_until(&self, fresh_auth_ttl: Duration) -> Result<Timestamp, jiff::Error> {
+        self.authenticated_at.checked_add(fresh_auth_ttl)
     }
 }
 
@@ -315,9 +318,11 @@ impl OAuthState {
 
         // Debounced 5-minute sliding extension (NEVER touches authenticated_at or eligibility_checked_at).
         if now.duration_since(session.last_seen_at) >= SESSION_SLIDING_DEBOUNCE {
-            let idle_ttl =
-                SignedDuration::try_from(self.sessions.idle_ttl).unwrap_or(SignedDuration::MAX);
-            if let Err(err) = touch_web_session(&self.pools, session.id, now, now + idle_ttl).await
+            let idle_expires_at = now.checked_add(self.sessions.idle_ttl).map_err(|err| {
+                tracing::error!(error = %err, "cannot calculate the idle session expiry");
+                ConsoleSessionError::Unavailable
+            })?;
+            if let Err(err) = touch_web_session(&self.pools, session.id, now, idle_expires_at).await
             {
                 tracing::warn!(
                     error = %format!("{:#}", anyhow::Error::from(err)),
@@ -456,10 +461,8 @@ impl OAuthState {
 mod tests {
     use super::*;
 
-    #[test]
-    fn no_text_shows_the_token_against_forged_requests() -> Result<()> {
-        let now = Timestamp::now();
-        let session = WebSessionUser {
+    fn signed_in(authenticated_at: Timestamp) -> Result<WebSessionUser> {
+        Ok(WebSessionUser {
             session_id: SessionUuid::now_v7(),
             user_id: UserId::from_non_nil(uuid::Uuid::now_v7())?,
             db_role: DbRole::parse("alice")?,
@@ -467,8 +470,25 @@ mod tests {
             provider_id: None,
             oidc_issuer: StoredOidcIssuer::try_new("https://auth.example.com")?,
             csrf_token: CsrfToken::from_request("secret").context("a token")?,
-            authenticated_at: now,
-        };
+            authenticated_at,
+        })
+    }
+
+    #[test]
+    fn an_expiry_outside_the_range_does_not_count_as_fresh() -> Result<()> {
+        let ttl = Duration::from_secs(1);
+        let session = signed_in(Timestamp::MAX.checked_sub(ttl)?)?;
+        assert_eq!(session.fresh_auth_until(ttl)?, Timestamp::MAX);
+        assert!(session.is_fresh(ttl));
+        let too_long = ttl + Duration::from_nanos(1);
+        assert!(session.fresh_auth_until(too_long).is_err());
+        assert!(!session.is_fresh(too_long));
+        Ok(())
+    }
+
+    #[test]
+    fn no_text_shows_the_token_against_forged_requests() -> Result<()> {
+        let session = signed_in(Timestamp::now())?;
         let text = format!("{session:?}");
         assert!(!text.contains("secret"), "{text}");
         Ok(())

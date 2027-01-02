@@ -547,7 +547,7 @@ Some changes matter so much that an assistant only starts them, and no approval 
 - **Losing something:** leaving a record or circle, stepping down as an owner, removing a member of a circle, and taking a record that the person does not own out of a circle.
 - **Deleting** a record or an earlier version of it. It goes to the [trash](#trash).
 
-It does the opposite at once: it can stop sharing something sensitive, and let somebody edit it who can read it already. An assistant that tries one of the changes above gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
+An assistant can stop sharing something sensitive or raise an existing share from read to write at once. Access through a circle does not count as a direct share. An assistant that tries one of the changes above gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
 
 In the same way an assistant can ask for another level or other limits of its own, at every level, and for [one secret of a password manager](#use-passwords). For everything else about assistants, logs, sign-ins, the trash and the settings of connected accounts that only the person can change, it has only the addresses of the pages, and the person sees or does it there. `orient` gives them to every assistant, and `get_record` gives the one of the log of a sensitive record that the person owns. They say nothing about what is there.
 
@@ -702,7 +702,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
 | `manage_record_access`, also `move` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
 | `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page, but cannot get an account. To ask for an account, it needs `context:read` |
-| `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
+| `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | [`search`](tools.md#search) in `mail` and `connected_files`, `get_connected_item` | `context:read`, and the account set to [Allow](#use-connected-accounts) |
 | `search_passwords`, `get_password` | `context:read`, and the account set to [Allow](#use-connected-accounts). For `get_password` also a click and the phone |
 | [`import_connected_items`](tools.md#import_connected_items) | `context:write`, and the account set to Allow. Attachments that it may not add are left out and named |
@@ -748,7 +748,7 @@ An upload in several parts belongs to one person. For each part, only the server
 
 ### 7.2 Connected mailboxes and Paperless servers
 
-A connected account belongs to one person and cannot be shared. Row rules let only that person find it, and an assistant only if the account is [set to Allow](#use-connected-accounts) for it. Of the others, a function gives an assistant the name, kind and setting. Only the person in the console adds, changes or deletes one. An assistant can start a sync, and the server then saves its result for the person. The same rules cover the dismissed messages, which an assistant can change too. It does not see how far the sync is in each mailbox. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
+A connected account belongs to one person and cannot be shared. Row rules let only that person find it, and an assistant only if the account is [set to Allow](#use-connected-accounts) for it. Of the others, a function gives an assistant the name, kind and setting. Only the person in the console adds, changes or deletes one. An assistant can start a sync, and the server then saves its result for the person. The same rules cover the dismissed messages, which an assistant can change too. It does not see how far the sync is in each mailbox. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it or whose assistant did. PostgreSQL takes that person from the request. The server saves the link and its audit entry in one transaction. A link to change an existing account carries only its ID. Password managers have no setup links.
 
 An import that you or an assistant start uses the caller's own scopes, levels and limits, so the rules for records apply. It can save to any space where the person can write. New replies are added to a saved mail thread only if everyone who can read it can also read the chosen space. Only the server checks that.
 
@@ -783,7 +783,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 
 **Semantic search** covers only people and circles that an operator has enrolled, and never records tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching.
 
-- A mail sync uses its own scopes. An assistant that starts one with `manage_connected_account` therefore needs the level Edit and the scopes for what the sync creates: `context:write`, and `vault:write` if the connected account saves attachments. The server asks for both before it starts, and the sync itself does not check them again.
+- A mail sync uses its own scopes. An assistant that starts one with `manage_connected_account` therefore needs the level Edit and the scopes for what the sync creates: `context:write`, and `vault:write` if the connected account saves attachments. The server checks before claiming the account and again with the settings it will use. The sync then runs for the owner.
 - Background work has no assistant, so assistant limits do not apply to it. The server labels it, and PostgreSQL trusts the label.
 - `myctx gc` and the daily job use `myctx_runtime`. A live claim permits bounded purges, search maintenance and a complete list of stored addresses. The runtime login has `MAINTAIN` on application tables. The request role cannot do this work.
 
@@ -818,7 +818,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 - For a change by an assistant, the entry also says which assistant it was, what it did, in which call, and if the person allowed it with a click. No server role can read these columns. `context.assistant_actions` gives them only to the person whose assistant it is, and only in the console. Everybody else gets an empty list.
 - These entries have no title and no text. The list looks up the title when the person opens it, and leaves it out if they can neither find the record nor see it in the trash. The reason for a save comes from its version, as long as that is kept.
 - Entries about moved mails have no record and stay. Those about a record stay until it is removed for good. Then one is left, which says that it was removed, and it names no assistant.
-- Opening a sensitive record in the console is recorded, once per version in 10 minutes. So is every read with an approval, also of an ordinary record. Opening an ordinary record in another way is not recorded in the database.
+- Opening a sensitive record in the console is recorded, once per version in 10 minutes. So is every read with an approval, also of an ordinary record. If an assistant can read a text only with an approval, changing parts of it counts as a read too, also if the change is then refused. Opening an ordinary record in another way is not recorded in the database.
 - The owners of a sensitive record see the latest reads in the console: who, which version, when, and whether it was the console or an assistant, by its default name. The name that a person gave the assistant stays private. An assistant that the person has forgotten appears without a name.
 - A sign-in, a sign-out, and the end of a session in the console or by the sign-in provider only happen together with their entry in `mcp.auth_audit_log`. If it cannot be written, they fail. A new account, an accepted invite and a linked or unlinked identity have an entry in `context.audit_log` in the same way, and may lack the second one in `mcp.auth_audit_log`.
 - Each person who becomes a joint owner has an entry. The creator's own share and the link to the home circle do not.

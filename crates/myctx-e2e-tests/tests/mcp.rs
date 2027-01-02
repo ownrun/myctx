@@ -115,6 +115,36 @@ async fn an_uploaded_file_can_be_searched_and_downloaded(
 
 #[rstest]
 #[tokio::test]
+async fn an_agent_can_send_and_replace_a_small_file(#[future] stack: Result<Stack>) -> Result<()> {
+    let _stack = stack.await?;
+    let agent = Agent::connect(ALICE, &["vault:read", "vault:write"]).await?;
+    let incomplete = json!({"filename": "list.txt", "reason": "test"});
+    assert_eq!(
+        agent.call_refused("upload_file", incomplete).await?,
+        "INVALID_INPUT"
+    );
+    let first = json!({"filename": "list.txt", "content_text": "Rope", "reason": "test"});
+    let saved = agent.call("upload_file", first).await?;
+    let file = &saved["id"];
+    assert_eq!(download(&agent, file).await?, "Rope");
+
+    let next = json!({
+        "filename": "list.txt", "content_text": "Rope and twine", "reason": "test",
+        "replace_file_id": file, "expected_revision": saved["revision"]
+    });
+    let replaced = agent.call("upload_file", next.clone()).await?;
+    assert_eq!(replaced["id"], *file);
+    assert_eq!(replaced["version"], 2);
+    assert_eq!(
+        agent.call_refused("upload_file", next).await?,
+        "VERSION_CONFLICT"
+    );
+    assert_eq!(download(&agent, file).await?, "Rope and twine");
+    Ok(())
+}
+
+#[rstest]
+#[tokio::test]
 async fn a_file_on_a_shared_document_stays_private_until_it_is_shared_too(
     #[future] stack: Result<Stack>,
 ) -> Result<()> {
@@ -158,6 +188,31 @@ async fn nobody_else_gets_in(
         request = request.bearer_auth(token);
     }
     assert_eq!(request.send().await?.status(), expected);
+    Ok(())
+}
+
+#[rstest]
+#[tokio::test]
+async fn an_agent_edits_two_pieces_of_the_revision_it_read(
+    #[future] stack: Result<Stack>,
+) -> Result<()> {
+    let _stack = stack.await?;
+    let agent = Agent::connect(ALICE, &[]).await?;
+    let id = save(&agent, "Packing", "Tent, stove, torch, map").await?;
+    let read = async || agent.call("get_record", json!({"id": id})).await;
+    let before = read().await?;
+    let change = json!({
+        "id": id, "expected_revision": before["revision"],
+        "edits": [{"old_text": "torch", "new_text": "lamp"}, {"old_text": "Tent, ", "new_text": ""}],
+        "reason": "Pack a lamp and leave the tent at home"
+    });
+    let saved = agent.call("save_record", change.clone()).await?;
+    assert_eq!(saved["version"], 2);
+    let repeated = agent.call_refused("save_record", change).await?;
+    assert_eq!(repeated, "VERSION_CONFLICT");
+    let after = read().await?;
+    assert_eq!(after["text"], "stove, lamp, map");
+    assert_eq!(after["revision"], saved["revision"]);
     Ok(())
 }
 

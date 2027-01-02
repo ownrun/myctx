@@ -1,5 +1,7 @@
 //! What do the tests of encrypted stores share?
 //!
+//! Never knows: Which records use a stored file or who can read them.
+//!
 //! The tests inside `myctx-s3` can use only the fake S3 server, and those inside `myctx-blobs` also the connection and the
 //! login. The other helpers have types of the crate under test, and its tests are compiled with a second, different copy
 //! of them. The tests in the `tests/` of `myctx-blobs` can use everything.

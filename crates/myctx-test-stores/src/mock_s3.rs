@@ -59,6 +59,7 @@ struct MockS3Inner {
     recorded_parts: HashMap<(String, u32), Vec<Vec<u8>>>,
     next_upload_part_delay: Option<Duration>,
     next_answer_delay: Option<Duration>,
+    before_answer: Option<Box<dyn FnOnce() + Send>>,
     request_count: usize,
     ignore_range_return_200: bool,
     reject_conditional_put: bool,
@@ -333,6 +334,11 @@ impl MockS3Server {
         self.state.inner().next_upload_part_delay = Some(delay);
     }
 
+    /// Signal a change after the store has acted, before the client gets its next answer.
+    pub fn before_next_answer(&self, signal: impl FnOnce() + Send + 'static) {
+        self.state.inner().before_answer = Some(Box::new(signal));
+    }
+
     /// Hold back the next answer, of any request.
     pub fn delay_next_answer(&self, delay: Duration) {
         self.state.inner().next_answer_delay = Some(delay);
@@ -351,6 +357,10 @@ impl MockS3Server {
 }
 
 async fn change_response(State(state): State<MockS3State>, mut response: Response) -> Response {
+    let signal = state.inner().before_answer.take();
+    if let Some(signal) = signal {
+        signal();
+    }
     let delay = state.inner().next_answer_delay.take();
     if let Some(delay) = delay {
         tokio::time::sleep(delay).await;

@@ -700,6 +700,16 @@ BEGIN
 END;
 $$;
 
+-- Take the locks of save_record early and check the same, for a caller that first reads the text it changes. The
+-- approval is locked after these and before the counter for stored bytes, so this must not take the counter.
+CREATE FUNCTION context.lock_to_edit(p_id uuid, p_revision integer) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM context._lock_for_edit(p_id, p_revision);
+  PERFORM FROM context.record_versions WHERE record_id = p_id AND replaced_at IS NULL FOR NO KEY UPDATE;
+END;
+$$;
+
 -- Lock records that an owner wants to make sensitive or ordinary. An assistant can only make them sensitive, if it
 -- may change them without asking. The revisions are those that the caller saw.
 CREATE FUNCTION context._lock_to_convert(p_ids uuid[], p_revisions integer[], p_sensitive boolean) RETURNS void
@@ -791,5 +801,5 @@ GRANT EXECUTE ON FUNCTION context.add_record(
   text, text, text, text, text[], text, boolean, timestamptz, timestamptz, text, text[], text, text, text,
   uuid, uuid, uuid, bytea
 ), context.save_record(uuid, integer, timestamptz, timestamptz, text, text, text[], text, text[], bytea),
-context.texts_to_convert(uuid[], integer[], boolean),
+context.lock_to_edit(uuid, integer), context.texts_to_convert(uuid[], integer[], boolean),
 context.set_sensitive(uuid, integer, boolean, uuid[], integer[], uuid[], text[], bytea[]) TO myctx_request;

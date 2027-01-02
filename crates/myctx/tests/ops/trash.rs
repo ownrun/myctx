@@ -2,6 +2,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
@@ -9,8 +10,8 @@ use myctx_test_basics::TestTempDir;
 use myctx_test_database::{begin_role_tx, isolated};
 use sqlx::Executor as _;
 
-use super::cli::cli_with;
-use super::worker::{add_file, server_config, while_running};
+use crate::cli::cli_with;
+use crate::worker::{add_file, server_config, while_running};
 
 /// The samples that PostgreSQL keeps of the columns, for its plans.
 const SAMPLED: &str =
@@ -149,7 +150,7 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
         assert!(second.contains("0 records and 0 earlier versions"), "{second}");
         assert_eq!(disk(), [true, false, true, false, true]);
 
-        // As a service, it runs at once, waits for the next day and stops when asked.
+        // The worker empties the trash, schedules the next run and stops when asked.
         let mut tx = begin_role_tx(&db.admin, "myctx_request", mom).await?;
         sqlx::query(
             "SELECT context.delete_now(record_id, purge_at) FROM context.my_trash() WHERE record_id = $1",
@@ -162,9 +163,32 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
             dir.path(),
             &runtime,
             &["worker"],
-            "daily clean-up finished",
-            async |_| {
-                let done:bool=sqlx::query_scalar("SELECT last_success IS NOT NULL AND due>now() FROM mcp.maintenance").fetch_one(&db.admin).await?;
+            "myctx worker started",
+            async |log| {
+                // Upload expiry can hold the first maintenance claim. Allow one minute for
+                // the daily job to try again, in addition to the usual minute for the work.
+                tokio::time::timeout(Duration::from_secs(120), async {
+                    loop {
+                        let output = fs::read_to_string(log)?;
+                        if output.contains("daily clean-up failed") {
+                            anyhow::bail!("daily clean-up failed");
+                        }
+                        if output.contains("daily clean-up finished") {
+                            return anyhow::Ok(());
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                })
+                .await
+                .context("the worker did not finish daily clean-up")??;
+                let done: bool = sqlx::query_scalar(
+                    "SELECT last_success IS NOT NULL AND due > now()
+                        AND NOT EXISTS (SELECT FROM context.records WHERE id = $1)
+                     FROM mcp.maintenance",
+                )
+                .bind(waiting)
+                .fetch_one(&db.admin)
+                .await?;
                 assert!(done);
                 Ok(())
             },

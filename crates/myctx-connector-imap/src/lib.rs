@@ -4,7 +4,8 @@
 //!
 //! The system is a mailbox. The caller gives the settings and the login of one mailbox, the private hosts that it may
 //! call and the last message it saw. It gets messages, and the documents that they become.
-//! `moves` also moves messages to the archive and back, and `drafts` saves drafts. Everything else only reads.
+//! `moves` moves mail to the archive and back or to the trash. The caller must get approval for trash first.
+//! `drafts` saves drafts. Everything else only reads.
 //!
 //! It uses the network through `myctx-net-guard`, but no files. It logs what the answer to the caller cannot say, such as a
 //! mail that it left out, or a connection that broke during a move. No log has the text of a mail.
@@ -32,7 +33,7 @@ mod settings;
 pub use client::{ImapTransport, LiveImapTransport};
 pub use connector::MailConnector;
 pub use connector::drafts::PreparedDraft;
-pub use connector::moves::{MailToFind, MailToMove, Moved, PlannedMove};
+pub use connector::moves::{MailToFind, MailToMove, Moved, PlannedMove, TrashCheck};
 pub use connector::news::{FIND_NEW_TIMEOUT, Found, NewItem, News};
 pub use connector::thread::{Thread, ThreadMessage};
 pub use conversation::FoundConversation;

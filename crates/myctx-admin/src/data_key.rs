@@ -79,19 +79,39 @@ pub struct OldKeyArg {
 }
 
 impl OldKeyArg {
-    fn open(&self, sealed: &SealedKey) -> Result<OpenedKey> {
-        let read = |path: &Path| -> Result<AgeIdentities> {
-            let text = read_secret_file(path).context("cannot read the old key file")?;
-            Ok(AgeIdentities::parse(&text, ClassicalKeys::Refused)?)
+    fn read(&self) -> Result<OldKey> {
+        let read = |path: &Path, option: &str| {
+            read_secret_file(path)
+                .map_err(anyhow::Error::from)
+                .and_then(|text| Ok(AgeIdentities::parse(&text, ClassicalKeys::Refused)?))
+                .with_context(|| format!("cannot use the file in {option}"))
         };
         if let Some(path) = &self.restore_key_file {
-            return Ok(sealed.open_with_restore_key(&read(path)?)?);
+            return Ok(OldKey::Restore(read(path, "--restore-key-file")?));
         }
         let file = self
             .old_main_key_file
             .as_deref()
             .context("use --old-main-key-file or --restore-key-file to open the old sealed key")?;
-        Ok(sealed.open(&read(file)?)?)
+        Ok(OldKey::Main(read(file, "--old-main-key-file")?))
+    }
+
+    fn open(&self, sealed: &SealedKey) -> Result<OpenedKey> {
+        self.read()?.open(sealed)
+    }
+}
+
+enum OldKey {
+    Main(AgeIdentities),
+    Restore(AgeIdentities),
+}
+
+impl OldKey {
+    fn open(&self, sealed: &SealedKey) -> Result<OpenedKey> {
+        match self {
+            Self::Main(key) => Ok(sealed.open(key)?),
+            Self::Restore(key) => Ok(sealed.open_with_restore_key(key)?),
+        }
     }
 }
 
@@ -281,6 +301,7 @@ pub(crate) async fn key_for_upgrade(
 }
 
 async fn open_legacy(old: &OldKeyArg) -> Result<OpenedKey> {
+    let old = old.read()?;
     // Export must also work before the upgrade, when the current version check would fail.
     let pool = connect(&resolve_owner_database_url()?).await?;
     let sealed = sealed_key(&pool).await?.context("no old sealed key")?;
@@ -483,6 +504,12 @@ async fn replace_data_key(connectors: &Connectors) -> Result<()> {
         "Encrypted again: {} texts, {} logins, {} uploads and {} moved mails. Upload and download links ended.",
         done.texts, done.logins, done.uploads, done.mail_changes
     );
+    if done.mail_lists > 0 {
+        println!(
+            "Mail lists encrypted again: {}. Open requests to move mails to the trash ended.",
+            done.mail_lists
+        );
+    }
     println!("Keep only the new key in server.database_key, prove its copy and make a new backup.");
     Ok(())
 }

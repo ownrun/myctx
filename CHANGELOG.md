@@ -24,6 +24,7 @@
   Assistants get the same codes in capital letters.
 - **If a sync that somebody asked for fails, the answer now says what is wrong.** Before, the API of the console answered with status 502 once the sync had started, and assistants got `INTERNAL_ERROR`. For example, it is now `conflict` if another sync of the account still runs, and `connected_account_failed` if the mail server did not do it. What the mail server answered is in the last error of the account.
 - **A search in a connected account takes up to 500 characters in the console too, and 500 for the sender.** Before, the console took 200 for both, and assistants 254 for the sender.
+- A filtered Paperless list now looks up tags added during a search. You can also list and open a shared document when you can see only some of its tags. Only the visible tags are shown.
 - **The console API rejects a nonempty `attachment_indices` list with `save_files: false`.** Before, it saved the named files. To save those files, omit `save_files` or set it to `true`. To save none, send `save_files: false` without the list or with an empty list. Assistants can now send an empty list with `false` too.
 - An error of the API of the console now has a `code` in more cases, such as if something is not found, not valid or in the way, or the server is busy.
 - **If the server is busy while you open a file, its versions or its links, it says so, and you can try again.** Before, it said that the document or file does not exist. Somebody without access still hears that it does not exist. The download link for programs works the same way.
@@ -54,6 +55,7 @@
 - **The server no longer starts if `config.toml` has groups in `allowed_groups` together with `registration = "anyone"`.** The two say the opposite. Before, everybody could get an account, and the groups had no effect. Write `registration = "group"` to let in only these groups, or remove `allowed_groups`. With `"invite_only"` the groups have no effect either, and the server now warns about it.
 - **`registration = "anyone"` is now refused for personal Microsoft accounts too,** if `issuer` has the address with their tenant ID, which starts with `9188040d`. Before, everybody with such an account could get an account on your server. Write `registration = "invite_only"` or `"group"`. Google, Apple and GitHub were already refused.
 - **`myctx local-qualify` now refuses a `config.toml` that everybody on the machine can read if it has the keys of an S3 store, and old variables,** as `myctx s3-qualify` and `myctx keys` do. Give the file mode 0640, or remove the variable. Before, it went on.
+- **The server refuses an `auth.sessions.absolute_ttl` that puts the end of a session beyond the last date it can represent.** Before, the server started but sign-in could fail. Set a shorter duration, for example `30d`.
 - Errors about a repeated sign-in provider ID or issuer, an invalid entry in `allowed_groups` or an invalid sign-in scope in `config.toml` now name the entry in the list without repeating its text. This keeps a secret pasted into the wrong line out of these errors.
 - **If a script of yours reads the JSON of `myctx keys rewrap`, change four names in it.** `object_key` is now `location`, `old_etag` is `old_version`, `new_etag` is `new_version`, and `envelope_bytes` is `key_file_bytes`. For a store in S3, `location` is the whole address, such as `s3://bucket/prefix/keys/gen-1.age`, and before it was without the bucket. Our own backup script does not read it.
 - **If the port of the server is already in use, `myctx serve --with-worker` no longer starts its background jobs first.** Before, they were cut off at once, and a mailbox could then wait up to six minutes for its next sync.
@@ -70,6 +72,7 @@
 - `myctx embeddings check` no longer needs the database.
 - **If the server cannot read the answer of a mail server, no text of a mail gets into its log or the last error of the account any more.** They only say which command failed.
 - **If a mail server breaks the connection or gives no usable answer during the sign-in, you are no longer asked to check the login.** The console and assistants now say that the server could not be reached.
+- **When a mail server refuses a login during sync, automatic sync stops for that mailbox.** [Change the login in Settings](docs/using.md#import) to resume. You can still ask for a sync. A timeout only delays the next try.
 - **"Load more" no longer tries an account again that just refused its login.** Before, each click sent the wrong password again, and some providers lock an account after a few.
 - **A text that begins with `@` in a login of a password manager no longer counts as a website,** because it is more likely a password or a name. Assistants see the websites of a login. A list that is already saved keeps such an entry until somebody updates it.
 - **In the console, enter one mailbox folder per line.** A comma is now part of a folder name. Before, saving the mailbox could split a folder name at a comma. The console also keeps both `Archive` and `archive`. Only the folder name `INBOX` ignores differences in case. If an earlier save split a name or dropped a folder, open the mailbox under **Settings > Connected accounts**, remove the wrong parts and enter each missing folder on its own line.
@@ -101,7 +104,7 @@
 - **A sign-out also ends the session if your groups have to be checked again.** Before, it only removed the cookie, and had no entry in the log.
 - **If the main key is missing, the setup says so and makes no new one** while the database has a key. See [what to do](docs/operations/secrets.md#main-key-is-missing).
 - **A file now has the same versions as a document.** Every saved change of its name, description, tags, dates or contents makes a version. Going back to a version brings all of them back, and the console shows what each version changed. A version with the same contents stores, reads and embeds nothing again. See [replace or restore a file](docs/using.md#replace-or-restore-a-file).
-- **A new file takes a title, description, tags, dates and search aliases right away**, in the console, in `upload_file` and in `create_upload_link`. The description can be long and have several lines, as it could when you edited it.
+- **A new file takes a title, description, tags, dates and search aliases right away**, in the console and in `upload_file`, also with a link. The description can be long and have several lines, as it could when you edited it.
 - **Files count in the limits like documents.** `documents` in `[quotas]` counts both, and `content_bytes` also counts the names and descriptions of files. The same contents in several versions of a file count only once in `file_bytes`, so going back to an earlier version needs no more of `file_bytes`. The name and description that are current then count in `content_bytes`. [Check your limits](#upgrade-from-v020) before you upgrade.
 - Replacing a file with the same contents and the same type changes nothing, and makes no version.
 - **If you take a person or a circle out of semantic search, the worker stops sending a long text at the next request.** Before, up to seven more requests with parts of this text could still go to the encoder. The same happened if you ended this only for files, or moved a file to a space without it.
@@ -110,6 +113,7 @@
 - **Search aliases stay when the title or text changes**, until somebody saves others. Before, they were lost without a word. So a word that you took out of the text can still find the record: change the aliases too if it should not.
 - **An archived file opens for everybody who has access to it, as an archived document does.** Before, people who got access after it was archived could not see it. If it is sensitive and would open for somebody new through a circle, the upgrade stops sharing it with that circle. [List these files](#upgrade-from-v020) before you upgrade.
 - **Archived files stay on their documents**, with a badge, and a file still shows its archived documents. Before, they disappeared there. With the filter **Archived**, search now also finds a file by the text of its pages. **Shared with me** now leaves out what is archived. The list of what a person or circle can open still has it.
+- **You can create a document in the console.** Choose **New** in **All records** to write in your personal space. With **Edit** on a document you can set, change or clear its external key.
 - **The `external_key` of a document stays taken while it is archived, and after it was moved to another space.** A save with it is refused, and names the document if you can still find it. Before, it started a second document without a word. Deleting the document frees the key.
 - **What you restore from the trash comes back as it was.** If it was archived, it is archived again. Before, it was in use.
 - **You can change or end the shares of an archived document or file in the console**, and mark it as sensitive or ordinary, without a restore. Only moving it and sharing it with somebody new need one. An assistant can no longer add or remove links that start from an archived record. Before, the console refused all of this, and an assistant could do it.
@@ -135,6 +139,7 @@
 - If an assistant enters a number or a list outside of a limit, such as 21 records for one approval, the error says what it entered.
 - **What assistants did**, a new page under **Assistants**, lists what your assistants changed, why, and if you allowed it. If one of them archived several records at once, one click restores them. Changes from before the upgrade are not in the list. See [what assistants did](docs/sharing.md#what-assistants-did).
 - An assistant can go back to an earlier version of a document or file that it may edit. For something sensitive that needs an approval to edit it.
+- **An assistant can change parts of a long text without sending all of it again.** With [`save_record`](docs/tools.md#save_record) it sends a list of `edits`, each with a piece in `old_text` and its replacement in `new_text`. Each piece must occur once. The changes succeed or fail together.
 - It sees photos of up to 4 MB, and the names of people beside their usernames. For a PDF or scan without text, it offers to save what it says, so that you can find it.
 - An assistant can list the versions of a document or file, also of something sensitive that you allowed it to read, and page through long lists. It also sees the search aliases, so that it can keep them, and gets a link to the page in the console.
 - When an assistant shares a document or moves it to a circle, it hears which attached files the new readers cannot see, and which ones only you can share. When you limited it to a selection, it says so instead of asking you to sign in again.
@@ -473,6 +478,7 @@ Everything here is about apps that call the MCP tools, and about saved prompts. 
 | `search_documents`, `search_files` | `search`. `kind` is `document` or `file` |
 | `get_document`, `get_file` | `get_record` |
 | `save_document` | `save_record` |
+| `create_upload_link` | [`upload_file`](docs/tools.md#upload_file) without `filename`, `mime_type`, `content_text` or `content_base64`. The old name is refused |
 | `manage_document` | `manage_record`. For `move_space` see below |
 | `manage_document_access` | `manage_record_access` |
 | `manage_document_links` | `manage_record_links` |
@@ -545,6 +551,12 @@ New are the tools `manage_assistant`, `search_passwords` and `get_password`, the
 - To move something needs `context:read`, `sharing:write` and the write scope of each record.
 - **New errors:** a change that only the person can allow fails with `PERSON_REQUIRED`, a link and a `request_id`. After the person answered, the same call with `request_id` returns the result and changes nothing. Without a `request_id`, the person does it on the linked page, and the call is not repeated. After a denial the error is `REQUEST_DENIED`, and with too many open links `TOO_MANY_REQUESTS`. For something archived it is `RECORD_ARCHIVED` instead of `DOCUMENT_ARCHIVED`. For an account that is not [set to **Allow**](docs/permissions.md#use-connected-accounts) for the assistant it is `ACCOUNT_NOT_ALLOWED`, and `manage_assistant` can ask for one that is set to **Ask**, with `use_account`. `orient` lists all accounts with their setting in `access`. `search` has a group with the state `not_allowed` for such an account, and `search_passwords` names it in `not_searched`.
 - `get_password` takes `account_id`, `item_id` and `key` from `search_passwords`, and a `reason`. After the person allowed it, the same call with `request_id` returns the secret, but only once.
+
+### Rust callers of `myctx-types`
+
+For document writes, replace `Tag::normalize_list` with `Tag::normalize_document_tags`. If you need your own limit on submitted tags, check the count before calling `Tag::merge_list`, which counts only distinct names after normalization.
+
+The list `INLINE_PREVIEW_MIMES` and the function `default_extension_for_mime` are private now. Use `is_inline_preview_allowed` to check a type and `sanitize_filename("", mime)` for a fallback attachment name.
 
 ## v0.2.0
 

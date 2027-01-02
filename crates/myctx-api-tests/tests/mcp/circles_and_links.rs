@@ -442,7 +442,7 @@ pub async fn circles_and_acls(
     let acl_ul = env
         .tool_ok(
             alice_jwt,
-            "create_upload_link",
+            "upload_file",
             json!({ "document_id": acl_document_id, "reason": "attach acl scan" }),
         )
         .await?;
@@ -579,7 +579,7 @@ pub async fn circles_and_acls(
     .await?;
     env.tool_err(
         bob_jwt,
-        "create_upload_link",
+        "upload_file",
         json!({ "reason": "test", "document_id": acl_document_id }),
         "WRITE_ACCESS_DENIED",
     )
@@ -658,7 +658,7 @@ pub async fn circles_and_acls(
     let bob_minted_ul = env
         .tool_ok(
             bob_jwt,
-            "create_upload_link",
+            "upload_file",
             json!({ "document_id": acl_document_id, "reason": "minted while write" }),
         )
         .await?;
@@ -985,6 +985,8 @@ pub async fn mcp_uploads(
                 "document_id": up_document_id,
                 "filename": "notes.txt",
                 "content_text": text_payload,
+                "content_base64": null,
+                "mime_type": null,
                 "text": "Direct UTF-8 notes",
                 "reason": "attach text notes via upload_file"
             }),
@@ -1017,6 +1019,7 @@ pub async fn mcp_uploads(
                 "document_id": up_document_id,
                 "filename": "scan-v1.pdf",
                 "content_base64": B64_STD.encode(pdf_v1_bytes),
+                "content_text": null,
                 "text": "Initial PDF scan",
                 "reason": "attach pdf v1 via upload_file"
             }),
@@ -1088,6 +1091,44 @@ pub async fn mcp_uploads(
     // 11.3 `upload_file` rejection cases - ALL must leave zero new blobs on disk!
     let blobs_before_rejects = count_disk_blobs(&env.blob_dir);
 
+    // Only omitted contents can request a link. An incomplete direct upload must not mint one.
+    let links = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM mcp.file_links")
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await
+    };
+    let before = links().await?;
+    let retired = env
+        .tool_err(
+            alice_jwt,
+            "create_upload_link",
+            json!({"reason": "test"}),
+            "INVALID_INPUT",
+        )
+        .await?;
+    assert!(json_str(&retired["error"], "message")?.contains("`upload_file`"));
+    for args in [
+        json!({"filename": null}),
+        json!({"filename": null, "content_text": "missing name"}),
+        json!({"mime_type": null}),
+        json!({"content_text": null}),
+        json!({"content_base64": null}),
+        json!({"filename": "note.txt", "content_text": null, "content_base64": null}),
+        json!({"filename": "note.txt"}),
+        json!({"filename": "note.txt", "mime_type": "text/plain"}),
+        json!({"content_base64": "YQ=="}),
+        json!({"mime_type": "text/plain"}),
+        json!({"content_text": "no filename"}),
+        json!({"filename": "note.txt", "content_text": ""}),
+        json!({"filename": "note.txt", "content_base64": "  "}),
+        json!({"filename": "note.txt", "content_base64": "!"}),
+        json!({"filename": "note.txt", "content_text": "a", "content_base64": "YQ=="}),
+    ] {
+        let mut args = args;
+        args["reason"] = json!("test");
+        env.tool_err(alice_jwt, "upload_file", args, "INVALID_INPUT")
+            .await?;
+    }
     let oversized_err = env
         .tool_err(
             alice_jwt,
@@ -1101,11 +1142,14 @@ pub async fn mcp_uploads(
             "INVALID_INPUT",
         )
         .await?;
+    let hint = json_str(&oversized_err["error"], "message")?;
     assert!(
-        json_str(&oversized_err["error"], "message")?.contains("create_upload_link"),
-        "oversized upload_file error must suggest create_upload_link, got {oversized_err}"
+        hint.contains("`upload_file`") && hint.contains("`raw_upload_url`"),
+        "{hint}"
     );
+    assert!(!hint.contains("create_upload_link"), "{hint}");
 
+    assert_eq!(links().await?, before);
     env.tool_err(
         alice_jwt,
         "upload_file",
@@ -1195,7 +1239,7 @@ pub async fn mcp_uploads(
     let raw_ul_link = env
         .tool_ok(
             alice_jwt,
-            "create_upload_link",
+            "upload_file",
             json!({
                 "document_id": up_document_id,
                 "text": "Default desc",
@@ -1296,7 +1340,7 @@ pub async fn mcp_uploads(
     let bob_raw_link = env
         .tool_ok(
             bob_jwt,
-            "create_upload_link",
+            "upload_file",
             json!({ "document_id": up_document_id, "reason": "bob mints link before demotion" }),
         )
         .await?;

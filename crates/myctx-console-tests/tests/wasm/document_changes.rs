@@ -24,7 +24,7 @@ use myctx_types::{
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
-use super::document_access::{
+use crate::document_access::{
     CODES, DOC, POLICY, attached, files, has_focus, hold, insurance, open_document, serve_document,
     shown_with,
 };
@@ -62,6 +62,9 @@ async fn accept_patches(
                         if let Some(ends_on) = change.ends_on {
                             doc.ends_on = ends_on;
                         }
+                        if let Some(key) = change.external_key {
+                            doc.external_key = key.map(myctx_types::ExternalKey::into_inner);
+                        }
                         if change.search_aliases.is_some() {
                             doc.search_aliases = change.search_aliases;
                         }
@@ -83,6 +86,33 @@ async fn accept_patches(
 }
 
 #[tokio::test]
+async fn a_document_key_can_be_changed_and_cleared_on_the_revision_shown() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.external_key = Some("insurance".into());
+    open_document(&env, &page, &doc, "reader").await?;
+    let sent = accept_patches(&page, &doc).await?;
+    let key = page.get_by_label(NameMatch::exact("External key"));
+    button(&page, "Edit").click().await?;
+    assert_eq!(key.input_value().await?, "insurance");
+    key.fill(" policy ").await?;
+    button(&page, "Done").click().await?;
+    button(&page, "Edit").click().await?;
+    assert_eq!(key.input_value().await?, "policy");
+    key.fill("").await?;
+    button(&page, "Done").click().await?;
+    button(&page, "Edit").wait_for().await?;
+    let sent = sent.lock().await.clone();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[0]["expected_revision"], doc.revision);
+    assert_eq!(sent[0]["external_key"], "policy");
+    assert_eq!(sent[1]["expected_revision"], doc.revision + 1);
+    assert_eq!(sent[1].get("external_key"), Some(&Value::Null));
+    page.close().await
+}
+
+#[tokio::test]
 async fn other_words_to_find_a_document_by_can_be_changed() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
@@ -99,6 +129,7 @@ async fn other_words_to_find_a_document_by_can_be_changed() -> Result<()> {
     let sent = sent.lock().await.clone();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["search_aliases"], json!(["flat", "washington, dc"]));
+    assert!(sent[0].get("external_key").is_none());
     assert!(sent[0]["title"].is_null(), "{sent:?}");
     page.close().await
 }

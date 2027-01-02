@@ -29,6 +29,14 @@ Ask the second agent to check myctx again. It should now say yes and cite the up
 
 If two agents with write access try to edit the same version, the second must reread the note before retrying.
 
+<a name="write-in-console"></a>
+
+### 1.1 Write a document in the console
+
+In the console, open **All records** and choose **New**. Enter a title and text, choose **Mark as sensitive** if needed and click **Create document**. It starts in your personal space, even when you were looking at a circle.
+
+If your assistant saves to the same document by key, open **Edit** and enter an **External key** such as `journal`. Clear the field to remove your keys for the document. If it shows an import key, clearing it removes that key too. Save the empty field before switching from an import key to your own key.
+
 <a name="share"></a>
 <a name="links"></a>
 <a name="4-split-scope-vault-hygiene-and-sharing"></a>
@@ -73,6 +81,8 @@ Earlier versions that v0.2.0 or an older release saved do not know their tags an
 <a name="import"></a>
 
 **From email or Paperless-ngx**, first [check that connected accounts are on](operations.md#enable-imap-or-paperless-ngx). Open **Settings > Connected accounts > Add connected account** or ask your assistant for a single-use setup link. Keep credentials out of chat. Your assistants can search and import there at once, and [move mails to the archive of a mailbox and back, and save drafts there](permissions.md#move-mails), unless you choose [**Ask** or **Deny**](sharing.md#agent-access) for the account. Check the destination space. Paperless can supply searchable text even when you keep the PDF in Paperless. New replies are added to an already imported thread only when everyone who can read that document can also read the destination you chose. The import must also include every message the document already holds. Otherwise nothing changes and you can import the new messages one at a time.
+
+If the mail server refuses your login during a sync, myctx stops automatic sync for that mailbox. Open **Settings > Connected accounts** and change the username or password. Saving the same login or turning the account off and on leaves automatic sync paused. You can still ask for a sync. If the server times out, myctx tries again later.
 
 <a name="password-manager"></a>
 

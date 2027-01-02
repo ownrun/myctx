@@ -797,11 +797,11 @@ pub async fn an_assistant_cannot_tell(env: &TestServer) -> Result<()> {
             json!({ "replace_file_id": "ID", "expected_revision": 1, "filename": "a.txt", "content_text": "a", "reason": "test" }),
         ),
         (
-            "create_upload_link",
+            "upload_file",
             json!({ "document_id": "ID", "reason": "test" }),
         ),
         (
-            "create_upload_link",
+            "upload_file",
             json!({ "replace_file_id": "ID", "expected_revision": 1, "reason": "test" }),
         ),
         (

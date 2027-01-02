@@ -32,14 +32,15 @@ code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}
 <body>
 <div class="card">
 <h1>Attach File</h1>
-<p class="meta">Protected upload link &middot; Expires in ~{{REMAINING_MINS}} min<br>Max {{MAX_LABEL}} ({{FORMAT_HINT}})</p>
+<p class="meta">Protected upload link &middot; Expires in ~{{REMAINING_MINS}} min<br>Max {{MAX_LABEL}} ({{MAX_BYTES}} bytes)</p>
 {{PLACE_NOTICE}}
 <form id="upload-form" method="POST" action="/u/{{ESCAPED_TOK}}" enctype="multipart/form-data">
 <!-- First, so the server can refuse it before the file arrives. -->
 <label for="desc-input"{{DESCRIPTION_ATTR}}>Description (optional)</label>
 <input id="desc-input" type="text" name="description" value="" placeholder="e.g. Bio page scan"{{DESCRIPTION_ATTR}}>
 <label for="file-input">File</label>
-<input id="file-input" type="file" name="file"{{ACCEPT_ATTR}} required>
+<p id="file-formats" class="meta"><strong>{{FORMATS}}</strong><br>{{FORMAT_HINT}}</p>
+<input id="file-input" type="file" name="file" aria-describedby="file-formats"{{ACCEPT_ATTR}} required>
 <div id="client-err" class="err"></div>
 <button id="submit-btn" type="submit">Upload File</button>
 <div id="mp-panel" class="mp-panel">

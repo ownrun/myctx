@@ -121,6 +121,21 @@ async fn a_text_of_a_million_characters() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_part_of_a_long_text() -> Result<()> {
+    with_server(async |env| saving::a_part_of_a_long_text(env).await).await
+}
+
+#[tokio::test]
+async fn a_part_of_a_sensitive_text() -> Result<()> {
+    with_server(async |env| saving::a_part_of_a_sensitive_text(env).await).await
+}
+
+#[tokio::test]
+async fn a_part_of_a_sensitive_file_description() -> Result<()> {
+    with_server(async |env| saving::a_part_of_a_sensitive_file_description(env).await).await
+}
+
+#[tokio::test]
 async fn saving_sensitive_records() -> Result<()> {
     with_server(async |env| saving::sensitive_records_need_an_approval(env).await).await
 }
@@ -181,6 +196,11 @@ async fn removing_an_import_key() -> Result<()> {
 #[tokio::test]
 async fn a_key_removed_during_a_save() -> Result<()> {
     with_server(async |env| saving::a_key_removed_during_a_save(env).await).await
+}
+
+#[tokio::test]
+async fn console_creates_documents() -> Result<()> {
+    with_server(async |env| saving::console_creates_documents(env).await).await
 }
 
 #[tokio::test]
@@ -390,6 +410,11 @@ async fn sync_goes_on_where_it_stopped() -> Result<()> {
 #[tokio::test]
 async fn a_failed_sync_points_to_the_last_error() -> Result<()> {
     with_server(async |env| imports::a_failed_sync_points_to_the_last_error(env).await).await
+}
+
+#[tokio::test]
+async fn a_refused_login_stops_only_automatic_sync() -> Result<()> {
+    with_server(async |env| imports::a_refused_login_stops_only_automatic_sync(env).await).await
 }
 
 #[tokio::test]

@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use jiff::Timestamp;
 use myctx_secret::SecretText;
 use myctx_types::{
     AuthScope, EffectiveScopes, OidcIssuer, OidcProviderId, ProviderRegistrationMode,
@@ -723,8 +724,14 @@ fn validate_and_build_external_as(
     })
 }
 
-fn validate_sessions_config(sessions: SessionsConfig) -> Result<SessionsConfig> {
+fn validate_sessions_config(sessions: SessionsConfig, now: Timestamp) -> Result<SessionsConfig> {
     let absolute_ttl = sessions.absolute_ttl.into_inner();
+    anyhow::ensure!(
+        now.checked_add(absolute_ttl).is_ok(),
+        "auth.sessions.absolute_ttl of {} would end a session after {}. Choose a shorter duration.",
+        readable(&absolute_ttl),
+        Timestamp::MAX
+    );
     [
         ("idle_ttl", sessions.idle_ttl.into_inner()),
         ("fresh_auth_ttl", sessions.fresh_auth_ttl.into_inner()),
@@ -797,7 +804,7 @@ pub(crate) fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
         })?;
 
     let external_as = validate_and_build_external_as(raw.external_as, &providers)?;
-    let sessions = validate_sessions_config(raw.sessions)?;
+    let sessions = validate_sessions_config(raw.sessions, Timestamp::now())?;
 
     Ok(AuthConfig {
         providers,
@@ -811,8 +818,29 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::fixtures::texts;
+    use crate::fixtures::{base_toml, texts};
     use crate::{Config, RuntimeSecrets};
+
+    #[test]
+    fn a_session_must_have_a_representable_expiry() -> Result<()> {
+        let sessions = SessionsConfig::default();
+        let latest = Timestamp::MAX.checked_sub(sessions.absolute_ttl.into_inner())?;
+        validate_sessions_config(sessions, latest)?;
+        let later = latest.checked_add(Duration::from_nanos(1))?;
+        assert!(validate_sessions_config(sessions, later).is_err());
+
+        let file = base_toml("[auth.sessions]\nabsolute_ttl = \"3000000d\"");
+        let err = Config::from_toml_and_secrets(&file, RuntimeSecrets::default())
+            .err()
+            .context("accepted an expiry outside the range of timestamps")?;
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("auth.sessions.absolute_ttl of 3000000d"),
+            "{message}"
+        );
+        assert!(message.contains(&Timestamp::MAX.to_string()), "{message}");
+        Ok(())
+    }
 
     #[test]
     fn registration_external_as_scopes_and_sessions_fail_closed() -> Result<()> {

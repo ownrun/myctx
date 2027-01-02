@@ -97,8 +97,8 @@ pub fn recover_blob_from_file(
 ) -> Result<EncryptedFileInfo> {
     refuse_existing(&opts.output_path)?;
 
-    let key_meta = fs::metadata(&opts.key_file)
-        .with_context(|| format!("failed to stat key file {}", opts.key_file.display()))?;
+    // Without the path, because somebody may have pasted a key.
+    let key_meta = fs::metadata(&opts.key_file).context("cannot use the generation key file")?;
     if key_meta.len() as usize > MAX_KEY_FILE_BYTES {
         anyhow::bail!(
             "key file {} exceeds maximum size of {MAX_KEY_FILE_BYTES} bytes",

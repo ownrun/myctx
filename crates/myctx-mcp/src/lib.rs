@@ -8,8 +8,9 @@
 //!   what happens outside of MCP. Only two have no noun: `orient` has the summary of the session, and `search` looks in
 //!   several places.
 //! - The old name of a tool, action or input goes to `old_names.rs`, so that a call with it is refused and says the new one.
-//! - A schema is flat, with primitive fields and inline enums. It describes results and safe defaults. If a limit is a
-//!   setting, no text has its value. A tool that needs a setting is only there when it is set.
+//! - A schema is flat, with primitive fields and inline enums. Only `edits` of `save_record` is a list of objects, because
+//!   each old piece must stay with its new one. A schema describes results and safe defaults. If a limit is a setting, no
+//!   text has its value. A tool that needs a setting is only there when it is set.
 //! - Documents and files are equal, and an attachment is only a link. An action takes one flat list of `ids`, and all of
 //!   them change or none.
 //! - `expected_revision` is required to save a record by ID, to replace a file and to go back to a version. No other
@@ -61,7 +62,7 @@ use crate::schema::records::manage::ManageRecordInput;
 use crate::schema::records::read::GetRecordInput;
 use crate::schema::records::save::SaveRecordInput;
 use crate::schema::search::{OrientInput, SearchInput};
-use crate::schema::transfers::{CreateUploadLinkInput, UploadFileInput};
+use crate::schema::transfers::UploadFileInput;
 pub use crate::tools::ToolDeps;
 
 #[derive(Debug, Serialize)]
@@ -143,7 +144,7 @@ Writing:
 
 Access, Files & Connected accounts:
 - Use `manage_circle`/`manage_record_access` only if asked. Attached files are not shared with their document (`files_left_out`). Confirm before `move`.
-- Files: `get_record` with `file_as`, `upload_file` (small), `create_upload_link` (`raw_upload_url` PUT, or `upload_url` for a phone). Attach with `manage_record_links`.
+- Files: `get_record` with `file_as`, `upload_file` (omit contents for `raw_upload_url` PUT or `upload_url` for a phone). Attach with `manage_record_links`.
 - Connected accounts (IMAP + Paperless): `search`, `get_connected_item`, `import_connected_items`, `manage_mail`, `save_mail_draft`, `manage_connected_account` (never ask for passwords).";
 
 fn shorten_schema(value: &mut serde_json::Value) {
@@ -351,30 +352,8 @@ impl MyctxMcpServer {
     }
 
     #[tool(
-        name = "create_upload_link",
-        description = "Create a short-lived link for files above the direct-upload limit: `upload_url` (browser form) or `raw_upload_url` (HTTP PUT). Then find the file with `search`.",
-        annotations(
-            title = "Create Upload Link",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = false,
-            open_world_hint = false
-        )
-    )]
-    async fn create_upload_link(
-        &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<CreateUploadLinkInput>,
-    ) -> Result<CallToolResult, McpError> {
-        self.dispatch(&parts, |auth| {
-            tools::create_upload_link(&self.deps, auth, input)
-        })
-        .await
-    }
-
-    #[tool(
         name = "upload_file",
-        description = "Store a small text or base64 file as a new file, or as a new version with `replace_file_id`. Tell the user who `cannot_see` it.",
+        description = "Store small text or base64 with `filename`. Omit contents, `filename` and `mime_type` for a short-lived link (`upload_url` form or `raw_upload_url` PUT). Then find it with `search`. Use `replace_file_id` for a new version. Say who `cannot_see` it.",
         annotations(
             title = "Upload File",
             read_only_hint = false,
@@ -772,7 +751,7 @@ mod tests {
         assert!(SERVER_INSTRUCTIONS.contains("expected_revision"));
         assert!(SERVER_INSTRUCTIONS.contains("manage_record"));
         assert!(SERVER_INSTRUCTIONS.contains("before `move`"));
-        assert!(SERVER_INSTRUCTIONS.contains("create_upload_link"));
+        assert!(!SERVER_INSTRUCTIONS.contains("create_upload_link"));
         assert!(SERVER_INSTRUCTIONS.contains("upload_file"));
         assert!(SERVER_INSTRUCTIONS.contains("raw_upload_url"));
         assert!(SERVER_INSTRUCTIONS.contains("file_as"));
@@ -794,12 +773,11 @@ mod tests {
     {
         let router = MyctxMcpServer::tools();
         let tools = router.list_all();
-        assert_eq!(tools.len(), 19);
+        assert_eq!(tools.len(), 18);
 
         let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         names.sort_unstable();
         let mut expected = vec![
-            "create_upload_link",
             "get_record",
             "create_approval_link",
             "get_connected_item",
@@ -833,6 +811,7 @@ mod tests {
             .collect();
         per_tool.sort_by_key(|(_, sz)| std::cmp::Reverse(*sz));
         let serialized_bytes = serde_json::to_string(&tools)?.len();
+        println!("tools/list uses {serialized_bytes} bytes. Sizes by tool {per_tool:?}");
         assert!(
             serialized_bytes < 19_500,
             "serialized tools/list JSON must stay < 19,500 bytes (actual: {serialized_bytes} bytes; breakdown: {per_tool:?})"
@@ -920,7 +899,6 @@ mod tests {
 
         [
             "save_record",
-            "create_upload_link",
             "upload_file",
             "create_approval_link",
             "manage_record_links",
@@ -1036,7 +1014,7 @@ mod tests {
         Ok(())
     }
 
-    /// docs/tools.md has a section for each tool, with a table of its arguments. It has no table for a tool that goes away.
+    /// docs/tools.md has a section for each tool, with a table of its arguments.
     #[test]
     fn the_guide_has_every_tool_with_its_arguments() -> anyhow::Result<()> {
         let guide = include_str!("../../../docs/tools.md");
@@ -1051,9 +1029,6 @@ mod tests {
                 let section = section.split("\n#").next().unwrap_or_default();
                 let section = section.trim_start();
                 assert!(!section.starts_with("**Planned.**"), "{name} is built");
-                if section.starts_with("**Goes away.**") {
-                    return Ok(());
-                }
                 let schema = &tool.input_schema;
                 let needed = schema.get("required").and_then(Value::as_array);
                 let needed: Vec<_> = needed
@@ -1184,7 +1159,7 @@ mod tests {
         let deps = deps_with(&pools, blobs.clone());
         let server = MyctxMcpServer::new(deps.clone());
         let legacy = server.tool_list(None, None)?;
-        assert_eq!(legacy.tools.len(), 12);
+        assert_eq!(legacy.tools.len(), 11);
         assert_eq!((legacy.ttl_ms, legacy.cache_scope), (None, None));
         let current = server.tool_list(None, Some(ProtocolVersion::V_2026_07_28))?;
         assert_eq!(current.tools, legacy.tools);
@@ -1195,7 +1170,7 @@ mod tests {
         assert!(server.tool_list(Some(&request), None).is_err());
 
         let server_all = MyctxMcpServer::new(with_accounts(deps, pools, blobs));
-        assert_eq!(server_all.tool_router.list_all().len(), 19);
+        assert_eq!(server_all.tool_router.list_all().len(), 18);
 
         let info = server.get_info();
         assert_eq!(info.server_info.name, "myctx-mcp");

@@ -6,7 +6,7 @@ DO $$
 DECLARE
   owner uuid := context.resolve_user_id('sync_owner');
   other uuid := context.resolve_user_id('sync_disabled');
-  account record; late uuid; early uuid; first record; second record;
+  account record; refused uuid; late uuid; early uuid; first record; second record;
 BEGIN
   -- What a claim without an account must not find.
   FOR account IN SELECT * FROM (VALUES
@@ -20,9 +20,15 @@ BEGIN
       VALUES (account.owner_id,account.name,account.kind,account.config::jsonb,account.enabled,account.next_at,
         decode('02' || repeat('00', 48), 'hex'));
   END LOOP;
+  INSERT INTO ingest.connected_accounts(owner_user_id,name,kind,config,login,login_refused)
+    VALUES (owner,'Refused','imap','{}',decode('02' || repeat('00', 48), 'hex'),true)
+    RETURNING id INTO refused;
   UPDATE context.users SET enabled = false WHERE id = other;
   SET LOCAL ROLE myctx_runtime;
   ASSERT NOT EXISTS (SELECT FROM ingest.claim_sync(60)), 'nothing is due';
+  SELECT * INTO first FROM ingest.claim_sync(60, refused);
+  ASSERT first.connected_account_id = refused, 'a refused login still allows sync on request';
+  PERFORM ingest.release_sync(first.ticket);
   RESET ROLE;
 
   INSERT INTO ingest.connected_accounts(owner_user_id,name,kind,config,next_sync_at,login)

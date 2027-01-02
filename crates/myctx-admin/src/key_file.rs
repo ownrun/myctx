@@ -14,7 +14,8 @@ pub(crate) fn read_identities(
     read_secret_file(file)
         .map_err(anyhow::Error::from)
         .and_then(|text| Ok(AgeIdentities::parse(&text, classical_keys)?))
-        .with_context(|| format!("cannot use {option} {}", file.display()))
+        // Without the path, because somebody may have pasted the key itself.
+        .with_context(|| format!("cannot use the file in {option}"))
 }
 
 /// Takes the private keys of a store that came from the environment, for a command that also has `--identity`.

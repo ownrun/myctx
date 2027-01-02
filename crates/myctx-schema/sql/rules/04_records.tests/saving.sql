@@ -53,19 +53,29 @@ BEGIN
     IF got::boolean <> attempt.allowed THEN problems := problems || format(E'\n%s: %s', attempt, got); END IF;
   END LOOP;
 
-  -- Who can save.
+  -- Who can save, or take the locks for it before.
   FOR attempt IN SELECT * FROM (VALUES
     ('w_mom', 'console:full', doc, true), ('w_dad', 'console:full', hers, true), ('w_dad', 'context:read,context:write', hers, true),
     ('w_dad', 'context:read', hers, false), ('w_dad', 'console:full', doc, false), ('w_lee', 'console:full', hers, false)
-  ) c (person, scopes, id, allowed) LOOP
+  ) c (person, scopes, id, allowed), (VALUES ('save'), ('lock')) w (what) LOOP
     PERFORM set_config('myctx.user_id', context.resolve_user_id(attempt.person)::text, true), set_config('myctx.scopes', attempt.scopes, true);
     BEGIN
-      PERFORM context.save_record(attempt.id, 1, NULL, NULL, p_body => 'new');
+      IF attempt.what = 'save' THEN
+        PERFORM context.save_record(attempt.id, 1, NULL, NULL, p_body => 'new');
+      ELSE
+        PERFORM context.lock_to_edit(attempt.id, 1);
+      END IF;
       RAISE EXCEPTION USING ERRCODE = 'UNDO0';
     EXCEPTION WHEN insufficient_privilege THEN got := 'false'; WHEN SQLSTATE 'UNDO0' THEN got := 'true';
     END;
-    IF got::boolean <> attempt.allowed THEN problems := problems || format(E'\nsave %s: %s', attempt, got); END IF;
+    IF got::boolean <> attempt.allowed THEN problems := problems || format(E'\n%s', attempt); END IF;
   END LOOP;
+  PERFORM set_config('myctx.user_id', mom::text, true);
+  BEGIN
+    PERFORM context.lock_to_edit(hers, 7);
+    problems := problems || E'\nlocked at another revision';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
 
   -- An assistant limited to one document adds nothing by itself, but can attach a file to that one. The file
   -- joins its selection.

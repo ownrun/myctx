@@ -16,6 +16,8 @@ use crate::{ErrorCode, ServiceError};
 /// What the assistant learns about the change, beside the records.
 #[derive(Debug, Default)]
 pub(super) struct Outcome {
+    /// Direct shares raised from read to write.
+    pub(super) raised_to_write: Vec<RecordUuid>,
     /// Records that were like this already.
     pub(super) unchanged: Vec<RecordUuid>,
     /// Those of them where somebody keeps a higher role.
@@ -121,6 +123,7 @@ pub(super) async fn perform(
         }
         // The person allows it here. The phone opens the vault later.
         AssistantAction::ShowPassword(_) => {}
+        AssistantAction::DeleteMail { .. } => return Err(ServiceError::person_required()),
         AssistantAction::SetAssistantAccess { assistant, limits } => {
             let limits = merged(&assistant_now(tx, &assistant).await?, &limits)?;
             agents::save_in_tx(tx, &assistant, limits).await?;
@@ -144,6 +147,7 @@ async fn change_access(
 ) -> Result<Outcome, ServiceError> {
     let changed = change_access_in_tx(tx, user, ids, &change).await?;
     Ok(Outcome {
+        raised_to_write: changed.raised_to_write,
         unchanged: changed.unchanged,
         kept: changed.kept,
         files_left_out: changed.files_left_out,

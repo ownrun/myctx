@@ -42,10 +42,19 @@ pub struct GcBlobsReport {
     pub totals: SweepStats,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Report {
     pub trash: Option<(i64, i64, i64, i64)>,
     pub contents: Option<GcBlobsReport>,
+}
+
+/// The claim must finish as failed. The command can still show what the pass did.
+#[derive(Debug, thiserror::Error)]
+#[error("clean-up incomplete")]
+pub struct IncompleteSweep {
+    pub report: Report,
+    #[source]
+    pub cause: anyhow::Error,
 }
 
 fn running(stop: Option<&watch::Receiver<bool>>) -> Result<()> {
@@ -91,19 +100,27 @@ pub async fn clean(
                 }
             }
         }
-        if let Some(plan) = stores {
-            running(stop)?;
-            let files = contents(db, plan, stop).await?;
-            anyhow::ensure!(
-                op == Operation::Partial || files.totals.failed == 0,
-                "gc-blobs could not delete everything (totals.failed={})",
-                files.totals.failed
-            );
-            report.contents = Some(files);
+        // A failed refresh still permits collecting files. Keep the counts of each finished step.
+        let result = async {
+            if let Some(plan) = stores {
+                running(stop)?;
+                let files = contents(db, plan, stop).await?;
+                let failed = files.totals.failed;
+                report.contents = Some(files);
+                anyhow::ensure!(
+                    op == Operation::Partial || failed == 0,
+                    "gc-blobs could not delete everything (totals.failed={failed})"
+                );
+            }
+            refreshed?;
+            running(stop)
         }
-        refreshed?;
-        running(stop)?;
-        Ok(report)
+        .await;
+        match result {
+            Ok(()) => Ok(report),
+            Err(cause) if report.trash.is_none() && report.contents.is_none() => Err(cause),
+            Err(cause) => Err(IncompleteSweep { report, cause }.into()),
+        }
     };
     if dry {
         pass.await.map(Some)

@@ -12,8 +12,8 @@ use myctx_connector_api::{
 use myctx_connector_host::accounts::{ConnectedAccountChange, ConnectedAccountRecord, LoginChange};
 use myctx_connector_host::sync::{ImportOptions, ImportRequest, NoPage};
 use myctx_connector_host::{
-    ConnectedAccountSyncEngine, Connections, Connectors, EmailFeedRequest, EmailImportStatus,
-    SyncAuditContext,
+    ConnectedAccountSyncEngine, ConnectedAccountsHandle, Connections, Connectors, EmailFeedRequest,
+    EmailImportStatus, SyncAuditContext,
 };
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta,
@@ -556,5 +556,43 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
             hits
         ]
     );
+    check_feed_cache(engine, &connections, auth, good, slow.id).await
+}
+
+/// Keep the query and its account unchanged. Only the other account changes, so the cache key stays the same.
+async fn check_feed_cache(
+    engine: ConnectedAccountSyncEngine,
+    connections: &Connections,
+    auth: &AuthUser,
+    unchanged: ConnectedAccountUuid,
+    other: ConnectedAccountUuid,
+) -> Result<()> {
+    let services = ConnectedAccountsHandle {
+        sync: Arc::new(engine),
+    };
+    let sync = &services.sync;
+    let request = EmailFeedRequest {
+        connected_account_id: Some(unchanged),
+        limit: 1,
+        ..EmailFeedRequest::default()
+    };
+    let cached = async || {
+        let feed = sync.fetch_connected_accounts_feed(auth, &request).await?;
+        anyhow::Ok(feed.cached)
+    };
+    assert!(!cached().await?);
+    assert!(cached().await?);
+    assert_eq!(
+        sync.toggle_connected_account(auth, other, CHANGE).await?,
+        Some(false)
+    );
+    assert!(!cached().await?);
+    assert!(cached().await?);
+    assert!(
+        connections
+            .delete_connected_account(Some(&services), auth, other, CHANGE)
+            .await?
+    );
+    assert!(!cached().await?);
     Ok(())
 }

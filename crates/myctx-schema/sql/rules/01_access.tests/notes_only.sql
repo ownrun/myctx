@@ -79,6 +79,10 @@ INSERT INTO open VALUES
   ('context.deleted_imports(text[])'), ('context.imported(text[])'), ('context.mails_to_update(uuid)'),
   ('context.sensitive_imports(text[],boolean,uuid)'),
   ('context.check_mail_change(uuid)'), ('context.begin_mail_changes(uuid,text,uuid[],text[],uuid[],bytea[],integer)'),
+  ('context.explain_account_changes(uuid)'), ('context.check_mail_delete(uuid)'),
+  ('context.ask_mail_delete(uuid,timestamp with time zone,text[],text,uuid,bytea,text)'),
+  ('context.claim_mail_delete(uuid,uuid[],bytea[],text[],integer,uuid[])'),
+  ('context.mail_delete_answer(uuid)'),
   ('context.end_mail_changes(uuid[],text[],bytea[])'), ('context.explain_mail_changes(uuid)'),
   ('context.name_agent(text)'),
   ('context.observe_agent(jsonb,bigint)'), ('context.remember_agent_name(text)'),
@@ -149,6 +153,7 @@ BEGIN
       format('SELECT context.add_record(''file'', ''n_mom'', ''new.txt'', p_mime => ''text/plain'', p_checksum => %L)', sha)),
     ('context.save_record(uuid,integer,timestamp with time zone,timestamp with time zone,text,text,text[],text,text[],bytea)',
       format('SELECT context.save_record(%L, 1, NULL, NULL, ''other.txt'')', file)),
+    ('context.lock_to_edit(uuid,integer)', format('SELECT context.lock_to_edit(%L, 1)', file)),
     ('context.replace_file(uuid,integer,text,text,text,text,uuid)',
       format('SELECT context.replace_file(%L, 1, ''text/plain'', %L)', file, sha)),
     ('context.restore_version(uuid,integer,uuid)',
@@ -203,6 +208,7 @@ BEGIN
     ('context.limit_new_agents(boolean)', 'SELECT context.limit_new_agents(true)'),
     ('context.new_agents_limited()', 'SELECT context.new_agents_limited()'),
     ('context.my_accounts()', 'SELECT name FROM context.my_accounts()'),
+    ('context.issue_setup_draft(bytea,jsonb)', 'SELECT context.issue_setup_draft(sha256(''notes''), ''{}'')'),
     ('context.set_account_access(uuid,text)', 'SELECT context.set_account_access(uuidv7(), ''allow'')'),
     ('context.set_agent_account(text,uuid,text)', 'SELECT context.set_agent_account(repeat(''a'', 64), uuidv7(), ''allow'')'),
     ('context.set_agent_access(text,bigint,boolean,text,uuid[],text[])',
@@ -252,6 +258,8 @@ BEGIN
   END LOOP;
   -- Only the assistant that asked gets a result, so try as that one too.
   PERFORM set_config('myctx.agent_id', repeat('a', 64), true);
+  -- An identified assistant with context:write may ask the person to set up an account.
+  ASSERT context.issue_setup_draft(sha256('notes'), '{}') IS NOT NULL;
   IF EXISTS (SELECT FROM context.request_result(request)) THEN
     problems := problems || E'\na token for notes got the result about a file';
   END IF;

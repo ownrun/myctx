@@ -1,4 +1,5 @@
 mod bulk;
+mod create;
 mod model;
 mod table;
 #[cfg(test)]
@@ -18,22 +19,23 @@ use myctx_console_api::search::{
 };
 use myctx_types::{DocumentSortOrder, RecordKind, RecordUuid, SpaceName, Tag, UserId};
 
-use self::bulk::{BulkActionBar, BulkSelectState};
-use self::model::{
-    INLINE_DEBOUNCE, default_sort_for_view, into_request, is_searching, is_whole, sort_in_use,
-    toggle_tag_list,
-};
-use self::table::{RecordTable, RowActions};
-use self::toolbar::{
-    ActiveFilterChips, ExpiryNoticeBanner, ListDesktopTopbar, ListMobileFilterbar,
-    ToolbarMenuInputs, build_toolbar_menus,
-};
-use self::upload_picker::{AttachDocument, UploadPicker, UploadPickerState};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
 use crate::components::ResolvedShellTopbar;
 use crate::pages::access::sharing::{SharingOffer, SharingOfferDialog};
 use crate::pages::records::append_new;
+use crate::pages::records::list::bulk::{BulkActionBar, BulkSelectState};
+use crate::pages::records::list::create::CreateDocument;
+use crate::pages::records::list::model::{
+    INLINE_DEBOUNCE, default_sort_for_view, into_request, is_searching, is_whole, sort_in_use,
+    toggle_tag_list,
+};
+use crate::pages::records::list::table::{RecordTable, RowActions};
+use crate::pages::records::list::toolbar::{
+    ActiveFilterChips, ExpiryNoticeBanner, ListDesktopTopbar, ListMobileFilterbar,
+    ToolbarMenuInputs, build_toolbar_menus,
+};
+use crate::pages::records::list::upload_picker::{AttachDocument, UploadPicker, UploadPickerState};
 use crate::pages::transfers::engine::{UploadController, UploadInputs};
 use crate::routes::{ConsoleRoute, FlashMessage, ListFilter, SettingsRoute};
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
@@ -541,6 +543,8 @@ pub fn RecordsView(
         }
     });
     let picker = UploadPickerState::new(upload, attach_to, max_blob_bytes);
+    let creating = RwSignal::new(false);
+    let open_create = Callback::new(move |()| creating.set(true));
 
     let preview_gallery = Memo::new(move |_| {
         items
@@ -641,11 +645,11 @@ pub fn RecordsView(
     view! {
         <div
             class="collection-view files-drop-host"
-            on:dragenter=move |ev: ev::DragEvent| drop_tracker.on_dragenter(&ev, picker.can_upload())
-            on:dragover=move |ev: ev::DragEvent| drop_tracker.on_dragover(&ev, picker.can_upload())
-            on:dragleave=move |ev: ev::DragEvent| drop_tracker.on_dragleave(&ev, picker.can_upload())
+            on:dragenter=move |ev: ev::DragEvent| drop_tracker.on_dragenter(&ev, picker.can_upload() && !creating.get_untracked())
+            on:dragover=move |ev: ev::DragEvent| drop_tracker.on_dragover(&ev, picker.can_upload() && !creating.get_untracked())
+            on:dragleave=move |ev: ev::DragEvent| drop_tracker.on_dragleave(&ev, picker.can_upload() && !creating.get_untracked())
             on:drop=move |ev: ev::DragEvent| {
-                if let Some(file) = drop_tracker.on_drop(&ev, picker.can_upload()) {
+                if let Some(file) = drop_tracker.on_drop(&ev, picker.can_upload() && !creating.get_untracked()) {
                     picker.accept_staged_file(file);
                 }
             }
@@ -664,6 +668,7 @@ pub fn RecordsView(
                 filter_input_ref=filter_input_ref
                 set_keyword_filter_open=set_keyword_filter_open
                 upload=picker
+                open_create
                 on_filter=on_filter
                 on_inline_input=on_inline_input_cb
                 on_clear_inline=on_clear_inline_cb
@@ -675,6 +680,7 @@ pub fn RecordsView(
                     menus=menus
                     bulk=bulk
                     upload=picker
+                    open_create
                     show_space_menu=show_space_menu
                     show_filters=show_filters
                     show_keyword_input=show_keyword_input
@@ -686,6 +692,18 @@ pub fn RecordsView(
                     on_clear_inline=on_clear_inline_cb
                 />
 
+                <Show when=move || creating.get()>
+                    <CreateDocument
+                        api=api_store
+                        on_close=Callback::new(move |()| creating.set(false))
+                        on_created=Callback::new(move |id| {
+                            creating.set(false);
+                            on_changed.run(());
+                            on_open.run((id, RecordKind::Document));
+                        })
+                        on_unsaved on_auth_err
+                    />
+                </Show>
                 <UploadPicker state=picker spaces=spaces drag_over=drag_over />
 
                 <BulkActionBar

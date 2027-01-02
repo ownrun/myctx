@@ -27,7 +27,7 @@ fn alice_with(env: &TestServer, scopes: EffectiveScopes) -> Caller {
     Caller::new(env.alice_id, scopes, "claude-mcp")
 }
 
-/// The token in the answer of `create_upload_link`.
+/// The token in the answer of `upload_file`.
 fn upload_token(link: &serde_json::Value) -> anyhow::Result<UploadToken> {
     let token = json_str(link, "upload_url")?.rsplit('/').next();
     Ok(UploadToken::new(token.context("token")?.into()))
@@ -117,7 +117,7 @@ async fn only_a_wrong_upload_uses_up_a_try_of_the_link(
     let link = env
         .tool_ok(
             &env.alice_jwt()?,
-            "create_upload_link",
+            "upload_file",
             serde_json::json!({"reason": "a bad connection"}),
         )
         .await?;
@@ -195,7 +195,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     let link = env
         .tool_ok(
             &env.alice_jwt()?,
-            "create_upload_link",
+            "upload_file",
             serde_json::json!({"reason": "Upload"}),
         )
         .await?;
@@ -205,7 +205,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     let note = serde_json::json!({"space": env.alice_space, "title": "Trip", "text": "x", "reason": "test"});
     let note = env.tool_ok(&jwt, "save_record", note).await?;
     let on_note = serde_json::json!({"document_id": note["id"], "reason": "Upload"});
-    let on_archived = upload_token(&env.tool_ok(&jwt, "create_upload_link", on_note).await?)?;
+    let on_archived = upload_token(&env.tool_ok(&jwt, "upload_file", on_note).await?)?;
     sqlx::query("UPDATE context.records SET archived_at = now() WHERE id = $1::uuid")
         .bind(json_str(&note, "id")?)
         .execute(&env.ephemeral_admin_pool)
@@ -478,7 +478,7 @@ async fn shared_state(
     let link = env
         .tool_ok(
             &jwt,
-            "create_upload_link",
+            "upload_file",
             json!({"document_id":doc_id,"reason":"test takeover"}),
         )
         .await?;
@@ -625,7 +625,7 @@ async fn shared_state(
     let new_link = || {
         env.tool_ok(
             &jwt,
-            "create_upload_link",
+            "upload_file",
             json!({"document_id":doc_id,"reason":"late upload"}),
         )
     };

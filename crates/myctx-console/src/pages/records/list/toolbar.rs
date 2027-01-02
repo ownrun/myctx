@@ -6,12 +6,12 @@ use myctx_types::{
     ArchivedFilter, DocumentSortOrder, FileKind, OriginFilter, RecordKind, SpaceName, Tag,
 };
 
-use super::bulk::BulkSelectState;
-use super::upload_picker::{UploadPickerState, UploadToggleButton};
 use crate::components::{
     KnownPrefixes, SidebarExpandButton, TopbarSearchButton, parse_prefix, prefix_menu_options,
     space_menu_options,
 };
+use crate::pages::records::list::bulk::BulkSelectState;
+use crate::pages::records::list::upload_picker::{UploadPickerState, UploadToggleButton};
 use crate::routes::ListFilter;
 use crate::ui::{
     ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
@@ -425,6 +425,20 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
 }
 
 #[component]
+fn NewDocumentButton(upload: UploadPickerState, open_create: Callback<()>) -> impl IntoView {
+    let current = upload.upload;
+    view! {
+        <button type="button" class="btn btn-sm" aria-label="New document" aria-haspopup="dialog"
+            disabled=move || current.chosen_in_list.get() || current.pending_choice.with(Option::is_some)
+                || current.upload_state.with(|state| state.would_be_lost())
+            on:click=move |_| open_create.run(())>
+            <Icon name=IconName::Plus size=IconSize::Sm />
+            "New"
+        </button>
+    }
+}
+
+#[component]
 pub(super) fn ListDesktopTopbar(
     is_desktop_rail: Signal<bool>,
     show_rail_expand: Signal<bool>,
@@ -439,6 +453,7 @@ pub(super) fn ListDesktopTopbar(
     filter_input_ref: NodeRef<leptos::html::Input>,
     set_keyword_filter_open: WriteSignal<bool>,
     upload: UploadPickerState,
+    open_create: Callback<()>,
     on_filter: Callback<(ListFilter, bool)>,
     on_inline_input: Callback<String>,
     on_clear_inline: Callback<()>,
@@ -556,6 +571,7 @@ pub(super) fn ListDesktopTopbar(
                                 on_select=menus.handle_filter_select
                             />
                         </Show>
+                        <NewDocumentButton upload open_create />
                         <UploadToggleButton state=upload />
                     </div>
                 </div>
@@ -570,6 +586,7 @@ pub(super) fn ListMobileFilterbar(
     menus: ListToolbarMenus,
     bulk: BulkSelectState,
     upload: UploadPickerState,
+    open_create: Callback<()>,
     show_space_menu: Signal<bool>,
     show_filters: Signal<bool>,
     show_keyword_input: Signal<bool>,
@@ -581,7 +598,7 @@ pub(super) fn ListMobileFilterbar(
     on_clear_inline: Callback<()>,
 ) -> impl IntoView {
     view! {
-        <Show when=move || !is_desktop_rail.get() && (show_filters.get() || upload.can_upload())>
+        <Show when=move || !is_desktop_rail.get()>
             <div class="collection-filterbar">
                 <div class="collection-menus collection-menus-mobile">
                     <Show when=move || show_space_menu.get()>
@@ -633,6 +650,7 @@ pub(super) fn ListMobileFilterbar(
                             {move || if bulk.select_mode.get() { "Cancel" } else { "Select" }}
                         </button>
                     </Show>
+                    <NewDocumentButton upload open_create />
                     <UploadToggleButton state=upload />
                 </div>
 

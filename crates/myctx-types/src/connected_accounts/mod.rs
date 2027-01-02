@@ -463,6 +463,9 @@ pub enum MoveAction {
     Archive,
     // Back to where it was.
     Unarchive,
+    // To the trash, after the person agrees.
+    #[serde(skip)]
+    Delete,
 }
 
 impl From<MoveAction> for MailAction {
@@ -470,6 +473,7 @@ impl From<MoveAction> for MailAction {
         match action {
             MoveAction::Archive => Self::Archive,
             MoveAction::Unarchive => Self::Unarchive,
+            MoveAction::Delete => Self::Delete,
         }
     }
 }
@@ -495,6 +499,8 @@ impl From<MoveAction> for MailAction {
 pub enum MailAction {
     Archive,
     Unarchive,
+    /// Move to the mailbox trash after the person chose the mails.
+    Delete,
     /// Save a new mail that nobody has sent.
     Draft,
 }
@@ -504,6 +510,7 @@ impl MailAction {
     pub fn asks_first(self) -> bool {
         match self {
             Self::Archive | Self::Unarchive | Self::Draft => false,
+            Self::Delete => true,
         }
     }
 }

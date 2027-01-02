@@ -112,14 +112,20 @@ You can run several workers. They share the work through PostgreSQL. Together, a
 
 For a longer rollback window set `clean_up = false` under `[worker]` on every worker and avoid manual collection. Upload expiry still runs hourly. A server started without a worker never schedules collection.
 
+On shutdown the worker stops taking more uploads for clean-up. Give it time to finish the current upload step. The service manager can kill it before the store answers. If that leaves a deletion unconfirmed, clean-up and backups wait for [reconciliation](decisions/0026-clean-up-in-the-worker.md#52-a-deletion-can-outlive-its-ticket).
+
 Without clean-up, nobody can open what was deleted, but it stays on your disk and counts against the quotas. The **Trash** page then tells people that their deleted records wait for the operator. Set the number of days with `trash_days` in [`config.toml`](../self-hosting/config.toml). A change is for what people delete from then on.
 
 ```sh
 myctx gc --dry-run     # Say what would go
-MYCTX_DATABASE_URL_FILE=/etc/myctx/runtime_url myctx gc --only trash
+# Trash only, on a host with peer authentication
+sudo -u myctx_runtime env MYCTX_DATABASE_URL='postgresql:///context?host=/run/postgresql' \
+  /usr/local/bin/myctx gc --only trash
 ```
 
-Run `myctx gc` and `myctx gc-blobs` as the runtime account. File collection uses `server.db_url` by default. Trash alone requires an explicit runtime URL and reads no settings. PostgreSQL excludes overlapping [backups](operations/backup-and-restore.md#back-up-the-instance). Deleted data can remain in backups and WAL archives.
+Run `myctx gc` and `myctx gc-blobs` as the runtime account. If a store refuses to delete a file, the command prints the file counts and exits with an error. File collection uses `server.db_url` by default. Trash alone requires an explicit runtime URL and reads no settings. PostgreSQL excludes overlapping [backups](operations/backup-and-restore.md#back-up-the-instance). Deleted data can remain in backups and WAL archives.
+
+**Reading the status.** Check `active` in `myctx db maintenance status` before relying on `expires`. During a long purge or scan the displayed expiry can pass while the worker still holds the lock. If the status says `"active": true`, wait and check again. For a [manual backup](operations/backup-and-restore.md#manual-or-third-party-offline-backup), request a pause and wait for it to complete.
 
 **If maintenance stops**, run `myctx db maintenance status` as the owner. For an unconfirmed deletion, request `myctx db maintenance pause`, stop the old process and prevent restart. Check the live references and both local paths, or obtain a definitive S3 result. Follow [the recovery rules](decisions/0026-clean-up-in-the-worker.md#52-a-deletion-can-outlive-its-ticket). Resolve each target separately.
 
@@ -158,6 +164,8 @@ Mailboxes, Paperless servers and [password managers](using.md#password-manager) 
 1. The container setups make the key that encrypts the passwords of the connected accounts. On a host or on Railway, [make the main key](operations/secrets.md#turn-on-encryption), unless your server has it already.
 2. If one of these servers has a private address, for example on your local network or Tailscale, add its host to `allowed_private_hosts` under `[connectors]`, as users enter it. An IPv6 address matches in every spelling, but an IP address does not allow a name that leads to it. Every user can then connect to any port on that host. Paperless and password managers need `https`, except on these hosts.
 3. Restart, run `doctor`, and [verify one import](using.md#import) before automatic sync.
+
+When a mail server refuses a login during sync, the worker skips that mailbox until its owner [changes the login](using.md#import). Other mailboxes keep their schedules. Temporary failures still delay the next try, up to six hours. The command `myctx sync-connected-accounts` is a manual request and can try a refused login again. Before reverting the migration that remembers refused logins, have the owners correct them. The revert stops if an older worker would retry a refused login.
 
 <a name="if-the-server-does-not-start"></a>
 
@@ -242,7 +250,11 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
 
 ### 3.1 Undo an upgrade
 
-Going back to v0.1.9 or earlier only works from [the backup](operations/backup-and-restore.md#go-back-to-a-backup). Going back from a newer version to v0.1.10 works without it only right after the upgrade: once somebody has saved something, or if the upgrade turned secret fields into documents, `myctx db revert` refuses and changes nothing. In all other cases keep writes paused and:
+Going back to v0.1.9 or earlier only works from [the backup](operations/backup-and-restore.md#go-back-to-a-backup). Going back from a newer version to v0.1.10 works without it only right after the upgrade: once somebody has saved something, or if the upgrade turned secret fields into documents, `myctx db revert` refuses and changes nothing. Keep the server, workers and scheduled jobs stopped until the last step.
+
+**Before undoing the maintenance migration**, run `myctx db maintenance status` as the [owner](#run-administration-commands). Wait for `active` to be false. After stopping a job allow two minutes from its last renewal. Check the [status](#daily-clean-up) again. If `request_id` is set, follow [the recovery procedure](#daily-clean-up). If paused, run `myctx db maintenance resume` only after the job has ended and the request is settled.
+
+A single recorded reconciliation prevents undoing this migration. Keep the evidence and [restore the pre-upgrade backup](operations/backup-and-restore.md#go-back-to-a-backup). A dry run lists migrations without running their checks.
 
 1. Find the last migration that `myctx db status` showed as applied before the upgrade. If the upgrade added none, continue at step 4.
 2. As the database owner, run `myctx db revert --to VERSION --dry-run` with the new version, because the old one cannot undo newer migrations. Without `--to`, only the newest migration is reverted.

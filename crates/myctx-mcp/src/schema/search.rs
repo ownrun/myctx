@@ -43,7 +43,7 @@ pub(crate) struct SearchInput {
     pub places: Option<Vec<SearchPlace>>,
     /// Only this connected account, without `in`.
     pub account_id: Option<String>,
-    /// `next_cursor` of one group, with the same inputs. Continues only that group.
+    /// One group's `next_cursor`. Keep inputs.
     pub cursor: Option<String>,
     /// For `myctx` and for each account, 1..=30 (default 10).
     pub limit: Option<u32>,

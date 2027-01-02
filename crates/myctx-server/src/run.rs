@@ -10,6 +10,7 @@ use myctx_config::{Config, StartupSettings};
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_database::auth::users::EnabledUser;
 use myctx_database::db::DbPools;
+use myctx_database::maintenance::UnresolvedDeletion;
 use myctx_database::options::{DatabaseLogin, DatabaseUrl, DestinationMismatch, PoolOptions};
 use myctx_database::{Database, connected_accounts};
 use myctx_identity::OAuthState;
@@ -140,6 +141,14 @@ struct Runtime {
     sync: Option<Arc<ConnectedAccountSyncEngine>>,
 }
 
+// Keep checking every minute so that reconciliation takes effect promptly.
+fn repeated_deletion(last: &mut Option<UnresolvedDeletion>, error: &anyhow::Error) -> bool {
+    let Some(&blocked) = error.downcast_ref::<UnresolvedDeletion>() else {
+        return false;
+    };
+    last.replace(blocked) == Some(blocked)
+}
+
 impl Runtime {
     async fn start(wait_for_db: Option<Duration>, mut config: Config) -> Result<Self> {
         crate::options::check_runtime_settings(&config)?;
@@ -242,6 +251,7 @@ impl Runtime {
             let db = pools.maintenance();
             let mut stop = shutdown.clone();
             jobs.spawn(async move {
+                let mut last_block = None;
                 while !*stop.borrow() {
                     let result = myctx_transfers::gc::clean(
                         &db,
@@ -252,6 +262,7 @@ impl Runtime {
                         || myctx_config::gc::open(&config.files, Default::default()).map(Some),
                     ).await;
                     match result {
+                        Err(error) if repeated_deletion(&mut last_block, &error) => {}
                         Err(error) => tracing::error!(error = %format_args!("{error:#}"), "daily clean-up failed"),
                         Ok(Some(_)) => tracing::info!("daily clean-up finished"),
                         Ok(None) => {}
@@ -502,6 +513,20 @@ async fn run_prune_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_same_unresolved_deletion_is_quiet() -> Result<()> {
+        let mut last = None;
+        let first: UnresolvedDeletion =
+            serde_json::from_str(r#"{"requested":"2026-01-01T00:00:00Z"}"#)?;
+        let second: UnresolvedDeletion =
+            serde_json::from_str(r#"{"requested":"2026-01-01T00:01:00Z"}"#)?;
+        assert!(!repeated_deletion(&mut last, &first.into()));
+        assert!(repeated_deletion(&mut last, &first.into()));
+        assert!(!repeated_deletion(&mut last, &anyhow::anyhow!("other")));
+        assert!(!repeated_deletion(&mut last, &second.into()));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_job_that_stops_ends_the_server() -> anyhow::Result<()> {

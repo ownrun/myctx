@@ -32,16 +32,21 @@ const CONNECTED_ACCOUNT_QUOTA_LOCK: i64 = 0x6c63_7371;
 pub fn parse_connected_account_row(
     row: &sqlx::postgres::PgRow,
 ) -> Result<ConnectedAccountRecord<Value>, ServiceError> {
+    let kind = row.validated("kind")?;
+    let current = row.opt_timestamp("account_changes_explained_at").is_some();
     Ok(ConnectedAccountRecord {
         id: row.entity_uuid("id")?,
         owner_user_id: row.entity_uuid("owner_user_id")?,
         name: row.validated("name")?,
-        kind: row.validated("kind")?,
+        kind,
         settings: row.get("config"),
         login: row.sealed("login")?.into(),
         enabled: row.get("enabled"),
         assistant_access: row.validated("assistant_access")?,
-        changes_explained: row.opt_timestamp("changes_explained_at").is_some(),
+        changes_explained: match kind {
+            ConnectorKind::Imap => current && row.opt_timestamp("changes_explained_at").is_some(),
+            ConnectorKind::Paperless | ConnectorKind::Bitwarden => true,
+        },
         last_sync_at: row.opt_timestamp("last_sync_at"),
         last_success_at: row.opt_timestamp("last_success_at"),
         next_sync_at: row.opt_timestamp("next_sync_at"),
@@ -58,7 +63,7 @@ macro_rules! account_columns {
     () => {
         "id, owner_user_id, name, kind, config, \
          login, \
-         enabled, assistant_access, changes_explained_at, last_sync_at, last_success_at, next_sync_at, \
+         enabled, assistant_access, changes_explained_at, account_changes_explained_at, last_sync_at, last_success_at, next_sync_at, \
          last_sync_count, consecutive_errors, last_error, created_at, updated_at"
     };
 }
@@ -284,7 +289,10 @@ pub async fn update_connected_account<E: From<ServiceError>>(
         "UPDATE ingest.connected_accounts
          SET name = $2, config = $3,
              login = $4,
-             enabled = $5, last_error = NULL, consecutive_errors = 0,
+             enabled = $5,
+             login_refused = login_refused AND NOT $6,
+             last_error = CASE WHEN login_refused AND NOT $6 THEN last_error END,
+             consecutive_errors = 0,
              next_sync_at = NULL, updated_at = now()
          WHERE id = $1
          RETURNING ",
@@ -295,6 +303,7 @@ pub async fn update_connected_account<E: From<ServiceError>>(
     .bind(settings.saved)
     .bind(sealed_login.as_bytes())
     .bind(enabled)
+    .bind(forget_places)
     .fetch_optional(&mut *tx)
     .await
     .map_err(name_taken(&name))?;

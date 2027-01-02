@@ -2,58 +2,75 @@ use nutype::nutype;
 
 use crate::storage::{UploadFilename, UploadFilenameError};
 
-/// Strict 6-type allowlist permitted for `Content-Disposition: inline` previews.
-/// Every other MIME type (including `text/plain`, `text/html`, `image/svg+xml`,
-/// `application/octet-stream`) MUST be forced to `attachment` + sandboxed CSP.
-pub const INLINE_PREVIEW_MIMES: &[&str] = &[
-    "application/pdf",
-    "image/jpeg",
-    "image/png",
-    "image/gif",
-    "image/webp",
-    "image/heic",
-];
-
-/// Result of magic-byte sniffing against the strict 6-format upload allowlist.
+/// The MIME type recognized from the first bytes of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SniffedMime {
     pub mime: &'static str,
 }
 
-/// Sniff the first >=12 bytes of a file against the strict safe allowlist (PDF, JPEG, PNG, GIF, WebP, HEIC).
+/// Read up to the first 12 bytes of a file to recognize its type.
 /// Returns `None` for HTML, SVG, scripts, ZIPs, executables, or unknown formats.
 pub fn sniff_mime(head: &[u8]) -> Option<SniffedMime> {
     if head.len() >= 5 && &head[0..5] == b"%PDF-" {
-        return Some(SniffedMime {
-            mime: "application/pdf",
-        });
+        return Some(SniffedMime::PDF);
     }
     if head.len() >= 3 && &head[0..3] == b"\xff\xd8\xff" {
-        return Some(SniffedMime { mime: "image/jpeg" });
+        return Some(SniffedMime::JPEG);
     }
     if head.len() >= 8 && &head[0..8] == b"\x89PNG\r\n\x1a\n" {
-        return Some(SniffedMime { mime: "image/png" });
+        return Some(SniffedMime::PNG);
     }
     if head.len() >= 6 && (&head[0..6] == b"GIF87a" || &head[0..6] == b"GIF89a") {
-        return Some(SniffedMime { mime: "image/gif" });
+        return Some(SniffedMime::GIF);
     }
     if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
-        return Some(SniffedMime { mime: "image/webp" });
+        return Some(SniffedMime::WEBP);
     }
     if head.len() >= 12 && &head[4..8] == b"ftyp" {
         let brand = &head[8..12];
         if matches!(brand, b"heic" | b"heix" | b"mif1" | b"msf1") {
-            return Some(SniffedMime { mime: "image/heic" });
+            return Some(SniffedMime::HEIC);
         }
     }
     None
 }
 
-/// Returns `true` ONLY for the 6 safe binary preview types (`PDF`, `JPEG`, `PNG`, `GIF`, `WebP`, `HEIC`).
-/// Everything else (`text/plain`, `text/html`, `image/svg+xml`, etc.) MUST be forced to `attachment`.
+/// May the browser display this type inline? Send other types as sandboxed attachments.
 pub fn is_inline_preview_allowed(mime_type: &str) -> bool {
+    const INLINE_PREVIEW_MIMES: &[&str] = &[
+        "application/pdf",
+        "image/jpeg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+        "image/heic",
+    ];
     let normalized = mime_type.trim().to_ascii_lowercase();
     INLINE_PREVIEW_MIMES.contains(&normalized.as_str())
+}
+
+impl SniffedMime {
+    const PDF: Self = Self {
+        mime: "application/pdf",
+    };
+    const JPEG: Self = Self { mime: "image/jpeg" };
+    const PNG: Self = Self { mime: "image/png" };
+    const GIF: Self = Self { mime: "image/gif" };
+    const WEBP: Self = Self { mime: "image/webp" };
+    const HEIC: Self = Self { mime: "image/heic" };
+
+    /// Every type that the first bytes of a file can identify.
+    pub fn formats() -> impl Iterator<Item = (Self, &'static str)> {
+        [
+            (Self::PDF, "PDF"),
+            (Self::JPEG, "JPEG"),
+            (Self::PNG, "PNG"),
+            (Self::GIF, "GIF"),
+            (Self::WEBP, "WebP"),
+            (Self::HEIC, "HEIC"),
+        ]
+        .into_iter()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -133,7 +150,7 @@ impl MimeType {
 }
 
 /// Default file extension for fallback filenames when user input is empty or invalid.
-pub fn default_extension_for_mime(mime_type: &str) -> &'static str {
+fn default_extension_for_mime(mime_type: &str) -> &'static str {
     match mime_type.trim().to_ascii_lowercase().as_str() {
         "application/pdf" => ".pdf",
         "image/jpeg" => ".jpg",
@@ -238,7 +255,7 @@ mod tests {
         #[case] name: &str,
         #[case] mime: &str,
         #[case] expected: &str,
-    ) -> Result<(), UploadFilenameError> {
+    ) -> anyhow::Result<()> {
         assert_eq!(UploadFilename::for_contents(name, mime)?.as_str(), expected);
         Ok(())
     }
@@ -270,6 +287,7 @@ mod tests {
     #[case::png("image/png", true)]
     #[case::gif("image/gif", true)]
     #[case::webp("image/webp", true)]
+    #[case::heic(" image/heic ", true)]
     #[case::rejects_text_plain("text/plain", false)]
     #[case::rejects_text_html("text/html", false)]
     #[case::rejects_svg("image/svg+xml", false)]
@@ -290,6 +308,7 @@ mod tests {
     #[case::turned_around("invoice\u{202E}fdp.\u{202D}exe", "application/pdf", "invoicefdp.exe")]
     #[case::dot_only_fallback_png("   ...  ", "image/png", "upload.png")]
     #[case::empty_fallback_pdf("", "application/pdf", "upload.pdf")]
+    #[case::unknown_fallback("", "application/zip", "upload.bin")]
     #[case::preserves_unicode(
         "загранпаспорт 2026.pdf",
         "application/pdf",
@@ -352,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn upload_filename_validates_the_final_unicode_basename() -> Result<(), UploadFilenameError> {
+    fn upload_filename_validates_the_final_unicode_basename() -> anyhow::Result<()> {
         let stem = "界".repeat(UploadFilename::MAX_CHARS - 4);
         let full = format!("{stem}.pdf");
         assert_eq!(

@@ -469,7 +469,7 @@ recipients = [{recipients_toml}]
 
     // Upload small PDF via `POST /u/{tok}` multipart form
     let (is_err, form_link, _) = mcp_call_s3(
-        "create_upload_link",
+        "upload_file",
         json!({
             "document_id": document_id_str,
             "text": "Small PDF via browser form POST /u/{tok}",
@@ -507,7 +507,7 @@ recipients = [{recipients_toml}]
     // 10.5 MiB splits into 2 strictly equal non-final parts (5_243_080 B each) + 1 final part,
     // exercising S3 streaming multipart upload & MockS3Server's strict R2 part-size enforcement!
     let (is_err, raw_link, _) = mcp_call_s3(
-        "create_upload_link",
+        "upload_file",
         json!({
             "document_id": document_id_str,
             "text": "10.5 MiB multipart encrypted PDF",

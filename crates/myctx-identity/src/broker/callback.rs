@@ -502,11 +502,18 @@ async fn mint_callback_web_session(
     let session_token = SessionToken::generate();
     let session_id = SessionUuid::now_v7();
     let sessions = state.sessions;
-    let absolute_ttl =
-        SignedDuration::try_from(sessions.absolute_ttl).unwrap_or(SignedDuration::MAX);
-    let idle_ttl = SignedDuration::try_from(sessions.idle_ttl).unwrap_or(SignedDuration::MAX);
-    let absolute_expires_at = verified.now + absolute_ttl;
-    let idle_expires_at = (verified.now + idle_ttl).min(absolute_expires_at);
+    // A duration that fit at startup may no longer fit at sign-in.
+    let expires_at = |ttl| {
+        verified.now.checked_add(ttl).map_err(|err| {
+            tracing::error!(error = %err, "cannot calculate the session expiry");
+            retry(
+                &ctx.tx.return_to,
+                CallbackRedirectError::SessionCreateFailed,
+            )
+        })
+    };
+    let absolute_expires_at = expires_at(sessions.absolute_ttl)?;
+    let idle_expires_at = expires_at(sessions.idle_ttl)?.min(absolute_expires_at);
     let user_agent: String = user_agent
         .unwrap_or("")
         .chars()

@@ -1,12 +1,13 @@
 //! How do the bytes of a file get in and out?
 //!
-//! Never knows: How bytes are encrypted and stored, or where a file may go.
+//! Never knows: How bytes are encrypted, or where a file may go.
 //!
 //! Bytes come and go through the console, an assistant or a link. A link is a secret: until it expires, whoever has it
 //! acts for the person who made it, but only for that one file or upload. Every read of a file asks PostgreSQL first.
 //!
-//! A large file comes in parts, and can go on after a break or a restart. An upload in parts that began through a link
-//! has its own time limit, so it can still be completed after the link has expired.
+//! Only an S3 store takes uploads in parts. This crate saves the upload ID in the database so that the upload can
+//! continue after a restart. An upload in parts that began through a link has its own time limit, so it can still
+//! be completed after the link has expired.
 //!
 //! It also reads the text of files, for a person or assistant who opens one and for the search.
 //!
@@ -40,6 +41,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 pub use error::{TransferError, UploadError, UploadErrorCode, UploadErrorKind};
+pub use file_type::{known_upload_format_names, known_upload_types};
 pub use link_uploads::{LinkMultipartInput, NoUpload, ReservedUpload, UploadOffer};
 pub use links::{
     DownloadLink, DownloadToken, FileLinks, NewUploadLink, UploadLink, UploadState, UploadToken,

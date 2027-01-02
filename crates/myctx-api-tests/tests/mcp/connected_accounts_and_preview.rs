@@ -7,17 +7,16 @@ use myctx_connector_host::accounts::{
     list_user_connected_accounts, open_login, update_connected_account_tx,
 };
 use myctx_connector_host::{ConnectedAccountError, Connections, Login, LoginChange, Settings};
-use myctx_database::connected_accounts::accounts::delete_connected_account_with_audit;
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
-use myctx_database::{Caller, Database, ServiceError};
+use myctx_database::{AuthUser, Caller, Database, ServiceError};
 use myctx_test_server::fixtures::{
     TestServer, WebClient, assert_no_store_headers, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
 use myctx_test_server::mocks::{NO_ANSWER, mock_connectors};
-use myctx_types::{ConnectedAccountName, ConnectorKind, EffectiveScopes, Username};
+use myctx_types::{AgentId, ConnectedAccountName, ConnectorKind, EffectiveScopes, Username};
 use reqwest::Method;
 use serde_json::{Value, json};
 use url::Url;
@@ -406,6 +405,28 @@ pub async fn connected_accounts_ui_and_sync(
     )
     .await?
     .context("mailbox before sync")?;
+    // Even a caller that skips the tool cannot sync attachments without the file scopes.
+    let agents = alice_web.get_json("/api/agents").await?;
+    let agent = AgentId::try_new(json_str(&agents[0], "id")?)?;
+    let scopes = EffectiveScopes::from_external_scope_str("context:read context:write")?
+        .with_agent(Some(agent));
+    let auth = AuthUser {
+        caller: crate::alice_with(env, scopes),
+        db_role: Username::try_new(env.alice_role.as_str())?,
+    };
+    let audit = myctx_connector_host::SyncAuditContext {
+        actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),
+        auth_key_id: None,
+        session_jti: None,
+    };
+    let before = changed_at().await?;
+    let denied = env
+        .sync_engine
+        .sync_connected_account_record_with_audit(&auth, &queued, audit)
+        .await;
+    assert!(matches!(denied, Err(ConnectedAccountError::Database(_))));
+    assert_eq!(changed_at().await?, before);
+
     // Alice triggers Sync Now -> imports school email + PDF attachment into alice's userspace
     let sync_body = alice_web
         .post_json(
@@ -1371,7 +1392,21 @@ async fn check_accounts_that_do_not_open(env: &TestServer) -> Result<()> {
         let account = get_user_connected_account(&connections, &caller, id).await?;
         open_login(&account.context("the repaired account")?, &env.keys)?;
     }
-    assert!(delete_connected_account_with_audit(&database(env), &caller, owner, id, audit).await?);
+    // Deletion also works on a server where sync is off.
+    let auth = AuthUser {
+        caller,
+        db_role: username,
+    };
+    assert!(
+        connections
+            .delete_connected_account(None, &auth, id, audit)
+            .await?
+    );
+    assert!(
+        get_user_connected_account(&connections, &auth.caller, id)
+            .await?
+            .is_none()
+    );
     Ok(())
 }
 
@@ -1394,7 +1429,7 @@ fn connections(env: &TestServer) -> Connections {
 
 async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) -> Result<()> {
     use myctx_database::connected_accounts::syncs::{
-        get_place, record_sync_error, record_sync_success, save_place,
+        SyncFailure, get_place, record_sync_error, record_sync_success, save_place,
     };
     use myctx_types::SyncPart;
     let connected_account_uuid =
@@ -1449,7 +1484,15 @@ async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) ->
     // A server that lost its claim must not overwrite the result of the next one.
     let sync_every = Duration::from_secs(300);
     let succeeded = record_sync_success(pools, ctx, connected_account, sync_every, 1).await;
-    let failed = record_sync_error(pools, ctx, connected_account, sync_every, 0, "late").await;
+    let failed = record_sync_error(
+        pools,
+        ctx,
+        connected_account,
+        sync_every,
+        0,
+        SyncFailure::LoginRefused,
+    )
+    .await;
     [succeeded, failed].iter().for_each(|saved| {
         assert!(matches!(saved, Err(ServiceError::Conflict(_))), "{saved:?}");
     });

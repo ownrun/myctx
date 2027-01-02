@@ -4,7 +4,6 @@ Every tool that myctx gives to assistants over MCP: what it takes, what it retur
 
 - **Built:** it works as described.
 - **Changes:** it works, but its name, arguments or description will change.
-- **Goes away:** it works, but another tool will do the same.
 - **Planned:** it does not exist yet. [Decision 0023](decisions/0023-tools-for-assistants.md) says why.
 
 [Overview](#overview) | [Start](#start) | [Find](#find) | [Open](#open) | [Change what is in myctx](#change-records) | [Change a mailbox](#change-a-mailbox) | [Connected accounts](#connected-accounts) | [Share and ask](#share-and-ask) | [Later](#later)
@@ -23,7 +22,6 @@ Every tool that myctx gives to assistants over MCP: what it takes, what it retur
 | Work with connected accounts | `import_connected_items`, `manage_connected_account` |
 | Share and ask | `manage_record_access`, `manage_circle`, `create_approval_link`, `manage_assistant` |
 
-`create_upload_link` still exists too. Later, `upload_file` without contents does the same.
 The lines about rights are short. [Permissions](permissions.md#63-what-each-tool-needs) has the details, and [the list of actions](actions.md) says who confirms what. A write scope always needs its read scope too.
 The `reason` is saved with the change.
 For connected accounts, the person [sets each one](permissions.md#use-connected-accounts) to **Allow**, **Ask** or **Deny**. A tool uses only those that are set to Allow for the assistant.
@@ -190,6 +188,7 @@ A credit card has several secrets, and each needs this. If the password manager 
 | --- | --- | --- | --- |
 | `reason` | Yes | text | Why. |
 | `clear_fields` | - | list of `starts_on`, `ends_on`, `external_key`, `prefix` | Update only. |
+| `edits` | - | list of `old_text` and `new_text` | With `id` and `expected_revision`, instead of `text`. Each `old_text` must occur exactly once in the current text. An empty `new_text` deletes it. |
 | `ends_on` | - | text | As `starts_on`, such as when a passport expires. |
 | `expected_revision` | - | number | Needed with `id`: the revision that was read. If somebody changed the record since, the call is refused. |
 | `external_key` | - | text | Your upsert slug, while it is in `space`. |
@@ -200,8 +199,18 @@ A credit card has several secrets, and each needs this. If the password manager 
 | `space` | - | text | Create only (default personal). |
 | `starts_on` | - | text | `YYYY-MM-DD` or RFC 3339. |
 | `tags` | - | list of texts | Lowercase. |
-| `text` | - | text | All of the Markdown, not only a part. For a file, its description or what it says. |
+| `text` | - | text | Replaces all Markdown. For a file, its description or what it says. |
 | `title` | - | text | Title or file name. Needed without `id`. |
+
+To change parts of a text, read it with `get_record` first. For a file, read `text_of: "description"`. The file itself stays as it is.
+Send 1 to 50 edits. For example, `"edits": [{"old_text": "Tea 2", "new_text": "Tea 4"}, {"old_text": "Milk 3", "new_text": ""}]` changes the price of tea and removes the milk entry.
+
+All pieces refer to the text before the save. They cannot overlap. Copy the spaces, case, punctuation and line breaks.
+The server also recognizes special spaces as spaces, separate accents as part of a letter, and pieces copied without soft hyphens or zero-width spaces.
+A missing or ambiguous piece gives `INVALID_INPUT`. Send a longer piece if it occurs twice. On `VERSION_CONFLICT`, read the record again.
+As in every save, invisible characters without a use are taken out of the whole text.
+Those with a use stay next to a replaced piece, such as a word break in Thai.
+A change makes one version. A refusal saves none of the changes, including other fields. An approved read [still counts](permissions.md#audit-logs).
 
 **Rights:** `context:write`. For a file, `vault:write` is enough.
 
@@ -238,18 +247,25 @@ A credit card has several secrets, and each needs this. If the password manager 
 
 ### `upload_file`
 
-**Changes.** Stores a small file. Later, it returns an upload link if there are no contents, for a large file or for the phone of the person. `filename` is then not needed.
+**Built.** Stores a file or adds a version. There are two ways to send it.
+
+- **A small file.** Send `filename` and exactly one of `content_text` and `content_base64`. The answer gives the file ID and revision, and the version if you can read it. If the file is too large, ask for a link.
+- **A link.** Leave out `filename`, `mime_type`, `content_text` and `content_base64`. The person can open `upload_url` on a phone, or a program can PUT the file to `raw_upload_url`.
+  The answer says when the link expires (`expires_at`) and how large the file can be (`max_bytes`). The file is saved only when someone uploads it. Find it with `search`.
+
+Empty contents are refused. For a link, omit all four fields. Sending null does not ask for a link. Each request for a link makes a new one. Repeating a direct upload can make another file.
+Tell the person who `cannot_see` the file.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
-| `filename` | Yes | text | With its ending. |
 | `reason` | Yes | text | Why. |
 | `content_base64` | - | text | The file, or `content_text`. |
 | `content_text` | - | text | UTF-8 text (or `content_base64`). |
 | `document_id` | - | text | Attach to it. Sensitive if it is. |
 | `ends_on` | - | text | As `starts_on`, such as when a passport expires. |
 | `expected_revision` | - | number | The revision that was read. If somebody changed the record since, the call is refused. |
-| `mime_type` | - | text | Such as `application/pdf`. |
+| `filename` | - | text | Required with contents. Include the ending. |
+| `mime_type` | - | text | Only with contents, such as `application/pdf`. |
 | `prefix` | - | text | Like `Travel/2026`. |
 | `replace_file_id` | - | text | Add a version (needs `expected_revision`). The file keeps its place, title, tags and all other details, so leave them out. Change them with `save_record`. |
 | `search_aliases` | - | list of texts | Other words to find it by. No secrets. |
@@ -261,10 +277,6 @@ A credit card has several secrets, and each needs this. If the password manager 
 | `title` | - | text | Without it, `filename`. |
 
 **Rights:** `vault:write`. For a file on a document also `context:write`.
-
-### `create_upload_link`
-
-**Goes away.** Returns the upload link today. It takes the arguments of `upload_file` without `filename`, `content_text`, `content_base64` and `mime_type`, and needs the same rights.
 
 <a name="change-a-mailbox"></a>
 

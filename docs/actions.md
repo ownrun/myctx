@@ -11,8 +11,8 @@ the reasons.
 
 | | What |
 | --- | --- |
-| **Only in the console** | Enter a password, change or delete a connected account, see the trash, restore from it and empty it, answer what assistants ask, manage other assistants, see logs, and manage sign-ins. An assistant can only give the person a link to the page. Updating the list of a password manager has no link either |
-| **Only an assistant** | Create a document and change its `external_key`. The console cannot do that yet. Find an item of a password manager, and get one secret of it after a click and the phone |
+| **Only in the console** | Enter a password, update the list of a password manager, change or delete a connected account, see the trash, restore from it and empty it, answer what assistants ask, manage other assistants, see logs, and manage sign-ins. An assistant can only give the person a link to the page |
+| **Only an assistant** | Find an item of a password manager, and get one secret of it after a click and the phone |
 | **At once in the console, but an assistant asks** | Open something sensitive or its history, edit it, link it, or add a file to it. Import mail that is saved as something sensitive. Change what this assistant may do |
 | **The console asks, but an assistant does it at once** | Make something sensitive, archive, restore a record from the archive, and stop sharing with a person, or with a circle if the record is yours. For an ordinary record also remove a link, detach or replace a file, go back to an earlier version, or move it with its files |
 | **Both ask** | Share or move something sensitive, make it ordinary, and for something sensitive also remove a link, detach or replace a file, or go back to an earlier version. Add an owner, step down, leave, remove a member, and delete. Turn on joint ownership of a circle, and invite to a circle with something sensitive or restore it |
@@ -47,7 +47,7 @@ What confirms an action depends on what can go wrong:
 - If the server keeps deleted records for 0 days, every assistant gets only a link to delete something, because it is final then.
 - If one record of a call needs a click, the whole call waits for it.
 - Archiving something sensitive or restoring it from the archive needs no click. Neither changes who can open the record.
-- To stop sharing something sensitive of yours needs no click either, and neither does letting somebody edit it who can read it already.
+- To stop sharing something sensitive of yours needs no click either, and neither does raising an existing share from read to write.
 - After a click to delete, everything goes to the trash. An assistant cannot see the trash, restore from it or empty it.
 
 ## 2. All actions
@@ -70,9 +70,9 @@ What confirms an action depends on what can go wrong:
 
 | Action | Console | Assistant: ordinary | Assistant: sensitive | MCP | Server |
 | --- | --- | --- | --- | --- | --- |
-| Create a document | Not built | At once | At once | `save_record` | - |
-| Change text, title, tags, dates, prefix, `external_key`, or search aliases, which only ordinary records have | At once, without `external_key` | At once | Approval | `save_record` | `PATCH /api/content/records/{id}` |
-| Upload or replace a file | At once. Dialog to replace one | At once. With a link, the person chooses the file | Approval to replace one, or to add one to a sensitive document | `upload_file`, `create_upload_link` | `POST /api/content/files`, `POST /api/content/files/multipart/init`, `PUT /api/content/files/multipart/{upload_id}/parts/{part_number}`, `GET /api/content/files/multipart/{upload_id}/status`, `POST /api/content/files/multipart/{upload_id}/complete`, `DELETE /api/content/files/multipart/{upload_id}` |
+| Create a document | [New](using.md#write-in-console) in All records | At once | At once | `save_record` | `POST /api/content/records` |
+| Change text, title, tags, dates, prefix, `external_key`, or search aliases, which only ordinary records have | At once | At once | Approval | `save_record` | `PATCH /api/content/records/{id}` |
+| Upload or replace a file | At once. Dialog to replace one | At once. With a link, the person chooses the file | Approval to replace one, or to add one to a sensitive document | `upload_file` | `POST /api/content/files`, `POST /api/content/files/multipart/init`, `PUT /api/content/files/multipart/{upload_id}/parts/{part_number}`, `GET /api/content/files/multipart/{upload_id}/status`, `POST /api/content/files/multipart/{upload_id}/complete`, `DELETE /api/content/files/multipart/{upload_id}` |
 | Link two documents, or attach a file | At once | At once | Approval | `manage_record_links: link` | `POST /api/content/records/{id}/links` |
 | Remove a link, or detach a file | Dialog | At once | Approval | `manage_record_links: unlink` | `DELETE /api/content/records/{id}/links` |
 | Go back to an earlier version | Dialog. It names who cannot read that version now | At once | Approval | `manage_record: restore_version` | `POST /api/content/records/{id}/versions/{version}/restore` |
@@ -81,17 +81,18 @@ What confirms an action depends on what can go wrong:
 
 | Action | Console | Assistant: ordinary | Assistant: sensitive | MCP | Server |
 | --- | --- | --- | --- | --- | --- |
-| Share with a person | Dialog for an owner or something sensitive | At once. One click for a new owner | One click | `manage_record_access: share` | `POST /api/content/records/access` |
+| Share with a person | Dialog for a new owner or a new share of something sensitive | At once. One click for a new owner | One click for a new share or a new owner | `manage_record_access: share` | `POST /api/content/records/access` |
 | Change what a person can do | Dialog to make an owner or step down | At once. One click for a new owner, or to step down | At once. One click for a new owner, or to step down | `manage_record_access: set_role` | `PUT /api/content/records/access` |
 | Stop sharing with a person | Dialog | At once | At once | `manage_record_access: unshare` | `DELETE /api/content/records/access` |
 | Give up your own access | Dialog | One click | One click | `manage_record_access: leave` | `POST /api/content/records/leave` |
-| Share with a circle | Dialog for something sensitive, or if it adds owners | At once. One click if it adds owners | One click | `manage_record_access: share` | `POST /api/content/records/access` |
+| Share with a circle | Dialog for a new share of something sensitive or if it adds owners | At once. One click if it adds owners | One click for a new share or if it adds owners | `manage_record_access: share` | `POST /api/content/records/access` |
 | Change what a circle can do | At once | At once | At once | `manage_record_access: set_role` | `PUT /api/content/records/access` |
 | Stop sharing with a circle | Dialog | At once. One click if the person does not own the record | At once. One click if the person does not own the record | `manage_record_access: unshare` | `DELETE /api/content/records/access` |
 | See which attached files are not shared | With the action | With the action, or after the click | With the action, or after the click | In the answer of `manage_record_access`, or in the result after a click | In the answers of the calls above |
 | Move to another space | Dialog if it is sensitive, adds owners or has files | At once. One click if it adds owners | One click | `manage_record_access: move` | `PUT /api/content/records/space` |
 
-Sharing gives at least the role that it names, in the console and over MCP. Who can do more already keeps that. To lower a role,
+Sharing gives at least the role that it names, in the console and over MCP. Who can do more already keeps that.
+If somebody reads a sensitive record only through a circle, sharing it with them directly is a new share and needs a click. To lower a role,
 change it with `set_role` or in the console. An assistant names up to 100 records in one call. If one of them cannot change, none
 does, and the error names all that cannot.
 
@@ -198,7 +199,7 @@ An assistant can search a [password manager](permissions.md#password-managers) o
 | Action | Console | Assistant | MCP | Server |
 | --- | --- | --- | --- | --- |
 | See when the list was read, and how many items it has | At once | Only when it was read | `search_passwords` | `GET /api/connected-accounts/{id}/passwords` |
-| Update the list | The person approves on their phone | Never | - | `POST /api/connected-accounts/{id}/passwords/request`, `POST /api/connected-accounts/{id}/passwords/check` |
+| Update the list | The person approves on their phone | It gives a link to the page | `search_passwords` | `POST /api/connected-accounts/{id}/passwords/request`, `POST /api/connected-accounts/{id}/passwords/check` |
 | Find an item, without its secrets | - | At once | `search_passwords` | - |
 | Get one secret of an item, once | - | Only with a click and the phone, for each secret | `get_password` | `POST /api/questions/{id}/phone` |
 
@@ -271,4 +272,4 @@ The [limits of requests](permissions.md#requests) are listed with the permission
 
 ## 4. What is left
 
-- **Not built in the console:** creating a document and changing its `external_key`.
+The console creates a document in your personal space. You can then set, change or clear its `external_key` with **Edit**. An assistant can also save by key to update the document that the key names.

@@ -8,6 +8,7 @@ mod import;
 mod import_status;
 mod item;
 mod mail_changes;
+mod mail_deletions;
 mod mail_drafts;
 mod management;
 mod password_requests;
@@ -31,6 +32,7 @@ pub use import::{
 };
 pub use item::account_of_item;
 pub use mail_changes::ChangedMail;
+pub use mail_deletions::{AskedMail, MailDelete, MailDeleteResult};
 pub use mail_drafts::{DraftFor, DraftOutcome, NewDraft};
 pub use management::TestFailure;
 use myctx_connector_api::{Connection, Connector, ConnectorError, Items, Limits, Login};
