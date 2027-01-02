@@ -1,18 +1,46 @@
 use myctx_connector_api::{Settings, Tested};
-use myctx_database::AuthUser;
+use myctx_database::connected_accounts::accounts::{
+    delete_connected_account_with_audit, toggle_connected_account_enabled_with_audit,
+};
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
+use myctx_database::{AuthUser, ServiceError};
 use myctx_types::{ConnectedAccountUuid, ConnectorKind};
 
+use crate::Connections;
 use crate::accounts::{self, ConnectedAccountChange, ConnectedAccountRecord, open_login};
 use crate::error::ConnectedAccountError;
-use crate::sync::{ConnectedAccountSyncEngine, SyncAuditContext};
+use crate::sync::{ConnectedAccountSyncEngine, ConnectedAccountsHandle, SyncAuditContext};
 
 /// `error` can repeat an answer of the other system. A chat gets `short` instead.
 pub struct TestFailure {
     pub error: ConnectedAccountError,
     pub short: &'static str,
+}
+
+impl Connections {
+    /// The owner can remove an account even while sync is off. In that case there is no cache.
+    pub async fn delete_connected_account(
+        &self,
+        services: Option<&ConnectedAccountsHandle>,
+        auth: &AuthUser,
+        id: ConnectedAccountUuid,
+        audit: ConnectedAccountAuditMeta<'_>,
+    ) -> Result<bool, ServiceError> {
+        let deleted = delete_connected_account_with_audit(
+            &self.database,
+            &auth.caller.with_reason("Delete connected account"),
+            ConnectedAccountOwner::from(auth),
+            id,
+            audit,
+        )
+        .await?;
+        if deleted && let Some(services) = services {
+            services.sync.invalidate_feed_cache(auth.caller.user_id());
+        }
+        Ok(deleted)
+    }
 }
 
 impl ConnectedAccountSyncEngine {
@@ -65,6 +93,26 @@ impl ConnectedAccountSyncEngine {
         .ok_or_else(|| ConnectedAccountError::NotFound("Connected account not found.".into()))?;
         self.invalidate_feed_cache(updated.0.owner_user_id);
         Ok(updated)
+    }
+
+    pub async fn toggle_connected_account(
+        &self,
+        auth: &AuthUser,
+        id: ConnectedAccountUuid,
+        audit: ConnectedAccountAuditMeta<'_>,
+    ) -> Result<Option<bool>, ServiceError> {
+        let enabled = toggle_connected_account_enabled_with_audit(
+            &self.database,
+            &auth.caller.with_reason("Toggle connected account"),
+            ConnectedAccountOwner::from(auth),
+            id,
+            audit,
+        )
+        .await?;
+        if enabled.is_some() {
+            self.invalidate_feed_cache(auth.caller.user_id());
+        }
+        Ok(enabled)
     }
 
     /// The username in the login. `None` if logins of this kind have none.

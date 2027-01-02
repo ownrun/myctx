@@ -32,14 +32,11 @@ pub use myctx_console_api::connected_accounts::{
     ConnectedAccountDefaultsView, ConnectedAccountView,
 };
 use myctx_console_api::endpoints;
-use myctx_database::connected_accounts::accounts::{
-    delete_connected_account_with_audit, toggle_connected_account_enabled_with_audit,
-};
 use myctx_database::connected_accounts::assistants::{
     AssistantSettings, assistant_settings, set_account_access, set_assistant_account,
 };
 use myctx_database::connected_accounts::audit::{
-    ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
+    ConnectedAccountAuditActor, ConnectedAccountAuditMeta,
 };
 use myctx_database::connected_accounts::drafts::{ConnectedAccountDraft, DraftToken};
 use myctx_database::connected_accounts::mail_changes::explain_mail_changes;
@@ -492,20 +489,12 @@ async fn post_api_toggle_connected_account(
     let connected_account_id = parse_uuid(&raw_id, "connected account")?;
 
     let auth = web_session_auth_user(&session);
-    let audit_meta = ui_audit(&auth);
-
-    let Some(enabled) = toggle_connected_account_enabled_with_audit(
-        &state.database,
-        &session.caller().with_reason("Toggle connected account"),
-        ConnectedAccountOwner::from(&auth),
-        connected_account_id,
-        audit_meta,
-    )
-    .await?
+    let Some(enabled) = sync
+        .toggle_connected_account(&auth, connected_account_id, ui_audit(&auth))
+        .await?
     else {
         return Err(connected_account_not_found());
     };
-    sync.invalidate_feed_cache(session.user_id);
     Ok(api_json(
         StatusCode::OK,
         &ConnectedAccountToggleResponse { enabled },
@@ -746,20 +735,18 @@ async fn delete_api_connected_account(
     let connected_account_id = parse_uuid(&raw_id, "connected account")?;
 
     let auth = web_session_auth_user(&session);
-    let audit_meta = ui_audit(&auth);
-
-    let deleted = delete_connected_account_with_audit(
-        &state.database,
-        &session.caller().with_reason("Delete connected account"),
-        ConnectedAccountOwner::from(&auth),
-        connected_account_id,
-        audit_meta,
-    )
-    .await?;
+    let deleted = state
+        .connections
+        .delete_connected_account(
+            state.connected_accounts.as_ref(),
+            &auth,
+            connected_account_id,
+            ui_audit(&auth),
+        )
+        .await?;
     if !deleted {
         return Err(connected_account_not_found());
     }
-    invalidate_feed_cache(&state, session.user_id);
     Ok(api_json(StatusCode::OK, &DeletedResponse { deleted: true }))
 }
 
