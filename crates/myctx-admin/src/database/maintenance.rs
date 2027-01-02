@@ -6,7 +6,7 @@ use std::{env, fs};
 use anyhow::{Context, Result};
 use myctx_config::gc::store_ids;
 use myctx_config::{Config, StoreConfig};
-use myctx_database::maintenance::{Maintenance, Operation};
+use myctx_database::maintenance::{Maintenance, MaintenanceEvidence, MaintenanceTarget, Operation};
 use myctx_types::{BlobRef, StoreName};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -30,9 +30,9 @@ pub enum Command {
         #[arg(long)]
         request_id: Uuid,
         #[arg(long)]
-        target: String,
+        target: MaintenanceTarget,
         #[arg(long)]
-        evidence: String,
+        evidence: MaintenanceEvidence,
         /// Required for S3. Confirm the provider's final result, even if it was a refusal.
         #[arg(long, value_enum)]
         provider_result: Option<Outcome>,
@@ -77,6 +77,8 @@ pub(super) async fn run(cmd: Command) -> Result<()> {
             evidence,
             provider_result,
         } => {
+            let target = target.into_inner();
+            let evidence = evidence.into_inner();
             anyhow::ensure!(
                 !evidence.trim().is_empty(),
                 "supply evidence for this target"

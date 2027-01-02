@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
+use nutype::nutype;
 use serde_json::{Value, json};
 use sqlx::{Executor as _, PgConnection, PgPool, Row as _};
 use uuid::Uuid;
@@ -14,8 +15,15 @@ use crate::tx::SystemTx;
 #[derive(Clone)]
 pub struct Maintenance(PgPool);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Operation {
+#[nutype(validate(not_empty), derive(Clone, Debug, FromStr))]
+pub struct MaintenanceTarget(String);
+
+#[nutype(validate(not_empty), derive(Clone, Debug, FromStr))]
+pub struct MaintenanceEvidence(String);
+
+#[derive(Clone, Copy, PartialEq, Eq, strum::AsRefStr)]
+#[strum(serialize_all = "lowercase")]
+pub enum MaintenanceOperation {
     Daily,
     Full,
     Partial,
@@ -27,21 +35,7 @@ pub enum Operation {
     Backup,
 }
 
-impl Operation {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Daily => "daily",
-            Self::Full => "full",
-            Self::Partial => "partial",
-            Self::Expiry => "expiry",
-            Self::Drain => "drain",
-            Self::Move => "move",
-            Self::Rotate => "rotate",
-            Self::Verify => "verify",
-            Self::Backup => "backup",
-        }
-    }
-}
+pub use MaintenanceOperation as Operation;
 
 // The ticket follows only the future doing this operation. Child tasks do not inherit it.
 // A write uses the same connection for checking the ticket and changing the data.
@@ -134,7 +128,7 @@ impl Maintenance {
         work: impl Future<Output = Result<T>>,
     ) -> Result<Option<T>> {
         let answer = self
-            .step("claim", None, json!({"operation":op.name()}))
+            .step("claim", None, json!({"operation":op.as_ref()}))
             .await?;
         if let Some(reason) = answer["busy"].as_str() {
             if matches!(op, Operation::Daily | Operation::Expiry)

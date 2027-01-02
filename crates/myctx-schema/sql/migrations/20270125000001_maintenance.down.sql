@@ -8,3 +8,6 @@ END;
 $$;
 
 DROP TABLE mcp.maintenance_decisions, mcp.maintenance;
+
+DROP DOMAIN context.maintenance_actor, context.maintenance_evidence;
+DROP DOMAIN context.maintenance_target, context.maintenance_operation;

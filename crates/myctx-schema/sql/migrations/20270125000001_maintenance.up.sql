@@ -1,8 +1,15 @@
+CREATE DOMAIN context.maintenance_operation AS text CHECK (
+  value IN ('daily', 'full', 'partial', 'expiry', 'drain', 'move', 'rotate', 'verify', 'backup')
+);
+CREATE DOMAIN context.maintenance_target AS text CHECK (char_length(value) >= 1);
+CREATE DOMAIN context.maintenance_evidence AS text CHECK (char_length(value) >= 1);
+CREATE DOMAIN context.maintenance_actor AS text;
+
 -- The ticket is private even to the other workers. The pending request can outlive it.
 CREATE TABLE mcp.maintenance (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   paused boolean NOT NULL DEFAULT false,
-  operation text,
+  operation context.maintenance_operation,
   ticket uuid,
   expires timestamptz,
   started timestamptz,
@@ -21,9 +28,9 @@ INSERT INTO mcp.maintenance DEFAULT VALUES;
 
 CREATE TABLE mcp.maintenance_decisions (
   request_id uuid NOT NULL,
-  target text NOT NULL,
+  target context.maintenance_target NOT NULL,
   settled_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-  settled_by name NOT NULL DEFAULT session_user,
-  evidence text NOT NULL,
+  settled_by context.maintenance_actor NOT NULL DEFAULT session_user,
+  evidence context.maintenance_evidence NOT NULL,
   PRIMARY KEY (request_id, target)
 );
