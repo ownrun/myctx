@@ -13,6 +13,7 @@ struct FakeMail {
     /// Empty for a mail without one.
     id: &'static str,
     deleted: bool,
+    gmail: &'static str,
 }
 
 struct FakeFolder {
@@ -49,6 +50,7 @@ fn mail(uid: u32, id: &'static str) -> FakeMail {
         uid,
         id,
         deleted: false,
+        gmail: r"FLAGS () X-GM-LABELS (\Inbox)",
     }
 }
 
@@ -223,6 +225,9 @@ type Task = JoinHandle<Result<(FakeServer, Vec<String>)>>;
 impl FakeMail {
     fn answer(&self, command: &str) -> String {
         let Self { uid, id, .. } = self;
+        if command.ends_with("(UID FLAGS X-GM-LABELS)") {
+            return format!("* 1 FETCH (UID {uid} {})\r\n", self.gmail);
+        }
         let id = match *id {
             "" => String::new(),
             id => format!("Message-ID: <{id}>\r\n"),
@@ -289,7 +294,10 @@ async fn plan(server: FakeServer, action: MoveAction, mail: WantedMail) -> Resul
         }) => {
             let ImapMessageFetchRef { folder, uid, .. } = mail.place;
             let stays = if stays { " and stays" } else { "" };
-            format!("{folder} {uid} to {to}{stays}")
+            match to {
+                Some(to) => format!("{folder} {uid} to {to}{stays}"),
+                None => format!("{folder} {uid} by hand"),
+            }
         }
         Err(error) => error.to_string(),
     })
@@ -492,10 +500,20 @@ async fn moved(
     server: FakeServer,
     moves: &[(&str, u32, &str, bool)],
 ) -> Result<(Vec<String>, FakeServer, Vec<String>)> {
+    moved_as(server, MoveAction::Archive, moves).await
+}
+
+async fn moved_as(
+    server: FakeServer,
+    action: MoveAction,
+    moves: &[(&str, u32, &str, bool)],
+) -> Result<(Vec<String>, FakeServer, Vec<String>)> {
     let moves = moves
         .iter()
         .map(|(from, uid, to, stays)| {
             Ok(MailMove {
+                action,
+                is_gmail: server.capabilities.contains("X-GM-EXT-1"),
                 place: place(from, *uid)?,
                 to: ImapFolder::try_new(*to)?,
                 stays: *stays,
@@ -713,5 +731,202 @@ async fn a_break_before_the_move_is_no_unknown_result() -> Result<()> {
     let (results, _, commands) = moved(server, &[ONE, TWO]).await?;
     assert_eq!(results, ["failed", "failed"]);
     assert!(commands.is_empty(), "{commands:?}");
+    Ok(())
+}
+
+#[rstest]
+#[case::no_archive_needed(MOVE, r"\Trash", "", "INBOX 1 to Old mails")]
+#[case::no_marker(MOVE, "", "", "INBOX 1 by hand")]
+#[case::not_selectable(MOVE, r"\Trash \NoSelect", "", "INBOX 1 by hand")]
+#[case::two_trash_folders(MOVE, r"\Trash", r"\Trash", "INBOX 1 by hand")]
+#[case::uidplus_is_not_enough("UIDPLUS", r"\Trash", "", "INBOX 1 by hand")]
+#[tokio::test]
+async fn only_one_selectable_trash_folder_can_be_offered(
+    #[case] capabilities: &'static str,
+    #[case] uses: &'static str,
+    #[case] school: &'static str,
+    #[case] expected: &str,
+) -> Result<()> {
+    let mut server = server(capabilities, uses);
+    server.folders[1].uses = school;
+    let plan = plan(server, MoveAction::Delete, wanted("INBOX", 1)?).await?;
+    assert_eq!(plan, expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn trash_lookup_recognizes_gmail_labels() -> Result<()> {
+    let mut mailbox = server(GMAIL, r"\Trash");
+    mailbox.folders[1].mails.push(mail(6, "one@example.com"));
+    let wanted = [wanted("INBOX", 1)?, wanted("School", 6)?];
+    let (found, _) = find(mailbox, MoveAction::Delete, &wanted).await?;
+    let mails = found?.into_iter().collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(mails.len(), 2);
+    assert!(mails.iter().all(|one| one.is_gmail));
+    assert_eq!(mails[0].message_id, mails[1].message_id);
+    Ok(())
+}
+
+#[rstest]
+#[case::folder(r"\Drafts", r"FLAGS () X-GM-LABELS (\Inbox)")]
+#[case::label("", r"FLAGS () X-GM-LABELS (\Inbox \Drafts)")]
+#[case::draft("", r"FLAGS () X-GM-LABELS (\Draft)")]
+#[case::flag("", r"FLAGS (\Draft) X-GM-LABELS (\Inbox)")]
+#[case::no_flags("", r"X-GM-LABELS (\Inbox)")]
+#[case::no_labels("", "FLAGS ()")]
+#[case::quoted_draft("", r#"FLAGS () X-GM-LABELS ("\\Inbox" "\\Draft")"#)]
+#[case::quoted_drafts("", r#"FLAGS () X-GM-LABELS ("\\Inbox" "\\Drafts")"#)]
+#[tokio::test]
+async fn gmail_drafts_are_refused_even_under_another_label_or_after_approval(
+    #[case] uses: &'static str,
+    #[case] metadata: &'static str,
+) -> Result<()> {
+    let changed = || {
+        let mut mailbox = server(GMAIL, r"\Trash");
+        mailbox.folders[1].uses = uses;
+        mailbox.folders[1].mails[0].gmail = metadata;
+        mailbox
+    };
+    let item = wanted("School", 5)?;
+    let refused = plan(changed(), MoveAction::Delete, item.clone()).await?;
+    assert!(refused.contains("Gmail may discard a draft"), "{refused}");
+
+    // Even a mail which was safe during the lookup must pass a fresh check on the writing connection.
+    let safe = plan(server(GMAIL, r"\Trash"), MoveAction::Delete, item).await?;
+    assert_eq!(safe, "School 5 to Old mails");
+    let moves = [("School", 5, "Old mails", false)];
+    let (results, after, commands) = moved_as(changed(), MoveAction::Delete, &moves).await?;
+    assert_eq!(results, ["failed"]);
+    assert_eq!(after.uids("School"), [5]);
+    assert!(commands.is_empty(), "{commands:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_gmail_move_checks_draft_status_for_each_uid() -> Result<()> {
+    let mut mailbox = server(GMAIL, r"\Trash");
+    mailbox.folders[0].mails[0].gmail =
+        r#"FLAGS () X-GM-LABELS ("\\Inbox" "\\Important" Trip Draft)"#;
+    mailbox.folders[0].mails[1].gmail = r"FLAGS (\Draft) X-GM-LABELS (\Inbox)";
+    let (results, after, commands) = moved_as(mailbox, MoveAction::Delete, &[ONE, TWO]).await?;
+    assert_eq!(results, ["done Old mails 71", "failed"]);
+    assert_eq!(after.uids("INBOX"), [2]);
+    assert_eq!(commands, [r#"UID MOVE 1 "Old mails""#]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missing_gmail_uid_keeps_its_position_in_the_list() -> Result<()> {
+    let mut mailbox = server(GMAIL, r"\Trash");
+    mailbox.folders[0].mails[0].gmail =
+        r#"FLAGS () X-GM-LABELS ("\\Inbox" "\\Important" Trip Drafts)"#;
+    let mails = [
+        wanted("INBOX", 1)?,
+        wanted("INBOX", 9)?,
+        wanted("School", 8)?,
+    ];
+    let (found, commands) = find(mailbox, MoveAction::Delete, &mails).await?;
+    let found = found?;
+    assert!(matches!(
+        found.as_slice(),
+        [
+            Ok(_),
+            Err(ConnectorError::NotFound),
+            Err(ConnectorError::NotFound)
+        ]
+    ));
+    let checks = commands
+        .iter()
+        .filter(|cmd| cmd.contains("X-GM-LABELS"))
+        .collect::<Vec<_>>();
+    assert_eq!(checks.len(), 1);
+    assert!(checks[0].contains("UID FETCH 1 (UID FLAGS X-GM-LABELS)"));
+    Ok(())
+}
+
+#[rstest]
+#[case::refused(false)]
+#[case::broken(true)]
+#[tokio::test]
+async fn a_failed_gmail_draft_check_never_sends_a_move(#[case] broken: bool) -> Result<()> {
+    let mut mailbox = server(GMAIL, r"\Trash");
+    if broken {
+        mailbox.breaks_after = Some("X-GM-LABELS");
+    } else {
+        mailbox.refuses = Some("X-GM-LABELS");
+    }
+    let (results, after, commands) = moved_as(mailbox, MoveAction::Delete, &[ONE]).await?;
+    assert_eq!(results, ["failed"]);
+    assert_eq!(after.uids("INBOX"), [1, 2]);
+    assert!(commands.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn trash_is_never_guessed_from_the_name() -> Result<()> {
+    let mut server = server(MOVE, "");
+    server.folders[2].name = "Trash";
+    let how = plan(server, MoveAction::Delete, wanted("INBOX", 1)?).await?;
+    assert_eq!(how, "INBOX 1 by hand");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_mail_in_the_trash_cannot_be_deleted_again() -> Result<()> {
+    let trash = server(MOVE, r"\Trash");
+    let how = plan(trash, MoveAction::Delete, wanted("Old mails", 70)?).await?;
+    assert_eq!(how, "This mail is already in the trash.");
+    Ok(())
+}
+
+#[rstest]
+#[case::moves_to_trash(MOVE, r"\Trash", 42, false, "done Old mails 71")]
+#[case::lost_move("UIDPLUS", r"\Trash", 42, false, "failed")]
+#[case::lost_marker(MOVE, "", 42, false, "failed")]
+#[case::lost_access(MOVE, r"\Trash \NoSelect", 42, false, "failed")]
+#[case::renumbered(MOVE, r"\Trash", 43, false, "failed")]
+#[case::never_copy(MOVE, r"\Trash", 42, true, "failed")]
+#[tokio::test]
+async fn trash_is_checked_again_and_only_uid_move_can_change_it(
+    #[case] capabilities: &'static str,
+    #[case] uses: &'static str,
+    #[case] validity: u32,
+    #[case] stays: bool,
+    #[case] expected: &str,
+) -> Result<()> {
+    let mut mail = server(capabilities, uses);
+    mail.uidvalidity = validity;
+    let moves = [("INBOX", 1, "Old mails", stays)];
+    let (results, server, commands) = moved_as(mail, MoveAction::Delete, &moves).await?;
+    assert_eq!(results, [expected]);
+    if expected == "failed" {
+        assert!(commands.is_empty(), "{commands:?}");
+        assert_eq!(server.uids("INBOX"), [1, 2]);
+        assert_eq!(server.uids("Old mails"), [70]);
+    } else {
+        assert_eq!(commands, [r#"UID MOVE 1 "Old mails""#]);
+        assert_eq!(server.uids("INBOX"), [2]);
+        assert_eq!(server.uids("Old mails"), [70, 71]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn moving_to_a_different_trash_folder_needs_a_new_decision() -> Result<()> {
+    let mut mail = server(MOVE, "");
+    mail.folders[1].uses = r"\Trash";
+    let (results, _, commands) = moved_as(mail, MoveAction::Delete, &[ONE]).await?;
+    assert_eq!(results, ["failed"]);
+    assert!(commands.is_empty(), "{commands:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn losing_the_answer_does_not_repeat_a_move_to_trash() -> Result<()> {
+    let mut mail = server(MOVE, r"\Trash");
+    mail.breaks_after = Some("UID MOVE");
+    let (results, _, commands) = moved_as(mail, MoveAction::Delete, &[ONE, TWO]).await?;
+    assert_eq!(results, ["unknown", "failed"]);
+    assert_eq!(commands, [r#"UID MOVE 1 "Old mails""#]);
     Ok(())
 }

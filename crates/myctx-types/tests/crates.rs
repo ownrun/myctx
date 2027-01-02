@@ -455,9 +455,10 @@ fn topics_use_only_those_before_them() -> Result<()> {
 }
 
 /// The files that may name mailboxes, for what nothing else can do. Decision 0021 says which actions these are.
-const KNOW_MAILBOXES: [&str; 5] = [
+const KNOW_MAILBOXES: [&str; 6] = [
     "crates/myctx-connector-host/src/connectors.rs",
     "crates/myctx-connector-host/src/sync/mail_changes.rs",
+    "crates/myctx-connector-host/src/sync/mail_deletions.rs",
     "crates/myctx-connector-host/src/sync/mail_drafts.rs",
     "crates/myctx-connector-host/src/sync/sync_account.rs",
     "crates/myctx-connector-host/src/sync/thread.rs",
@@ -523,6 +524,12 @@ fn systems_in(source: &str, knows_mailboxes: bool) -> Option<&'static str> {
 #[case::none("fn a(kind: ConnectorKind) {}", None)]
 fn names_of_systems_are_found(#[case] code: &str, #[case] expected: Option<&str>) {
     assert_eq!(systems_in(code, false), expected);
+}
+
+#[test]
+fn mailbox_code_still_cannot_name_another_system() {
+    let code = "use myctx_connector_imap::TrashCheck;\nuse myctx_types::PaperlessSettings;";
+    assert_eq!(systems_in(code, true), Some("paperless"));
 }
 
 fn example(name: &str) -> FoundCrate {

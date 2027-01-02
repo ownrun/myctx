@@ -463,6 +463,9 @@ pub enum MoveAction {
     Archive,
     // Back to where it was.
     Unarchive,
+    // To the trash, after the person agrees.
+    #[serde(skip)]
+    Delete,
 }
 
 impl From<MoveAction> for MailAction {
@@ -470,6 +473,7 @@ impl From<MoveAction> for MailAction {
         match action {
             MoveAction::Archive => Self::Archive,
             MoveAction::Unarchive => Self::Unarchive,
+            MoveAction::Delete => Self::Delete,
         }
     }
 }
