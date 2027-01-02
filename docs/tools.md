@@ -201,7 +201,7 @@ A credit card has several secrets, and each needs this. If the password manager 
 | `space` | - | text | Create only (default personal). |
 | `starts_on` | - | text | `YYYY-MM-DD` or RFC 3339. |
 | `tags` | - | list of texts | Lowercase. |
-| `text` | - | text | All of the Markdown. For a file, its description or what it says. |
+| `text` | - | text | Replaces all Markdown. For a file, its description or what it says. |
 | `title` | - | text | Title or file name. Needed without `id`. |
 
 To change parts of a text, read it with `get_record` first. For a file, read `text_of: "description"`. The file itself stays as it is.

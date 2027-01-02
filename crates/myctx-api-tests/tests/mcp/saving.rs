@@ -231,7 +231,7 @@ pub async fn a_part_of_a_long_text(env: &TestServer) -> Result<()> {
             "Entry 2 in `old_texts` is not in the current",
         ),
         (edit("K\u{e4}se", "new"), "more than once"),
-        (edit("| 1 | K", "new"), "Edits 1 and 2"),
+        (edit("| 1 | K", "new"), "Entries 1 and 2"),
         (edit("", "new"), "Entry 2 in `old_texts` is empty"),
         (edit(last, "a\0b"), "Entry 2 in `new_texts`"),
         (

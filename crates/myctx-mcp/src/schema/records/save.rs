@@ -25,11 +25,11 @@ pub struct SaveRecordInput {
     pub prefix: Option<String>,
     /// Title or file name.
     pub title: Option<String>,
-    /// Full Markdown or file description.
+    /// Replaces all Markdown. For a file, its description or what it says.
     pub text: Option<String>,
-    /// Update instead of `text`. Each piece must occur once.
+    /// Update instead of `text`. Copy each piece exactly. It must occur once. All or none.
     pub old_texts: Option<Vec<String>>,
-    /// One replacement per `old_texts` entry, in order. Empty deletes.
+    /// One replacement per piece, in order. Empty string deletes.
     pub new_texts: Option<Vec<String>>,
     /// Lowercase.
     pub tags: Option<Vec<String>>,

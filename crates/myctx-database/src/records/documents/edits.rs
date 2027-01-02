@@ -273,7 +273,7 @@ fn replaced(text: &str, replacements: &[TextReplacement]) -> Result<String, Serv
         .find(|[before, after]| before.found.end > after.found.start)
     {
         return Err(refused(format!(
-            "Edits {} and {} change the same part of the text. Send them as one.",
+            "Entries {} and {} in `old_texts` overlap. Send them as one piece.",
             one.number.min(other.number),
             one.number.max(other.number)
         )));
@@ -379,9 +379,9 @@ mod tests {
     #[rstest]
     #[case::one_is_missing(&[("one", "1"), ("four", "4")], "Entry 2 in `old_texts` is not in")]
     #[case::only_there_after_another(&[("one", "four"), ("four", "4")], "Entry 2 in `old_texts` is not in")]
-    #[case::the_same_piece(&[("one", "1"), ("one", "1")], "Edits 1 and 2")]
-    #[case::overlapping(&[("two three", "2"), ("three", "3"), ("one two", "1")], "Edits 1 and 3")]
-    #[case::one_in_another(&[("three", "3"), ("two", "2"), ("one two", "1")], "Edits 2 and 3")]
+    #[case::the_same_piece(&[("one", "1"), ("one", "1")], "Entries 1 and 2")]
+    #[case::overlapping(&[("two three", "2"), ("three", "3"), ("one two", "1")], "Entries 1 and 3")]
+    #[case::one_in_another(&[("three", "3"), ("two", "2"), ("one two", "1")], "Entries 2 and 3")]
     fn one_wrong_piece_refuses_all(#[case] pieces: &[(&str, &str)], #[case] why: &str) {
         let refused =
             replace("one two three", pieces).map_err(|err| err.public_message().into_owned());
