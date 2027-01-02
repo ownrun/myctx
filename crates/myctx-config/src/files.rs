@@ -385,12 +385,20 @@ impl RawFilesConfig {
         resolve_stores(self, FilesValidationMode::Strict, |_, _| Ok(()))
     }
 
-    pub(crate) fn has_secret(&self) -> bool {
-        self.stores.iter().flat_map(BTreeMap::values).any(|store| {
-            store.access_key_id.is_some()
-                || store.secret_access_key.is_some()
-                || store.session_token.is_some()
-        })
+    pub(crate) fn visit_secrets(&mut self, visit: &mut impl FnMut(String, &mut SecretSetting)) {
+        self.stores.iter_mut().flatten().for_each(|(name, store)| {
+            [
+                ("access_key_id", &mut store.access_key_id),
+                ("secret_access_key", &mut store.secret_access_key),
+                ("session_token", &mut store.session_token),
+            ]
+            .into_iter()
+            .for_each(|(field, value)| {
+                if let Some(value) = value {
+                    visit(format!("files.stores.{name}.{field}"), value);
+                }
+            });
+        });
     }
 }
 

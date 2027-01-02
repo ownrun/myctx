@@ -1,11 +1,12 @@
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
-use myctx_config::Config;
 use myctx_config::search::search_options;
 use myctx_config::stores;
+use myctx_config::{Config, StartupSettings};
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_database::auth::users::EnabledUser;
 use myctx_database::db::DbPools;
@@ -126,8 +127,7 @@ struct Runtime {
 }
 
 impl Runtime {
-    async fn start(wait_for_db: Duration) -> Result<Self> {
-        let mut config = Config::load_from_env()?;
+    async fn start(wait_for_db: Duration, mut config: Config) -> Result<Self> {
         config.verify_runtime_prereqs()?;
         // Before the wait, because a wrong setting does not become right.
         let options = pool_options(&config)?;
@@ -284,8 +284,16 @@ async fn finish_jobs(mut jobs: JoinSet<()>) {
 }
 
 /// Run the background jobs until `stop`. While the database is not ready, try again for `wait_for_db`.
-pub async fn worker(wait_for_db: Duration, stop: impl Future<Output = ()>) -> Result<()> {
-    let runtime = Runtime::start(wait_for_db).await?;
+pub async fn worker(
+    wait_for_db: Duration,
+    key_file: Option<&Path>,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    let runtime = Runtime::start(
+        wait_for_db,
+        StartupSettings::read_for_service()?.start(key_file)?,
+    )
+    .await?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut jobs = runtime.spawn_jobs(&shutdown_rx);
     tracing::info!(jobs = jobs.len(), "myctx worker started");
@@ -304,9 +312,14 @@ pub async fn worker(wait_for_db: Duration, stop: impl Future<Output = ()>) -> Re
 pub async fn serve(
     wait_for_db: Duration,
     with_worker: bool,
+    key_file: Option<&Path>,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    let runtime = Runtime::start(wait_for_db).await?;
+    let runtime = Runtime::start(
+        wait_for_db,
+        StartupSettings::read_for_service()?.start(key_file)?,
+    )
+    .await?;
     runtime
         .oauth
         .discover_all_oidc_providers()

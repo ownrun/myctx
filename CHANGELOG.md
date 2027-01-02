@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- You can encrypt secrets in `config.toml` with a post-quantum age key. See [the settings and commands](docs/decisions/0025-key-from-outside.md#config). `--key-file` names the main key. In `recover-blob` use `--gen-file` for a store generation.
+
 - **Stop the old `gc` service or timer before starting the new worker.** The worker cleans up daily as `myctx_runtime`. `gc --daily` is retired. `gc --only trash` requires an explicit runtime URL. To defer daily collection set `clean_up = false` under `[worker]` on every worker.
 - **Pair your backup job before restarting.** Follow [the new procedure](docs/operations/backup-and-restore.md#back-up-the-instance). Maintenance, backups and file moves share one database claim. `myctx db maintenance status` shows unconfirmed deletions. Moves always verify the new copy. Remove `--no-verify` from scripts.
 - **The [restic backup script](self-hosting/restic/backup.sh) now needs `jq`.** Restore and prune only snapshots tagged `myctx-complete`. A failed backup can leave a partial snapshot. Older backups stay outside automatic retention. See [how to select a backup](docs/operations/backup-and-restore.md#restore-a-backup).

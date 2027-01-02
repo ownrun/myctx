@@ -5,6 +5,8 @@
 # External MCP-capable OAuth 2.1 Authorization Server + OIDC IdP mode (RFC 9728).
 # This file has secrets: the address of the database, and if you use them the tokens of [embeddings], the secrets of
 # sign-in and the S3 keys. So only the user or the group of myctx may read it, or the server does not start.
+# To encrypt a secret, replace its value with { encrypted = true }. Put the armored age list
+# in secrets.encrypted and use --key-file. See docs/decisions/0025-key-from-outside.md.
 # The private keys are still variables (inline or `*_FILE`):
 #   MYCTX_MAIN_KEY_FILE=/etc/myctx/main_key         # for [connectors] and sensitive records
 #   MYCTX_STORE_<NAME>_IDENTITIES_FILE=/etc/myctx/blobs-pq.key   # the private keys of an encrypted store

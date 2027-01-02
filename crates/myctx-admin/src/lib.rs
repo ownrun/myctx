@@ -11,6 +11,9 @@
 //! It logs what a command goes on after, such as a file or a store that it could not clean up, because the report of the
 //! command comes only at its end.
 
+/// Open the settings for one command, also when its key comes through a pipe.
+pub use myctx_config::with_key_file;
+
 pub mod auth;
 pub mod blobs;
 mod data_key;

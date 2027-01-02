@@ -6,6 +6,7 @@
 
 use std::io::Write as _;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -32,6 +33,9 @@ use tracing_subscriber::EnvFilter;
     after_help = "Set MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE for owner commands. Services use server.db_url unless you set one of these overrides."
 )]
 struct Cli {
+    /// File with the main age key for secrets.encrypted. Use /dev/stdin to read a pipe.
+    #[arg(long, global = true, value_name = "PATH")]
+    key_file: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -174,19 +178,40 @@ async fn main() -> Result<()> {
                 || arg.as_encoded_bytes().starts_with(b"--database-url=")),
         "--database-url was removed. Set MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE"
     );
+    let args = || std::env::args_os().skip(1).take_while(|arg| arg != "--");
+    let has = |flag: &str| {
+        args().any(|arg| {
+            arg == flag
+                || arg
+                    .as_encoded_bytes()
+                    .strip_prefix(flag.as_bytes())
+                    .is_some_and(|rest| rest.starts_with(b"="))
+        })
+    };
+    anyhow::ensure!(
+        !has("recover-blob") || !has("--key-file") || has("--store"),
+        "recover-blob now takes the store generation in --gen-file. Use --key-file only for the main key with --store"
+    );
     let cli = Cli::parse();
     if !matches!(cli.command, Command::Serve(_) | Command::Worker(_)) {
         init_command_tracing();
+        if let Some(path) = cli.key_file.as_deref() {
+            return myctx_admin::with_key_file(path, run(cli.command, None)).await;
+        }
     }
-    match cli.command {
+    run(cli.command, cli.key_file.as_deref()).await
+}
+
+async fn run(command: Command, key_file: Option<&Path>) -> Result<()> {
+    match command {
         Command::Serve(args) => {
             init_tracing();
             let wait_for_db = args.startup.wait_for_db();
-            myctx_server::serve(wait_for_db, args.with_worker, shutdown_signal()).await
+            myctx_server::serve(wait_for_db, args.with_worker, key_file, shutdown_signal()).await
         }
         Command::Worker(startup) => {
             init_tracing();
-            myctx_server::worker(startup.wait_for_db(), shutdown_signal()).await
+            myctx_server::worker(startup.wait_for_db(), key_file, shutdown_signal()).await
         }
         Command::Db(command) | Command::LegacyDb(command) => {
             command.run(&myctx_server::connectors()).await

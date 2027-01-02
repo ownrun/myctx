@@ -12,6 +12,7 @@ mod auth;
 mod cli_loaders;
 mod duration;
 mod embeddings;
+mod encrypted;
 mod entered;
 mod files;
 #[cfg(test)]
@@ -43,6 +44,7 @@ pub use cli_loaders::{
     LocalStoreQualifyConfig,
 };
 pub use duration::parse_config_duration;
+pub use encrypted::{StartupSettings, with_key_file};
 pub use files::{
     DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, FilesConfig,
@@ -52,7 +54,7 @@ pub use limits::{FreshAuthTtl, InitialMessages, PollInterval, RequestTimeout};
 use myctx_net_guard::Host;
 pub use quotas::QuotasConfig;
 use reading::parse_toml;
-pub use secret_file::read_secret_file;
+pub use secret_file::{MAX_SECRET_FILE_BYTES, read_secret_file};
 pub use secrets::{
     RuntimeSecrets, database_url_override, load_main_key, load_store_identities,
     missing_main_key_file, refuse_old_name,
@@ -65,7 +67,6 @@ use crate::auth::{RawAuthConfig, resolve_raw_auth};
 use crate::embeddings::{EmbeddingsConfig, RawEmbeddingsConfig, resolve_raw_embeddings};
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
 use crate::limits::{ConnectedAccountsPerUser, MessageBytes, WorkerPollInterval, unwrap_in_const};
-use crate::old_variables::refuse_old_variables;
 use crate::server::{RawServerConfig, resolve_raw_server};
 
 /// Primary default configuration file path when `MYCTX_CONFIG` is unset.
@@ -122,15 +123,8 @@ struct RawConfig {
     embeddings: RawEmbeddingsConfig,
     #[serde(default)]
     quotas: QuotasConfig,
-}
-
-impl RawConfig {
-    fn has_secret(&self) -> bool {
-        self.server.has_secret()
-            || self.auth.has_secret()
-            || self.files.has_secret()
-            || self.embeddings.has_token()
-    }
+    #[serde(default)]
+    secrets: encrypted::Envelope,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -313,29 +307,31 @@ impl Config {
     }
 
     fn read_raw() -> Result<RawConfig> {
-        let config = Self::read_config_toml()?;
-        let raw: RawConfig = parse_toml(&config.contents)
-            .with_context(|| format!("failed to parse configuration from {}", config.source))?;
-        config.refuse_open_secret(raw.has_secret())?;
-        Ok(raw)
+        if let Some(raw) = encrypted::command_settings(Clone::clone) {
+            return Ok(raw);
+        }
+        StartupSettings::read()?.plain()
     }
 
     /// Resolve the health check address without loading runtime credentials.
     pub fn configured_bind_addr() -> Result<std::net::SocketAddr> {
-        Ok(resolve_raw_server(Self::read_raw()?.server)?.bind_addr)
+        Ok(StartupSettings::read()?.bind_addr())
     }
 
     pub fn load_from_env() -> Result<Self> {
-        refuse_old_variables()?;
-        let raw = Self::read_raw()?;
+        Self::runtime(Self::read_raw()?)
+    }
+
+    fn runtime(raw: RawConfig) -> Result<Self> {
         Self::resolve(raw, true, |files| {
             RuntimeSecrets::load_from_env_for_stores(&files.encrypted_stores())
         })
     }
 
     pub fn from_toml_and_secrets(toml_str: &str, secrets: RuntimeSecrets) -> Result<Self> {
-        let raw: RawConfig = parse_toml(toml_str).context("failed to parse config.toml")?;
-        Self::resolve(raw, true, |_| Ok(secrets))
+        Self::resolve(StartupSettings::from_toml(toml_str)?.plain()?, true, |_| {
+            Ok(secrets)
+        })
     }
 
     fn resolve(
@@ -627,7 +623,7 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
         let config =
             Config::read_config_from(Err(std::env::VarError::NotPresent), Some(path.clone()))?;
-        let raw: RawConfig = parse_toml(&config.contents)?;
+        let mut raw: RawConfig = parse_toml(&config.contents)?;
         let checked = config.refuse_open_secret(raw.has_secret());
         assert_eq!(checked.is_ok(), allowed);
         if let Err(error) = checked {

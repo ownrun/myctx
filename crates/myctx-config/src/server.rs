@@ -81,9 +81,9 @@ struct ServerOriginsConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawServerConfig {
-    db_url: Option<SecretSetting>,
+    pub(crate) db_url: Option<SecretSetting>,
     #[serde(default = "default_bind_addr")]
-    bind_addr: SocketAddr,
+    pub(crate) bind_addr: SocketAddr,
     public_base_url: PublicBaseUrl,
     #[serde(default)]
     public_tool_list: bool,
@@ -147,12 +147,6 @@ fn default_file_request_timeout() -> RequestTimeout {
 
 fn default_trash_days() -> u16 {
     30
-}
-
-impl RawServerConfig {
-    pub(crate) fn has_secret(&self) -> bool {
-        self.db_url.is_some()
-    }
 }
 
 #[derive(Debug, Clone)]

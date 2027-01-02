@@ -6,12 +6,13 @@ license = { workspace = true }
 description = "Checks and makes the age keys of myctx"
 
 [dependencies]
-age = { workspace = true }
+age = { workspace = true, features = ["armor"] }
 bech32 = { workspace = true }
 myctx-secret = { workspace = true }
 nutype = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }

@@ -37,10 +37,20 @@ fn profiles_by_name<'de, D: Deserializer<'de>>(
 }
 
 impl RawEmbeddingsConfig {
-    pub(crate) fn has_token(&self) -> bool {
-        self.profiles
-            .values()
-            .any(|provider| !matches!(provider, RawProvider::Compatible { token: None, .. }))
+    pub(crate) fn visit_secrets(&mut self, visit: &mut impl FnMut(String, &mut SecretSetting)) {
+        self.profiles.iter_mut().for_each(|(name, provider)| {
+            let token = match provider {
+                RawProvider::Cloudflare { account_id, token } => {
+                    visit(format!("embeddings.profiles.{name}.account_id"), account_id);
+                    Some(token)
+                }
+                RawProvider::BgeM3 { token, .. } => Some(token),
+                RawProvider::Compatible { token, .. } => token.as_mut(),
+            };
+            if let Some(token) = token {
+                visit(format!("embeddings.profiles.{name}.token"), token);
+            }
+        });
     }
 }
 

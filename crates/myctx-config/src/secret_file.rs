@@ -6,7 +6,7 @@ use std::str::Utf8Error;
 use myctx_secret::SecretText;
 use zeroize::Zeroizing;
 
-const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
+pub const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
 
 /// Why a file with a secret was refused. The caller names the file.
 #[derive(Debug, thiserror::Error)]
@@ -35,7 +35,11 @@ pub fn read_secret_file(path: &Path) -> Result<SecretText, SecretFileError> {
 
         let found = file.metadata()?;
         let mode = found.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 && !found.file_type().is_fifo() {
+        // systemd can put a read-only credential in its service-private folder with mode 0440.
+        let credential = mode == 0o440
+            && std::env::var_os("CREDENTIALS_DIRECTORY")
+                .is_some_and(|dir| is_credential(path, Path::new(&dir)));
+        if mode & 0o077 != 0 && !credential && !found.file_type().is_fifo() {
             return Err(SecretFileError::OpenToOthers { mode });
         }
     }
@@ -47,6 +51,13 @@ pub fn read_secret_file(path: &Path) -> Result<SecretText, SecretFileError> {
         return Err(SecretFileError::TooLarge);
     }
     Ok(std::str::from_utf8(&bytes)?.into())
+}
+
+#[cfg(unix)]
+fn is_credential(path: &Path, directory: &Path) -> bool {
+    directory.is_absolute()
+        && path.parent() == Some(directory)
+        && path.symlink_metadata().is_ok_and(|entry| entry.is_file())
 }
 
 #[cfg(all(test, unix))]
@@ -62,6 +73,7 @@ mod tests {
     #[rstest]
     #[case(0o600, true)]
     #[case(0o400, true)]
+    #[case(0o440, false)]
     #[case(0o640, false)]
     #[case(0o604, false)]
     #[case(0o610, false)]
@@ -92,6 +104,19 @@ mod tests {
             }
             anyhow::Ok(())
         })
+    }
+
+    #[test]
+    fn a_credential_must_be_a_file_in_the_service_folder() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let key = directory.path().join("credential");
+        fs::write(&key, "demo")?;
+        assert!(is_credential(&key, directory.path()));
+        assert!(!is_credential(&key, Path::new("")));
+        let link = directory.path().join("link");
+        symlink(&key, &link)?;
+        assert!(!is_credential(&link, directory.path()));
+        Ok(())
     }
 
     /// macOS cannot change the mode of a pipe.

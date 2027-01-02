@@ -1,6 +1,6 @@
 # Encrypt the config, and bring its key at each start
 
-**Accepted.** It replaces [the two keys of 0019](0019-standalone-files.md#keys). Nothing of it is built yet. [Building it](#building) says in which order it comes.
+**Accepted.** It replaces [the two keys of 0019](0019-standalone-files.md#keys). The [first step](#building) supports an encrypted list with `--key-file`. The old keys for the database and the stores still apply until their steps land.
 
 ## 1. Why
 

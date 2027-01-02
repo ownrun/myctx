@@ -20,11 +20,13 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 # Count stores in file order when reporting an invalid name.
 toml = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+age = { workspace = true }
 myctx-test-basics = { workspace = true }
 rstest = { workspace = true }
 serde_json = { workspace = true }

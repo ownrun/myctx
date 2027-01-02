@@ -50,6 +50,7 @@ pub fn database_url_override<T, E>(
 #[derive(Debug, Clone)]
 pub(crate) enum SecretSetting {
     Text(SecretText),
+    Encrypted,
     /// Says why.
     Wrong(&'static str),
 }
@@ -57,8 +58,18 @@ pub(crate) enum SecretSetting {
 impl<'de> Deserialize<'de> for SecretSetting {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         // `serde` also asks for a field that is not there, and only an `Option` can tell.
-        Ok(match Option::<SecretText>::deserialize(deserializer) {
-            Ok(Some(text)) => Self::Text(text),
+        #[derive(Deserialize)]
+        #[serde(untagged, deny_unknown_fields)]
+        enum Entry {
+            Text(SecretText),
+            Mark { encrypted: bool },
+        }
+        Ok(match Option::<Entry>::deserialize(deserializer) {
+            Ok(Some(Entry::Text(text))) => Self::Text(text),
+            Ok(Some(Entry::Mark { encrypted: true })) => Self::Encrypted,
+            Ok(Some(Entry::Mark { encrypted: false })) => {
+                Self::Wrong("the mark must say encrypted = true")
+            }
             Ok(None) => Self::Wrong("it is missing"),
             Err(_) => Self::Wrong("must be a text in quotes"),
         })
@@ -66,9 +77,14 @@ impl<'de> Deserialize<'de> for SecretSetting {
 }
 
 impl SecretSetting {
+    pub(crate) fn is_plain(&self) -> bool {
+        !matches!(self, Self::Encrypted)
+    }
+
     pub(crate) fn into_text(self) -> Result<SecretText> {
         let text = match self {
             Self::Text(text) => text,
+            Self::Encrypted => anyhow::bail!("encrypted setting, supply --key-file"),
             Self::Wrong(reason) => anyhow::bail!(reason),
         };
         anyhow::ensure!(!text.expose().is_empty(), "it is empty");

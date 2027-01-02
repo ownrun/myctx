@@ -1,6 +1,6 @@
-//! What is a valid `age` key, and how is one made?
+//! How does myctx make and check `age` keys and open a short armored text?
 //!
-//! Never knows: Files, the network, settings, what a key opens, or who asks.
+//! Never knows: Files, the network, settings, the meaning of the text, or who asks.
 //!
 //! `age` calls a private key an identity and a public key a recipient. [`AgeIdentities`] are the private keys from
 //! one text, which the caller has read. [`AgeRecipient`] is one public key.
@@ -11,9 +11,11 @@
 //! No error, `Debug` or `Display` shows a private key. Only [`new_identity`] and [`AgeIdentities::private_keys`] give
 //! one out as text, in an [`AgePrivateKey`].
 
+mod armor;
 mod identities;
 mod recipient;
 
+pub use armor::OpenError;
 pub use identities::{
     AgeIdentities, AgeIdentitiesError, AgePrivateKey, ClassicalKeys, new_identity,
 };
