@@ -3,6 +3,7 @@ use serde_json::{Map, Value};
 
 use crate::connection::Connection;
 use crate::error::ConnectorError;
+use crate::files::FileChanges;
 use crate::items::Items;
 use crate::login::Login;
 use crate::passwords::Passwords;
@@ -51,6 +52,11 @@ pub trait Connector: Send + Sync {
 
     /// If a person can search and import what is in it.
     fn items(&self) -> Option<&dyn Items> {
+        None
+    }
+
+    /// If the caller can change files there.
+    fn file_changes(&self) -> Option<&dyn FileChanges> {
         None
     }
 

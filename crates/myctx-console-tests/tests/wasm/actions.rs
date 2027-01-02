@@ -14,8 +14,8 @@ use myctx_console_tests::fixtures::{
 };
 use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
-    AgentId, CallAction, CallUuid, LinkRelation, MailAddress, MailChangeState, RecordKind,
-    RecordUuid, Username,
+    AgentId, CallAction, CallUuid, FileChangeState, LinkRelation, MailAddress, MailChangeState,
+    RecordKind, RecordUuid, Username,
 };
 use serde_json::json;
 use tokio::sync::watch;
@@ -52,6 +52,7 @@ fn action(action: CallAction, records: Vec<ActionRecordView>) -> Result<ActionVi
         reason: None,
         allowed: false,
         mails: Vec::new(),
+        file_changes: Vec::new(),
     })
 }
 
@@ -61,6 +62,43 @@ async fn sign_in(page: &Page) -> Result<()> {
         .await?;
     page.route_json("**/api/content/records?*", empty_records_response())
         .await
+}
+
+#[tokio::test]
+async fn file_changes_show_unknown_results_separately_from_failures() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    sign_in(&page).await?;
+    let mut upload = action(CallAction::SaveConnectedFile, Vec::new())?;
+    upload.to = Some("Receipts".into());
+    upload.file_changes = vec![FileChangeState::Unknown];
+    let mut moves = action(CallAction::DeleteConnectedFile, Vec::new())?;
+    moves.to = Some("Invoices".into());
+    moves.file_changes = vec![
+        FileChangeState::Done,
+        FileChangeState::Failed,
+        FileChangeState::Unknown,
+        FileChangeState::Done,
+    ];
+    page.route_json(
+        "**/api/actions*",
+        ActionsResponse {
+            actions: vec![upload, moves],
+            next_cursor: None,
+        },
+    )
+    .await?;
+    page.goto(&env.url("/?tab=actions")).await?;
+    let row = |account: &str| page.locator(".action-row").filter_has_text(account);
+    row("Receipts")
+        .get_by_text(NameMatch::exact("1 with unknown result"))
+        .wait_for()
+        .await?;
+    row("Invoices")
+        .get_by_text("2 completed, 1 failed, 1 with unknown result")
+        .wait_for()
+        .await?;
+    page.close().await
 }
 
 #[tokio::test]

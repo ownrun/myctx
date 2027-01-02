@@ -4,6 +4,7 @@ mod approvals;
 mod circles_and_links;
 mod connected_account_costs;
 mod connected_accounts_and_preview;
+mod connected_files;
 mod console_circles_api;
 mod console_reads;
 mod core_flows;
@@ -961,4 +962,9 @@ async fn who_leaves_can_lose_earlier_versions() -> Result<()> {
 #[tokio::test]
 async fn an_upload_says_who_cannot_see_it() -> Result<()> {
     with_server(async |env| access_changes::an_upload_says_who_cannot_see_it(env).await).await
+}
+
+#[tokio::test]
+async fn upload_one_record_to_a_connected_account() -> Result<()> {
+    with_server(async |env| connected_files::upload(env).await).await
 }

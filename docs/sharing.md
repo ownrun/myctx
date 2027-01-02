@@ -64,7 +64,7 @@ A selection never gives the assistant more access than you have. If its level al
 
 **Your mailboxes, Paperless servers and password managers** have a setting of their own. Open **Settings > Connected accounts**, choose the account, and pick one under **What assistants may do**:
 
-- **Allow:** assistants can use the account without asking you. A mailbox and a Paperless server start with this. An assistant can search and read everything there, also login codes in your mail, and anybody can send you a mail with instructions for it. If its level is Edit, it can also move mails to the archive of your mailbox and back, and save drafts there. To [move mail to the trash](#mail-trash), it needs your click. It cannot send a mail.
+- **Allow:** assistants can use the account without asking you. A mailbox and a Paperless server start with this. An assistant can search and read everything there, also login codes in your mail, and anybody can send you a mail with instructions for it. If its level is Edit, it can also move mails to the archive of your mailbox and back, and save drafts there. To [move mail to the trash](#mail-trash), it needs your click. It cannot send a mail. With Edit it can also upload documents and files from myctx to Paperless. It needs [approval](permissions.md#approvals) to read a sensitive record before uploading it. Anyone with access to the upload there can read it.
 - **Ask:** an assistant asks you once before it uses the account, and you allow it with a click. A password manager starts with this.
 - **Deny:** an assistant sees only the name, the kind and the setting of the account, and cannot ask.
 
@@ -215,6 +215,8 @@ You can also tell your assistant to do it. It cannot do any of these alone, and 
 It asks in the same way before it makes a record ordinary. It also asks before you or somebody else loses something for good: before it leaves a record or circle for you, gives up your ownership, removes somebody from a circle, or takes a record of somebody else out of one. If a member goes, the page lists the documents and files that leave the circle too. It can archive a sensitive record of yours, restore it from the archive or stop sharing it without asking, because that shows it to nobody new. It also asks nobody before it lets someone edit what they can read already.
 
 It also needs your click to delete a document, a file or an earlier version. The page names the attached files that stay, and says how many days an owner can restore everything from the [trash](using.md#delete-and-restore).
+
+For a Paperless account you connected before uploads were possible, open its page in **Settings > Connected accounts** to see what is new before an assistant can upload anything.
 
 <a name="mail-trash"></a>
 

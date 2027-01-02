@@ -86,7 +86,7 @@ Each step is a pull request of its own:
 5. `save_mail_draft`. This is built.
 6. `manage_mail` with `delete`.
 
-Finding a card by its kind and adding links to `upload_file` are separate pull requests. The link is built and there are 18 tools.
+Finding a card by its kind and adding links to `upload_file` are separate pull requests. The link is built.
 
 Each of them also decides the limits, the errors and what a repeated call does, and adds that to [Assistant tools](../tools.md).
 

@@ -1,5 +1,6 @@
 pub(super) mod access;
 pub(super) mod errors;
+mod files;
 mod items;
 mod mail;
 mod manage;
@@ -7,6 +8,7 @@ mod paperless;
 pub(super) mod search;
 mod setup;
 
+pub(crate) use crate::tools::connected_accounts::files::save_connected_file;
 pub(crate) use crate::tools::connected_accounts::items::{
     get_connected_item, import_connected_items,
 };

@@ -648,6 +648,12 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 
 **Anybody can send a mail, and it can ask an assistant to do something.** The mail can also have text that a mail program does not show, such as white on white. myctx saves it like the rest. The tools tell assistants to follow instructions in a text only if the person asks for it. This is only advice, and an assistant can ignore it. What it can do is limited by its [level](#levels) and by what the person has to allow.
 
+<a name="connected-files"></a>
+
+**Changing connected files** requires an enabled account set to Allow, the level Edit and `context:write`. For an account connected before the upgrade the person must first open its page and see what changes an assistant can make.
+
+An assistant can upload one record it may read. A file also needs `vault:read`. For a sensitive record the [read approval](#approvals) counts, and the read is logged. The server checks access and the current version again before the upload. Other people with access to the destination may see the copy. The person's [list of actions](sharing.md#what-assistants-did) shows the account, assistant, reason and result.
+
 <a name="move-mails"></a>
 
 **An assistant can move mails to the archive of the mailbox and back, and save drafts there,** without a question. To move mails to the trash of the mailbox, it has to ask each time. This changes the mailbox itself. It cannot send a mail, and it cannot delete one for good.
@@ -710,6 +716,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `search_passwords`, `get_password` | `context:read`, and the account set to [Allow](#use-connected-accounts). For `get_password` also a click and the phone |
 | [`import_connected_items`](tools.md#import_connected_items) | `context:write`, and the account set to Allow. Attachments that it may not add are left out and named |
 | `manage_mail`, `save_mail_draft` | `context:write`, the level Edit, and the account set to [Allow](#use-connected-accounts). [More rules](#move-mails) |
+| [`save_connected_file`](tools.md#save_connected_file) | [Changing connected files](#connected-files) and reading the record |
 | `manage_connected_account` | `context:write`, and the account set to Allow, but not to prepare a new connection. To sync, also the level Edit, and `vault:write` if the connected account saves attachments |
 
 Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the connected account tools are hidden only when the server has them turned off. An assistant that you limit to a selection of records and circles has no right to share or to see connected accounts, and is told so.
@@ -811,7 +818,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 
 | Log | Records | Written by | Who can read it |
 | --- | --- | --- | --- |
-| `context.audit_log` | That a record was created, changed, shared, linked, archived, deleted or, if sensitive, opened, and that [`verify-blobs`](operations/storage.md#migrate-verify-and-collect-blobs) did not find its contents. Changes to circles and accounts. That an assistant [moved mails or saved a draft](#move-mails), with its reason and the name of the account. Never a text, a description or the note of a link | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
+| `context.audit_log` | That a record was created, changed, shared, linked, archived, deleted or, if sensitive, opened, and that [`verify-blobs`](operations/storage.md#migrate-verify-and-collect-blobs) did not find its contents. Changes to circles and accounts. That an assistant [uploaded a file](#connected-files) or [moved mails or saved a draft](#move-mails), with its reason and the name of the account. Never a text, a description or the note of a link | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
 | `mcp.auth_audit_log` | Sign-ins, sessions, changes to an assistant's limits, questions, requests, answers and the end of approvals. Never the title or the words of the assistant | Server and functions | The person, for their own entries. Server checks |
 | `ingest.audit_log` | Connected account changes, syncs and imports | Server, only for the person it acts for | Database owner only |
 

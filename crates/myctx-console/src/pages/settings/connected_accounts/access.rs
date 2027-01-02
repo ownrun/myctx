@@ -38,16 +38,25 @@ fn AccessHint(kind: ConnectorKind) -> impl IntoView {
     }
 }
 
-/// What assistants can do since the person connected the mailbox. Until this was here, the server lets no assistant do it.
+/// Show what assistants can do before letting them change an older account.
 #[component]
-pub(super) fn NewForAssistants(on_shown: Callback<()>) -> impl IntoView {
+pub(super) fn NewForAssistants(kind: ConnectorKind, on_shown: Callback<()>) -> impl IntoView {
+    let notice = match kind {
+        ConnectorKind::Imap => {
+            "Assistants with the level Edit that may use this mailbox can now also move mails to the archive and back, and save drafts. They do not ask each time, and they cannot send a mail. Moving mail to the trash needs your click each time. You see moves and drafts under What assistants did, and can move archived mails back there. If you do not want that, choose another setting below."
+        }
+        ConnectorKind::Paperless => {
+            "Assistants with the level Edit that may use this account can now upload documents and files from myctx without asking each time. Moving a document and all its versions to the trash needs your click each time. You see changes under What assistants did. If you do not want that, choose another setting below."
+        }
+        ConnectorKind::Bitwarden => return ().into_any(),
+    };
     Effect::new(move || on_shown.run(()));
     view! {
         <p class="security-note" role="note">
-            <strong>"New: "</strong>
-            "Assistants with the level Edit that may use this mailbox can now also move mails to the archive and back, and save drafts. They do not ask each time, and they cannot send a mail. Moving mail to the trash needs your click each time. You see moves and drafts under What assistants did, and can move archived mails back there. If you do not want that, choose another setting below."
+            <strong>"New: "</strong>{notice}
         </p>
     }
+    .into_any()
 }
 
 /// The setting of an account that the person is about to connect.

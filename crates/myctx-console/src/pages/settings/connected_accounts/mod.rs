@@ -19,14 +19,16 @@ use myctx_console_api::connected_accounts::{
 };
 use myctx_types::{AccountAccess, AgentId, ConnectedAccountUuid, ConnectorSettings, SpaceName};
 
-use self::access::{AccountAccessSection, NewAccountAccess, NewForAssistants};
-use self::bitwarden_form::BitwardenConnectedAccountEditor;
-use self::imap_form::ImapConnectedAccountEditor;
-pub use self::model::*;
-use self::paperless_form::PaperlessConnectedAccountEditor;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::ShellContext;
 use crate::pages::access::question::count_open;
+use crate::pages::settings::connected_accounts::access::{
+    AccountAccessSection, NewAccountAccess, NewForAssistants,
+};
+use crate::pages::settings::connected_accounts::bitwarden_form::BitwardenConnectedAccountEditor;
+use crate::pages::settings::connected_accounts::imap_form::ImapConnectedAccountEditor;
+pub use crate::pages::settings::connected_accounts::model::*;
+use crate::pages::settings::connected_accounts::paperless_form::PaperlessConnectedAccountEditor;
 use crate::routes::{
     ConnectedAccountRouteTarget, FlashMessage, SettingsRoute, is_auth_redirect_error,
 };
@@ -941,7 +943,7 @@ pub fn ConnectedAccountsSettingsView(
                         connected_accounts.get().into_iter().find(|s| s.id == edit_id)
                     });
                     // It stays until the person leaves the page, also after the server knows.
-                    let news = kind == ConnectorKindWire::Imap && !src.changes_explained;
+                    let news = !src.changes_explained;
                     let show_draft_banner = Signal::derive(move || {
                         pending_draft
                             .get()
@@ -1026,7 +1028,7 @@ pub fn ConnectedAccountsSettingsView(
                         }
                     };
                     view! {
-                        {news.then(|| view! { <NewForAssistants on_shown=Callback::new(move |()| explained.run(edit_id)) /> })}
+                        {news.then(|| view! { <NewForAssistants kind on_shown=Callback::new(move |()| explained.run(edit_id)) /> })}
                         {editor}
                         <AccountAccessSection
                             kind

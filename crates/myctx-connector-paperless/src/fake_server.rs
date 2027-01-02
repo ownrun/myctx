@@ -27,6 +27,13 @@ pub async fn connect(
 pub async fn address_of(
     answer: impl Fn(&str) -> (u16, Vec<u8>) + Send + Sync + 'static,
 ) -> anyhow::Result<String> {
+    requests(move |_, path, _, _| answer(path)).await
+}
+
+/// Receives the method, path, headers and whole body of each authenticated request.
+pub async fn requests(
+    answer: impl Fn(&str, &str, &str, &[u8]) -> (u16, Vec<u8>) + Send + Sync + 'static,
+) -> anyhow::Result<String> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = format!("http://{}", listener.local_addr()?);
     let answer = Arc::new(answer);
@@ -45,12 +52,35 @@ pub async fn address_of(
 
 async fn respond(
     mut stream: TcpStream,
-    answer: &(impl Fn(&str) -> (u16, Vec<u8>) + Sync),
+    answer: &(impl Fn(&str, &str, &str, &[u8]) -> (u16, Vec<u8>) + Sync),
 ) -> std::io::Result<()> {
     let mut request = vec![0; 8192];
-    let size = stream.read(&mut request).await?;
-    let request = String::from_utf8_lossy(&request[..size]);
-    let path = request.split_whitespace().nth(1).unwrap_or("/");
+    let mut size = 0;
+    let end = loop {
+        let read = stream.read(&mut request[size..]).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        size += read;
+        if let Some(at) = request[..size].windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+    };
+    let (headers, rest) = request.split_at_mut(end);
+    let request = String::from_utf8_lossy(headers);
+    let mut words = request.split_whitespace();
+    let method = words.next().unwrap_or_default();
+    let path = words.next().unwrap_or("/");
+    let length = request
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, n)| n.parse::<usize>().ok())
+        .unwrap_or_default();
+    let mut body = rest[..size - end].to_vec();
+    let received = body.len();
+    body.resize(length, 0);
+    stream.read_exact(&mut body[received..]).await?;
     let allowed = request
         .lines()
         .filter_map(|line| line.split_once(": "))
@@ -58,7 +88,7 @@ async fn respond(
             name.eq_ignore_ascii_case("authorization") && value == format!("Token {TOKEN}")
         });
     let (status, body) = if allowed {
-        answer(path)
+        answer(method, path, &request, &body)
     } else {
         (401, Vec::new())
     };

@@ -360,6 +360,14 @@ pub(crate) struct SaveMailDraftOutput {
     pub error: Option<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SaveConnectedFileInput {
+    pub id: String,
+    pub account_id: String,
+    pub reason: String,
+}
+
 /// It has the token of a draft.
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
 pub(crate) struct SetupUrl(SecretText);

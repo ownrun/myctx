@@ -4,7 +4,7 @@ use myctx_connector_api::{ConnectorError, Failure, Reason};
 use myctx_net_guard::{AddressError, ConnectError, Host, ServerAddress, http_client_builder};
 use myctx_types::PaperlessLogin;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};
-use reqwest::{Client, Response, StatusCode, Url};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url};
 
 use crate::doc_id::PaperlessDocId;
 use crate::login::authorization;
@@ -31,6 +31,7 @@ impl Server {
         let client = http_client_builder(address.as_ref(), allowed_private_hosts)
             .await
             .map_err(not_connected)?
+            .retry(reqwest::retry::never())
             .timeout(TIMEOUT)
             .build()
             .map_err(|error| {
@@ -101,6 +102,13 @@ impl Server {
         Ok(bytes)
     }
 
+    pub(crate) fn change(&self, method: Method, path: &str) -> RequestBuilder {
+        self.client
+            .request(method, api(&self.address, path))
+            .header(AUTHORIZATION, self.authorization.clone())
+            .header(ACCEPT, "application/json")
+    }
+
     async fn get(&self, url: Url, accept: &'static str) -> Result<Response, ConnectorError> {
         let response = self
             .client
@@ -152,6 +160,20 @@ fn no_answer(error: reqwest::Error) -> ConnectorError {
     }
 }
 
+/// A definite refusal. In particular a gateway timeout can follow a successful change.
+pub(crate) fn refused(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::BAD_REQUEST
+            | StatusCode::UNAUTHORIZED
+            | StatusCode::FORBIDDEN
+            | StatusCode::NOT_FOUND
+            | StatusCode::METHOD_NOT_ALLOWED
+            | StatusCode::PAYLOAD_TOO_LARGE
+            | StatusCode::UNSUPPORTED_MEDIA_TYPE
+    )
+}
+
 fn check_status(status: StatusCode) -> Result<(), ConnectorError> {
     let code = status.as_u16();
     match status {
@@ -177,7 +199,7 @@ fn check_status(status: StatusCode) -> Result<(), ConnectorError> {
 }
 
 /// `None` if the answer is larger.
-async fn read_body(
+pub(crate) async fn read_body(
     mut response: Response,
     max_bytes: usize,
 ) -> Result<Option<Vec<u8>>, ConnectorError> {

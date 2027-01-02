@@ -19,7 +19,7 @@ Every tool that myctx gives to assistants over MCP: what it takes, what it retur
 | Open | `get_record`, `get_connected_item`, `get_password` |
 | Change what is in myctx | `save_record`, `manage_record`, `manage_record_links`, `upload_file` |
 | Change a mailbox | `manage_mail`, `save_mail_draft` |
-| Work with connected accounts | `import_connected_items`, `manage_connected_account` |
+| Work with connected accounts | `import_connected_items`, `save_connected_file`, `manage_connected_account` |
 | Share and ask | `manage_record_access`, `manage_circle`, `create_approval_link`, `manage_assistant` |
 
 The lines about rights are short. [Permissions](permissions.md#63-what-each-tool-needs) has the details, and [the list of actions](actions.md) says who confirms what. A write scope always needs its read scope too.
@@ -347,6 +347,20 @@ If the mail server does not say which folder is for drafts, nothing is saved and
 
 ## 7. Work with connected accounts
 
+### `save_connected_file`
+
+**Built.** Uploads one new file to a connected account. For a document it sends the current text as a plain text file, without its attachments. For a file it sends the contents, without its description. A link to a file stored elsewhere has no contents to send.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `id` | Yes | text | The ID of a document or file in myctx. |
+| `account_id` | Yes | text | The destination account. |
+| `reason` | Yes | text | Why. |
+
+**Rights:** [Changing connected files](permissions.md#connected-files). The upload itself needs no click.
+
+**Answer:** `result` is `done` after the account confirms the new file, `failed` on refusal, or `unknown` if the answer is missing or the account is still working. After `unknown`, check there. Do not repeat the upload.
+
 ### `import_connected_items`
 
 **Built.** Copies a mail, a thread or a document of Paperless into myctx, where it is a record like any other.
@@ -460,7 +474,6 @@ These belong to later steps of [decision 0022](decisions/0022-connected-accounts
 
 | Tool | Does | Arguments | Asks |
 | --- | --- | --- | --- |
-| `save_connected_file` | Uploads a document or file of myctx to Paperless | `id`, `account_id`, `reason` | No |
 | `manage_connected_file` | Moves documents of Paperless to its trash | `action: delete`, `items`, `reason`, `request_id` | A click, each time |
 | `send_mail` | Sends a mail | As `save_mail_draft`, and `request_id` | A click, each time |
 | `save_password` | Saves a new login | `account_id`, `name`, `website`, `username`, `reason`, `request_id`. How the password gets there is open | A click and the phone, each time |

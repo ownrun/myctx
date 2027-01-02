@@ -349,6 +349,7 @@ says what assistants may do with connected accounts.
 | --- | --- | --- |
 | Settings, login, test of the connection, words for errors. Also the username, if the login has one | The trait `Connector` | Every system |
 | List, preview and import items | The trait `Items` | Mailboxes and Paperless |
+| Upload a file | The trait `FileChanges` | Connected file accounts |
 | Ask on the phone, list and show passwords | The trait `Passwords` | Password managers |
 | Read a thread, archive and move back, move mail to the trash, save a draft, find new mail | A direct call to `myctx-connector-imap` | Mailboxes |
 
@@ -356,7 +357,7 @@ says what assistants may do with connected accounts.
   had `Threads`, `Moves`, `SavesDrafts` and `FindsNew`, and the tests of mail replace the connection to the mail server, not the connector.
   `Passwords` also has only Bitwarden behind it today. It stays, because its steps are the same for every password manager, and the
   tests replace the vault.
-- **What gets simpler:** of eight traits, three stay, and `Usernames` becomes a part of `Connector`. A reader gets from the host directly
+- **What gets simpler:** `Usernames` becomes a part of `Connector`. A reader gets from the host directly
   to the code for mail. The types for a thread, a move and a draft are in the crate that makes them. One function in the host checks
   that an account is a mailbox. Before, each action asked for its own trait.
 - **What it costs:**
