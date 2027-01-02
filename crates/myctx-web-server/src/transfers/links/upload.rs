@@ -9,6 +9,7 @@ use axum::response::{Html, IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use myctx_database::records::files::contents::UploadedFileResult;
+use myctx_database::records::files::place::UploadPlace;
 use myctx_database::records::quotas::{UploadBudget, upload_budget};
 use myctx_database::{Database, ServiceError};
 use myctx_transfers::{
@@ -40,6 +41,7 @@ pub struct RawUploadQuery {
 
 pub async fn parse_and_stage_gateway_multipart(
     store: &FileStore,
+    place: &UploadPlace,
     multipart: Multipart,
     budget: UploadBudget,
     max_bytes: u64,
@@ -52,7 +54,8 @@ pub async fn parse_and_stage_gateway_multipart(
         max_fields: None,
         reject_unnamed_fields: false,
         allow_reason: false,
-        place: None,
+        place,
+        allow_details: false,
         duplicate_file_message: "Only one file may be uploaded per link.",
     };
     parse_and_stage_multipart_upload(opts, multipart).await
@@ -325,8 +328,14 @@ async fn upload_from_link(
     let limit = budget.file_limit(maximum);
     let (file, default_reason) = match input {
         LinkBody::Form(multipart) => (
-            parse_and_stage_gateway_multipart(transfers.store(), multipart, budget, maximum)
-                .await?,
+            parse_and_stage_gateway_multipart(
+                transfers.store(),
+                &link.place,
+                multipart,
+                budget,
+                maximum,
+            )
+            .await?,
             "Mobile file upload",
         ),
         LinkBody::Raw {
@@ -335,6 +344,9 @@ async fn upload_from_link(
             mime_type,
             description,
         } => {
+            if let Some(description) = &description {
+                link.place.check_description(description)?;
+            }
             let (filename, mime_type, staged) = stage_raw_body_stream(
                 transfers.store(),
                 body,

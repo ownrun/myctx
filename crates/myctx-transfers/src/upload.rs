@@ -16,7 +16,7 @@ pub struct DirectUploadRequest {
     pub bytes: Vec<u8>,
     pub mime_type: Option<String>,
     pub is_text: bool,
-    /// Replacing a file keeps its description.
+    /// Empty for a new version, which keeps the description of the file.
     pub description: RecordText,
     pub reason: AuditReason,
 }
@@ -57,6 +57,7 @@ pub async fn store_direct_upload(
     let filename = UploadFilename::try_with_mime(filename.as_str(), &mime_type)?.into_inner();
 
     // Check the rights before anything is stored, so that a refused upload leaves no file behind.
+    req.place.check_description(&req.description)?;
     let place = req.place.resolve(&transfers.database, &auth.caller).await?;
 
     check_upload(
