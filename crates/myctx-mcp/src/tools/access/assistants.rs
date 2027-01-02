@@ -3,10 +3,9 @@
 use std::collections::BTreeSet;
 
 use myctx_database::access::assistant_action::{AssistantAction, NewLimits};
+use myctx_database::connected_accounts::assistants::CannotAsk;
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
-use myctx_types::{
-    AccountAccess, AgentId, AuthScope, CircleName, MAX_BULK_ARCHIVE_IDS, RecordUuid,
-};
+use myctx_types::{AgentId, AuthScope, CircleName, MAX_BULK_ARCHIVE_IDS, RecordUuid};
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::assistants::ManageAssistantInput;
@@ -92,14 +91,9 @@ async fn use_account(
         .into_iter()
         .find(|account| account.id == id)
         .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Connected account not found."))?;
-    match account.access {
-        AccountAccess::Allow => return Err(invalid_input("You can use this account already.")),
-        AccountAccess::Deny => return Err(account_refused(&account)),
-        AccountAccess::Ask => {}
-    }
-    let action = AssistantAction::UseAccount {
-        assistant,
-        connected_account_id: id,
-    };
+    let action = account.request_access(assistant).map_err(|why| match why {
+        CannotAsk::AlreadyAllowed => invalid_input("You can use this account already."),
+        CannotAsk::Denied(closed) => account_refused(&closed),
+    })?;
     ask_person(deps, auth, reason, &action).await
 }

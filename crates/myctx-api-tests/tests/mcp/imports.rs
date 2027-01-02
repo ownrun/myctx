@@ -806,6 +806,22 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     // What the sync saved is an ordinary record.
     let changed = set_account("ask").await?;
     assert_eq!(changed["connected_account"]["assistant_access"], "ask");
+    let refusal = async |jwt: &str, access: &str| {
+        let refused = env
+            .tool_err(
+                jwt,
+                "get_connected_item",
+                json!({ "item": item }),
+                "ACCOUNT_NOT_ALLOWED",
+            )
+            .await?;
+        assert_eq!(
+            refused["error"]["details"],
+            json!({ "account_id": mailbox, "account_name": seen["name"], "access": access })
+        );
+        anyhow::Ok(refused["error"].clone())
+    };
+    let ask_first = refusal(&jwt, "ask").await?;
     all_refused(&jwt, "ACCOUNT_NOT_ALLOWED").await?;
     // To dismiss takes no account at all, so it does not send the assistant to ask for this one.
     let dismiss = json!({ "action": "dismiss", "account_id": mailbox, "items": [item] });
@@ -821,6 +837,7 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     let found = env.tool_ok(&jwt, find, json!({ "in": ["mail"] })).await?;
     let hint = json_str(&found["groups"][0], "error")?;
     assert!(hint.contains("`use_account`"), "{hint}");
+    assert_eq!(ask_first["message"], hint);
     assert!(found.get("not_searched").is_none(), "{found}");
     // A search in myctx names the mailbox, and so does one for documents where the person has no Paperless.
     let slow = json!([{ "in": "mail", "speed": "slow", "accounts": [seen["name"]] }]);
@@ -886,8 +903,13 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     .into_iter()
     .for_each(|warning| assert!(effects.contains(warning), "{warning}: {change}"));
     env.tool_ok(&jwt, find, search.clone()).await?;
-    env.tool_err(&jwt, manage, ask.clone(), "INVALID_INPUT")
+    let already = env
+        .tool_err(&jwt, manage, ask.clone(), "INVALID_INPUT")
         .await?;
+    assert_eq!(
+        already["error"]["message"],
+        "You can use this account already."
+    );
     // Another assistant of the same person still has to ask, and after a no it cannot ask again.
     all_refused(&other, "ACCOUNT_NOT_ALLOWED").await?;
     let asked = env
@@ -916,8 +938,19 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     assert_eq!(own(assistants, &second), Some(Value::Null));
     env.tool_ok(&jwt, find, search.clone()).await?;
     all_refused(&other, "ACCOUNT_NOT_ALLOWED").await?;
-    env.tool_err(&other, manage, ask.clone(), "ACCOUNT_NOT_ALLOWED")
+    assert_eq!(account(&jwt).await?["enabled"], true);
+    assert_eq!(
+        account(&other).await?,
+        json!({ "id": mailbox, "kind": "imap", "name": seen["name"], "access": "deny" })
+    );
+    let denied = refusal(&other, "deny").await?;
+    let cannot_ask = env
+        .tool_err(&other, manage, ask.clone(), "ACCOUNT_NOT_ALLOWED")
         .await?;
+    assert_eq!(cannot_ask["error"], denied);
+    let group = env.tool_ok(&other, find, search.clone()).await?;
+    assert_eq!(group["groups"][0]["error"], denied["message"]);
+    assert!(json_str(&denied, "message")?.contains("cannot ask"));
     let set_app = async |access: Value| {
         let path = format!("{page}/assistants/{app}");
         let access = json!({ "access": access });
