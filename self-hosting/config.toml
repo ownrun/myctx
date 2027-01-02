@@ -10,12 +10,12 @@
 # For a key delivered at startup, set unlock_listen in [secrets] instead of --key-file.
 # Use myctx transport-key after the first start. A separate worker needs --unlock-listen.
 # Keep the main key and its copies outside all stores and backup paths.
-# The private keys are still variables (inline or `*_FILE`):
-#   MYCTX_MAIN_KEY_FILE=/etc/myctx/main_key         # for [connectors] and sensitive records
+# For encrypted records and connected accounts set database_key in [server].
 #   MYCTX_STORE_<NAME>_IDENTITIES_FILE=/etc/myctx/blobs-pq.key   # the private keys of an encrypted store
 #   RUST_LOG=info,myctx=info,sqlx=warn
 
 [server]
+# database_key = { file = "/etc/myctx/database_key" }
 # The login of the server, never the one of the database owner. With a password:
 # "postgresql://myctx_runtime:PASSWORD@db.example.com:5432/context". In the password, write % and signs such as @ : / ? # as
 # %25, %40 and so on.

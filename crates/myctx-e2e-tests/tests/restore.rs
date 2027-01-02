@@ -1,5 +1,5 @@
 //! The restore of a standalone stack in docs/operations/backup-and-restore.md, on a server that has
-//! nothing but a backup and the restore key.
+//! a backup and separate copies of the database and store keys.
 //!
 //! In a file of its own, because Cargo runs these one after the other.
 
@@ -28,28 +28,40 @@ blob_dir = "/var/lib/myctx/blobs-encrypted"
 "#;
 
 #[tokio::test]
-async fn a_backup_and_the_restore_key_are_enough_for_a_new_server() -> Result<()> {
+async fn a_backup_and_copies_of_the_keys_are_enough_for_a_new_server() -> Result<()> {
     let stack = Stack::empty()?;
-    let (restore_key, server) = (Key::new()?, Key::new()?);
-    let config = CONFIG.to_owned() + FILE_STORE;
-    let recipients = [&server.public, &restore_key.public];
+    let store = Key::new()?;
+    let make_key = "run --rm --no-deps -T bootstrap db key new-data-key";
+    let printed = String::from_utf8(compose(&Settings::new(), make_key, b"")?)?;
+    let database_key = printed.trim();
+    anyhow::ensure!(!database_key.is_empty(), "no database key");
+    let config = CONFIG.replace(
+        "[server]",
+        &format!("[server]\ndatabase_key = '{database_key}'"),
+    ) + FILE_STORE;
+    let recipients = [&store.public];
     let encryption = format!(
         "[files.stores.local_enc.encryption]\nmode = \"encrypted\"\n\
          recipient_policy = \"pq-required\"\nrecipients = {recipients:?}\n"
     );
-    let old = settings(config.clone() + &encryption, &server, &restore_key);
+    let old = settings(&(config.clone() + &encryption), &store.private);
     let init = "run --rm --no-deps -T myctx keys --store local_enc init";
     let config = config + str::from_utf8(&compose(&old, init, b"")?)?;
-    let old = settings(config.clone(), &server, &restore_key);
+    let old = settings(&config, &store.private);
+    stack.start_all(&old).await?;
+    let prove = "run --rm -T bootstrap db key prove --database-key-file /dev/stdin";
+    compose(&old, prove, database_key.as_bytes())?;
+    compose(&old, "stop worker myctx", b"")?;
     stack.start_all(&old).await?;
     let agent = Agent::connect(ALICE, &["vault:read", "vault:write"]).await?;
     let (note, file) = save(&agent).await?;
     check(&agent, &note, &file).await?;
 
     let psql = "exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres";
+    // Only its absence after restore matters. Reuse a value with the registered key ID.
     let seed_unlogged =
         b"INSERT INTO ingest.password_sign_ins (connected_account_id, sign_in, ends_at) \
-        SELECT id, decode('02' || repeat('5a', 48), 'hex'), now() + interval '15 minutes' \
+        SELECT id, login, now() + interval '15 minutes' \
         FROM ingest.connected_accounts LIMIT 1;";
     compose(&old, &format!("{psql} -d context"), seed_unlogged)?;
     let before_count = compose(
@@ -82,14 +94,13 @@ async fn a_backup_and_the_restore_key_are_enough_for_a_new_server() -> Result<()
         "CREATE UNLOGGED TABLE ingest.password_sign_ins"
     ));
     assert!(!has(&readable, "COPY ingest.password_sign_ins"));
-    assert!(!has(&readable, "5a5a5a5a5a5a5a5a"));
-    [NOTE, FILE, USERNAME, PASSWORD, &server.private]
+    [NOTE, FILE, USERNAME, PASSWORD, &store.private, database_key]
         .iter()
-        .for_each(|secret| assert!(!has(&readable, secret) && !has(&files, secret), "{secret}"));
+        .for_each(|secret| assert!(!has(&readable, secret) && !has(&files, secret)));
 
-    let new_server = Key::new()?;
-    let config = config.replace(&server.public, &new_server.public);
-    let new = settings(config, &new_server, &restore_key);
+    let replacement = Key::new()?;
+    let config = config.replace(&store.public, &replacement.public);
+    let new = settings(&config, &replacement.private);
     compose(&new, "up -d --wait postgres", b"")?;
     compose(&new, "run --rm -T bootstrap", b"")?;
     let rename = b"ALTER DATABASE context RENAME TO context_empty;\nCREATE DATABASE context;";
@@ -112,30 +123,24 @@ async fn a_backup_and_the_restore_key_are_enough_for_a_new_server() -> Result<()
     compose(&new, "cp -a - myctx:/var/lib/myctx", &files)?;
     compose(&new, "cp -a - rauthy:/app/data", &accounts)?;
 
-    let reseal = "run --rm -T bootstrap db key reseal --restore-key-file /dev/stdin";
-    let rewrap = "run --rm --no-deps -T myctx \
-        keys --store local_enc rewrap --all --identity /dev/stdin";
-    [reseal, rewrap]
-        .iter()
-        .try_for_each(|command| -> Result<()> {
-            let refused = compose(&new, command, new_server.private.as_bytes());
-            assert!(
-                refused.is_err(),
-                "opened without the restore key: {command}"
-            );
-            compose(&new, command, restore_key.private.as_bytes()).map(drop)
-        })?;
+    // A new recipient cannot open the backup until the original store key reseals it.
+    let rewrap = "run --rm --no-deps -T myctx keys --store local_enc rewrap --all";
+    assert!(compose(&new, rewrap, b"").is_err());
+    let both = settings(
+        &config,
+        &format!("{}\n{}", store.private, replacement.private),
+    );
+    compose(&both, rewrap, b"")?;
+    assert!(compose(&old, rewrap, b"").is_err());
     stack.start_all(&new).await?;
     // An agent that was connected before goes on, and the person can sign in.
     check(&agent, &note, &file).await
 }
 
-fn settings(config: String, server: &Key, restore_key: &Key) -> Settings {
+fn settings(config: &str, keys: &str) -> Settings {
     Settings::from([
-        ("MYCTX_CONFIG_TOML", config),
-        ("MYCTX_MAIN_KEY", server.private.clone()),
-        ("MYCTX_BLOBS_IDENTITIES", server.private.clone()),
-        ("MYCTX_RESTORE_RECIPIENT", restore_key.public.clone()),
+        ("MYCTX_CONFIG_TOML", config.to_owned()),
+        ("MYCTX_BLOBS_IDENTITIES", keys.to_owned()),
     ])
 }
 

@@ -1,6 +1,6 @@
 # Encrypt the config, and bring its key at each start
 
-**Accepted.** It replaces [the two keys of 0019](0019-standalone-files.md#keys). The [first two steps](#building) support an encrypted list with `--key-file` or a private unlock listener. The old keys for the database and the stores still apply until their steps land.
+**Accepted.** It replaces [the two keys of 0019](0019-standalone-files.md#keys). The [first two steps](#building) support an encrypted list with `--key-file` or a private unlock listener. The database now uses `server.database_key`. Store keys still use the previous sources until step 4.
 
 ## 1. Why
 

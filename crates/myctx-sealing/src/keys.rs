@@ -12,8 +12,8 @@ use crate::sealed_value::SealedValue;
 pub enum KeysError {
     #[error("there is no data key")]
     NoDataKey,
-    #[error("there is no restore key, so nothing new can become sensitive")]
-    NoRestoreKey,
+    #[error("prove a copy of the database key before making records sensitive")]
+    CopyRequired,
     #[error(transparent)]
     Seal(#[from] SealError),
     #[error(transparent)]
@@ -25,29 +25,35 @@ pub enum KeysError {
 #[derive(Debug, Clone, Default)]
 pub struct Keys {
     data_key: Option<Arc<DataKey>>,
-    /// Without one, a lost main key would lose the texts, so nothing new becomes sensitive. People can enter a login
-    /// again.
-    has_restore_key: bool,
+    sensitive: bool,
+    copy_proved: bool,
 }
 
 impl From<OpenedKey> for Keys {
     fn from(opened: OpenedKey) -> Self {
-        Self {
-            has_restore_key: opened.restore_key().is_some(),
-            data_key: Some(Arc::new(opened.key)),
-        }
+        let sensitive = opened.restore_key().is_some();
+        Self::registered(opened.key, sensitive, false)
     }
 }
 
 impl Keys {
+    /// Existing sensitive records stay enabled during the move, even before the first proof.
+    pub fn registered(key: DataKey, sensitive: bool, copy_proved: bool) -> Self {
+        Self {
+            data_key: Some(Arc::new(key)),
+            sensitive: sensitive || copy_proved,
+            copy_proved,
+        }
+    }
+
     fn key(&self) -> Result<&DataKey, KeysError> {
         self.data_key.as_deref().ok_or(KeysError::NoDataKey)
     }
 
     fn key_for_new_texts(&self) -> Result<&DataKey, KeysError> {
         let key = self.key()?;
-        if !self.has_restore_key {
-            return Err(KeysError::NoRestoreKey);
+        if !self.sensitive {
+            return Err(KeysError::CopyRequired);
         }
         Ok(key)
     }
@@ -62,8 +68,8 @@ impl Keys {
         self.key_for_new_texts().map(|_key| ())
     }
 
-    pub fn has_restore_key(&self) -> bool {
-        self.has_restore_key
+    pub fn copy_proved(&self) -> bool {
+        self.copy_proved
     }
 
     /// Names the key in logs. It says nothing about the key itself.
@@ -195,7 +201,7 @@ mod tests {
         assert!(
             refused
                 .iter()
-                .all(|error| matches!(error, Some(KeysError::NoRestoreKey))),
+                .all(|error| matches!(error, Some(KeysError::CopyRequired))),
             "{refused:?}"
         );
         // Somebody put back the row from before the restore key. What is sensitive stays readable.

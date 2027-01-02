@@ -6,8 +6,8 @@ use hkdf::{Hkdf, InvalidLength};
 use hmac::{Hmac, Mac as _};
 use myctx_secret::{SecretBytes, SecretKey};
 use myctx_types::{
-    ConnectedAccountEndpoint, ConnectedAccountUuid, MailChangeUuid, RecordText, RecordUuid, UserId,
-    VersionUuid,
+    ConnectedAccountEndpoint, ConnectedAccountUuid, DatabaseKey, MailChangeUuid, RecordText,
+    RecordUuid, UserId, VersionUuid,
 };
 use nutype::nutype;
 use sha2::Sha256;
@@ -27,10 +27,6 @@ pub enum OpenError {
     Damaged,
 }
 
-/// The random bytes that a [`DataKey`] is made from. They never leave this crate unsealed.
-#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
-pub(crate) struct KeyBytes(SecretKey<32>);
-
 #[nutype(constructor(visibility = private), derive(Debug, AsRef))]
 struct EncryptionKey(SecretKey<32>);
 
@@ -49,6 +45,12 @@ pub(crate) fn derive_key(
 /// Names a data key. It says nothing about the key itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct KeyId([u8; ID_BYTES]);
+
+impl KeyId {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 impl fmt::Display for KeyId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -90,8 +92,8 @@ impl fmt::Debug for DataKey {
 }
 
 impl DataKey {
-    /// Only [`SealedKey`](crate::SealedKey) makes and opens keys.
-    pub(crate) fn new(key: &KeyBytes) -> Result<Self, InvalidLength> {
+    /// Derive the same keys and ID as for a legacy sealed key.
+    pub fn new(key: &DatabaseKey) -> Result<Self, InvalidLength> {
         key.as_ref().expose_to(|key| {
             let derived = Hkdf::<Sha256>::new(None, key);
             let mut id = [0; ID_BYTES];
@@ -307,7 +309,7 @@ mod tests {
     }
 
     fn data_key(byte: u8) -> Result<DataKey> {
-        let bytes = KeyBytes::new(vec![byte; 32].try_into()?);
+        let bytes = DatabaseKey::new(vec![byte; 32].try_into()?);
         Ok(DataKey::new(&bytes)?)
     }
 

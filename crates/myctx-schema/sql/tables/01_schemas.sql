@@ -35,6 +35,9 @@ CHECK (value !~ '^/|/$|//|/ | /');
 -- Any text of any length.
 CREATE DOMAIN context.document_body AS text;
 
+-- The eight bytes that identify the database key in a sealed value.
+CREATE DOMAIN context.key_id AS bytea CHECK (octet_length(value) = 8);
+
 -- An encrypted text or login. It is 49 bytes longer than the readable one. The first byte names the format, so
 -- readable text does not fit.
 CREATE DOMAIN context.sealed_value AS bytea

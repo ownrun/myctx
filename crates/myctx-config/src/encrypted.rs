@@ -16,6 +16,11 @@ use crate::secret_file::read_secret_file;
 use crate::secrets::SecretSetting;
 use crate::{Config, RawConfig, parse_toml};
 
+mod keys;
+
+pub use keys::KeySource;
+pub(crate) use keys::key_files;
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Envelope {
@@ -25,6 +30,10 @@ pub(crate) struct Envelope {
 }
 
 impl Envelope {
+    pub(crate) fn is_encrypted(&self) -> bool {
+        self.encrypted.is_some()
+    }
+
     pub(crate) fn key_files(&self) -> Vec<PathBuf> {
         if self.encrypted.is_some()
             || self.transport_key_file.is_some()
@@ -44,6 +53,16 @@ impl Envelope {
 }
 
 impl RawConfig {
+    fn visit_keys(&mut self, mut visit: impl FnMut(String, &mut KeySource)) {
+        if let Some(key) = self
+            .server
+            .as_mut()
+            .and_then(|server| server.database_key.as_mut())
+        {
+            visit("server.database_key".into(), key);
+        }
+    }
+
     fn visit_secrets(&mut self, mut visit: impl FnMut(String, &mut SecretSetting)) {
         if let Some(url) = self
             .server
@@ -63,6 +82,11 @@ impl RawConfig {
         let mut names = Vec::new();
         self.visit_secrets(|name, setting| {
             if setting.is_plain() {
+                names.push(name);
+            }
+        });
+        self.visit_keys(|name, source| {
+            if matches!(source, KeySource::Text(_)) {
                 names.push(name);
             }
         });
@@ -97,9 +121,12 @@ pub enum UnlockError {
 impl StartupSettings {
     pub fn read() -> Result<Self> {
         refuse_old_variables()?;
-        let config = Config::read_config_toml()?;
+        let config = Config::read_source()?;
         let mut raw: RawConfig = parse_toml(&config.contents)
             .with_context(|| format!("failed to parse configuration from {}", config.source))?;
+        if !config.inline {
+            raw.check_disk_keys()?;
+        }
         let names = raw.plain_names();
         config.refuse_open_secret(!names.is_empty())?;
         Self::from_raw(raw)
@@ -124,13 +151,20 @@ impl StartupSettings {
     }
 
     pub fn from_toml(text: &str) -> Result<Self> {
-        Self::from_raw(parse_toml(text).context("failed to parse config.toml")?)
+        let mut raw: RawConfig = parse_toml(text).context("failed to parse config.toml")?;
+        raw.check_disk_keys()?;
+        Self::from_raw(raw)
     }
 
     pub(super) fn from_raw(mut raw: RawConfig) -> Result<Self> {
         let mut mark = None;
         raw.visit_secrets(|name, setting| {
             if matches!(setting, SecretSetting::Encrypted) {
+                mark = Some(name);
+            }
+        });
+        raw.visit_keys(|name, source| {
+            if matches!(source, KeySource::Encrypted) {
                 mark = Some(name);
             }
         });
@@ -277,6 +311,14 @@ impl StartupSettings {
                 }
             }
         });
+        raw.visit_keys(|name, key| {
+            if matches!(key, KeySource::Encrypted) {
+                match entries.remove(&name) {
+                    Some(text) => *key = KeySource::Opened(text),
+                    None => missing = Some(name),
+                }
+            }
+        });
         if let Some(name) = missing {
             return Err(anyhow::anyhow!("no entry for {name} in secrets.encrypted")
                 .context(UnlockError::MissingEntry));
@@ -358,6 +400,15 @@ mod tests {
         let text = base_toml(&format!("[secrets]\nencrypted = '''{encrypted}'''"))
             .replace("[server]", "[server]\ndb_url = { encrypted = true }");
         Ok((key, StartupSettings::from_toml(&text)?))
+    }
+
+    #[test]
+    fn plain_key_warnings_name_the_setting_but_never_the_key_or_file() -> Result<()> {
+        let mut raw: RawConfig = parse_toml("server.database_key = 'DEMO-private'")?;
+        assert_eq!(raw.plain_names(), ["server.database_key"]);
+        let mut file: RawConfig = parse_toml("server.database_key = { file = '/private/key' }")?;
+        assert!(file.plain_names().is_empty());
+        Ok(())
     }
 
     #[test]

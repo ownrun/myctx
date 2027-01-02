@@ -184,10 +184,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let build_s3_secrets = |identities: &AgeIdentities| {
         let mut store_identities = HashMap::new();
         store_identities.insert(store_name.clone(), identities.clone());
-        RuntimeSecrets {
-            store_identities,
-            ..Default::default()
-        }
+        RuntimeSecrets { store_identities }
     };
 
     let remote_only_toml = format!(

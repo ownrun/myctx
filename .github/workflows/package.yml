@@ -158,10 +158,12 @@ jobs:
         working-directory: self-hosting/docker
         run: |
           python3 prepare.py ctx.example.com https://id.example.com myctx-console
+          # Opt in to a database key for this fresh installation.
+          sed -i '/^\[server\]$/a database_key = { file = "/var/lib/myctx-keys/database_key" }' config.toml
           sudo chgrp 65532 config.toml && sudo chmod 640 config.toml
           docker compose config -q
           docker compose up -d --wait postgres
-          docker compose run --rm admin db migrate
+          docker compose run --rm admin db migrate --create-database-key-file /var/lib/myctx-keys/database_key
           docker compose run --rm admin db check
           docker compose up -d --wait myctx worker
           curl -fsS http://127.0.0.1:8090/readyz

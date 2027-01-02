@@ -534,11 +534,39 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
             dry_run: false,
             yes: true,
         };
-        cmd_revert(&owner, &to_old_name).await?;
-        assert_eq!(stored(old_name).await?, before);
-        opens(old_name).await?;
-
-        cmd_migrate(&owner, &Default::default()).await?;
+        // This disposable server has a proved key that the old schema cannot represent.
+        // Keep the registration with the test while exercising the historical mailbox names.
+        let (id, proved, sensitive, legacy): (Vec<u8>, bool, bool, bool) = sqlx::query_as(
+            "DELETE FROM mcp.database_key_id RETURNING key_id, copy_proved, sensitive, legacy",
+        )
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+        let reverted = cmd_revert(&owner, &to_old_name).await;
+        if reverted.is_ok() {
+            assert_eq!(stored(old_name).await?, before);
+            opens(old_name).await?;
+            cmd_migrate(&owner, &Default::default()).await?;
+        }
+        // Also put the row back if PostgreSQL rolled back the attempted downgrade.
+        sqlx::query(
+            "INSERT INTO mcp.database_key_id (key_id, copy_proved, sensitive, legacy)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(id)
+        .bind(proved)
+        .bind(sensitive)
+        .bind(legacy)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+        reverted?;
+        let keys = myctx_schema::open_data_key(
+            &env.ephemeral_admin_pool,
+            env.config.server.database_key.as_deref(),
+            myctx_schema::KeyUse::Check,
+        )
+        .await?;
+        assert_eq!(keys.id(), env.keys.id());
+        assert_eq!(keys.copy_proved(), env.keys.copy_proved());
         assert_eq!(stored("connected_account").await?, before);
         opens("connected_account").await?;
     }

@@ -11,10 +11,8 @@ impl Config {
             );
         }
 
-        if self.connectors.enabled == Some(true) && self.secrets.main_key.is_none() {
-            anyhow::bail!(
-                "connectors.enabled = true requires MYCTX_MAIN_KEY_FILE or MYCTX_MAIN_KEY (before: MYCTX_SERVER_KEY)"
-            );
+        if self.connectors.enabled == Some(true) && self.server.database_key.is_none() {
+            anyhow::bail!("connectors.enabled = true requires server.database_key");
         }
 
         Ok(())

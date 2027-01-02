@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_config::load_main_key;
+use myctx_config::Config;
 use myctx_connector_host::Connectors;
 use myctx_database::RowTimestamp;
 use myctx_types::{DisplayName, OidcIssuer, OidcSubject, UserId, Username};
@@ -606,8 +606,13 @@ pub async fn run_users_cmd(args: UsersArgs, systems: &Connectors) -> Result<()> 
             Ok(())
         }
         UsersCommand::Merge(merge_args) => {
-            let report =
-                merge_users(&pool, &merge_args, load_main_key()?.as_ref(), systems).await?;
+            let report = merge_users(
+                &pool,
+                &merge_args,
+                Config::load_database_key()?.as_ref(),
+                systems,
+            )
+            .await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }

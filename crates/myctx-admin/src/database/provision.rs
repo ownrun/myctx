@@ -13,8 +13,7 @@ use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use sqlx::{ConnectOptions as _, Connection, PgConnection};
 use zeroize::Zeroizing;
 
-use crate::data_key::RestoreRecipientArg;
-use crate::database::{cmd_check, cmd_migrate, owner_pool_options, refuse_old_roles};
+use crate::database::{MigrateArgs, cmd_check, cmd_migrate, owner_pool_options, refuse_old_roles};
 
 #[derive(Debug, Clone, Args)]
 pub struct BootstrapArgs {
@@ -36,7 +35,7 @@ pub struct BootstrapArgs {
     #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u32).range(1..=3600))]
     wait_for_db_secs: u32,
     #[command(flatten)]
-    restore: RestoreRecipientArg,
+    migrate: MigrateArgs,
 }
 
 /// Of one of our two roles, or of the administrator.
@@ -263,7 +262,7 @@ pub(super) async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
         .check(&mut service)
         .await?;
     service.close().await?;
-    cmd_migrate(&pool, &args.restore).await?;
+    cmd_migrate(&pool, &args.migrate).await?;
     cmd_check(&pool).await?;
     pool.close().await;
     println!("Database bootstrap complete.");

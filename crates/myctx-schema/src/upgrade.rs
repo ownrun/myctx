@@ -1,12 +1,11 @@
 //! Brings a database to the version of this binary and back, and refuses one of another version.
 
 use anyhow::{Context as _, Result};
-use myctx_sealing::{DataKey, SealedKey};
 use sqlx::migrate::{Migration, Migrator};
 use sqlx::{Connection as _, Executor as _, PgConnection, PgExecutor, Postgres, Transaction};
 
 use crate::access_rules::{access_problems, has_these_rules, load_rules, remove_rules};
-use crate::data_key::save_data_key;
+use crate::data_key::{UpgradeKey, save_data_key};
 use crate::imports::read_mails;
 use crate::names::mark_names;
 
@@ -90,14 +89,6 @@ pub async fn refuse_old_database(conn: &mut PgConnection) -> Result<()> {
     Ok(())
 }
 
-/// The key of the database, before or after the upgrade.
-pub enum UpgradeKey {
-    /// For a database without one. Nothing is encrypted there yet.
-    New(SealedKey),
-    /// The one that the database has. Needed if there are sensitive mails from before `context.record_imports`.
-    Present(DataKey),
-}
-
 /// Bring the tables and rules to the version of this binary, or change nothing. Load the rules
 /// again if someone changed the rights.
 ///
@@ -122,11 +113,7 @@ pub async fn migrate(mut conn: PgConnection, key: Option<&UpgradeKey>) -> Result
             .run_to(BEFORE_RECORD_IMPORTS, &mut *tx)
             .await
             .context("failed to apply sqlx migrations")?;
-        let present = match key {
-            Some(UpgradeKey::Present(key)) => Some(key),
-            Some(UpgradeKey::New(_)) | None => None,
-        };
-        read_mails(&mut tx, present).await?;
+        read_mails(&mut tx, key.map(|key| &key.key)).await?;
     }
     MIGRATOR
         .run(&mut *tx)
@@ -136,9 +123,7 @@ pub async fn migrate(mut conn: PgConnection, key: Option<&UpgradeKey>) -> Result
         mark_names(&mut tx).await?;
         load_rules(&mut tx).await?;
     }
-    if let Some(UpgradeKey::New(sealed)) = key {
-        save_data_key(&mut tx, sealed).await?;
-    }
+    save_data_key(&mut tx, key).await?;
     // pgvector may have been installed after the last upgrade.
     tx.execute("SELECT context.enable_native_embeddings()")
         .await

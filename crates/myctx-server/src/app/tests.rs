@@ -766,10 +766,7 @@ recipients = ["{pub_rec}"]
             ClassicalKeys::Refused,
         )?,
     );
-    let secrets = RuntimeSecrets {
-        store_identities,
-        ..Default::default()
-    };
+    let secrets = RuntimeSecrets { store_identities };
     let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
     let registry = Arc::new(myctx_config::stores::open_registry(&config).await?);
 

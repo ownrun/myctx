@@ -3505,7 +3505,6 @@ dependencies = [
  "jiff",
  "jiff-sqlx",
  "myctx-admin",
- "myctx-age-keys",
  "myctx-hidden-text",
  "myctx-sealing",
  "myctx-secret",
@@ -3526,7 +3525,6 @@ version = "0.2.0"
 dependencies = [
  "age",
  "anyhow",
- "base64 0.23.1",
  "chacha20poly1305",
  "hex",
  "hkdf",
@@ -3664,7 +3662,6 @@ dependencies = [
  "http",
  "jiff",
  "jsonwebtoken",
- "myctx-age-keys",
  "myctx-blobs",
  "myctx-config",
  "myctx-connector-api",
@@ -3754,6 +3751,7 @@ name = "myctx-types"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "hex",
  "myctx-hidden-text",
  "myctx-secret",

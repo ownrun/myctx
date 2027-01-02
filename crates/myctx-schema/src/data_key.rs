@@ -1,59 +1,109 @@
-//! The key for sensitive texts and logins, which the database holds sealed.
-
+//! Compare the configured database key with its ID. Only the owner can move a legacy key.
 use anyhow::{Context as _, Result};
-use myctx_age_keys::AgeIdentities;
-use myctx_sealing::{KeyId, Keys, SealedKey};
-use sqlx::{AssertSqlSafe, Executor as _, PgConnection, PgExecutor};
+use myctx_sealing::{DataKey, KeyId, Keys, OpenedKey, SealedKey};
+use myctx_types::DatabaseKey;
+use sqlx::{Executor as _, PgConnection, PgExecutor};
 
-/// Open the key that the database holds. A database without one gives an empty set. One of another version can fail here,
-/// so ask [`check_version`](crate::check_version) first.
-pub async fn open_data_key(
-    db: impl PgExecutor<'_>,
-    main_key: Option<&AgeIdentities>,
-) -> Result<Keys> {
-    let row: Option<(Vec<u8>, Vec<u8>)> =
-        sqlx::query_as("SELECT sealed, proof FROM mcp.sealed_database_key()")
-            .fetch_optional(db)
-            .await?;
-    let Some((sealed, proof)) = row else {
-        return Ok(Keys::default());
-    };
-    let main_key = main_key.context(
-        "the database has encrypted texts or logins, but MYCTX_MAIN_KEY_FILE and MYCTX_MAIN_KEY are missing (before: MYCTX_SERVER_KEY)",
-    )?;
-    Ok(SealedKey { sealed, proof }.open(main_key)?.into())
+#[derive(Debug, Clone, Copy)]
+pub enum KeyUse {
+    /// Only serve and worker may claim a new database.
+    Startup,
+    /// Commands, including doctor, only check a key already in use.
+    Check,
 }
 
-/// Save a new key, unless the database has one.
-pub(crate) async fn save_data_key(conn: &mut PgConnection, new_key: &SealedKey) -> Result<()> {
-    // After an incomplete restore, a new key would hide that nobody can read the old values.
-    let lost_key: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS (SELECT FROM mcp.database_key) AND (
-               EXISTS (SELECT FROM context.record_versions WHERE sealed IS NOT NULL)
-               OR EXISTS (SELECT FROM ingest.connected_accounts)
-               OR EXISTS (SELECT FROM mcp.blob_uploads WHERE sealed_description IS NOT NULL))",
+/// Only a first start on an empty database may register an ID. Check the version and privileges first.
+pub async fn open_data_key(
+    db: impl PgExecutor<'_>,
+    database_key: Option<&DatabaseKey>,
+    usage: KeyUse,
+) -> Result<Keys> {
+    let key = database_key.map(DataKey::new).transpose()?;
+    let id = match usage {
+        KeyUse::Startup => key.as_ref().map(DataKey::id),
+        KeyUse::Check => None,
+    };
+    let row: Option<(Vec<u8>, bool, bool)> =
+        sqlx::query_as("SELECT key_id, sensitive, copy_proved FROM mcp.database_key_status($1)")
+            .bind(id.as_ref().map(KeyId::as_bytes))
+            .fetch_optional(db)
+            .await?;
+    let Some((saved, sensitive, proved)) = row else {
+        anyhow::ensure!(
+            key.is_none(),
+            "no database key ID yet. Start the server first"
+        );
+        return Ok(Keys::default());
+    };
+    let key = key.context("the database requires server.database_key")?;
+    anyhow::ensure!(
+        key.id().as_bytes() == saved,
+        "server.database_key does not match this database. Check the key and database address"
+    );
+    Ok(Keys::registered(key, sensitive, proved))
+}
+
+/// The original sealed row and the key read back from the new location.
+pub struct UpgradeKey {
+    sealed: SealedKey,
+    pub(crate) key: DataKey,
+}
+
+impl UpgradeKey {
+    pub fn checked(sealed: SealedKey, opened: OpenedKey, configured: &DatabaseKey) -> Result<Self> {
+        anyhow::ensure!(
+            opened.database_key() == configured,
+            "server.database_key does not match the old sealed key. Nothing was changed"
+        );
+        Ok(Self {
+            sealed,
+            key: opened.key,
+        })
+    }
+}
+
+/// Recheck the row under the migration lock. Another setup can have finished since the file was read.
+pub(crate) async fn save_data_key(conn: &mut PgConnection, key: Option<&UpgradeKey>) -> Result<()> {
+    let saved: Option<Vec<u8>> = sqlx::query_scalar("SELECT key_id FROM mcp.database_key_id")
+        .fetch_optional(&mut *conn)
+        .await?;
+    if let Some(saved) = saved {
+        anyhow::ensure!(
+            key.is_none_or(|key| key.key.id().as_bytes() == saved),
+            "another setup registered a different database key"
+        );
+        return Ok(());
+    }
+    let Some(key) = key else {
+        let legacy: bool = sqlx::query_scalar("SELECT EXISTS (SELECT FROM mcp.database_key)")
+            .fetch_one(conn)
+            .await?;
+        anyhow::ensure!(
+            !legacy,
+            "move the sealed key with myctx db key export first"
+        );
+        return Ok(());
+    };
+    let id = key.key.id();
+    let saved = sqlx::query(
+        "INSERT INTO mcp.database_key_id (key_id, sensitive, legacy)
+         SELECT $1, mcp.has_sensitive_records(), true
+         FROM mcp.database_key WHERE sealed = $2 AND proof = $3",
     )
-    .fetch_one(&mut *conn)
+    .bind(id.as_bytes())
+    .bind(&key.sealed.sealed)
+    .bind(&key.sealed.proof)
+    .execute(&mut *conn)
     .await?;
     anyhow::ensure!(
-        !lost_key,
-        "the database has encrypted texts or logins, but the row of mcp.database_key that opens them is missing. Restore that row from a backup. Nothing was changed"
+        saved.rows_affected() == 1,
+        "the old sealed key changed. Try again"
     );
-    let saved = sqlx::query(
-        "INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-    )
-    .bind(&new_key.sealed)
-    .bind(&new_key.proof)
-    .execute(&mut *conn)
-    .await
-    .context("failed to save the data key")?;
-    if saved.rows_affected() == 1 {
-        allow_all_keys(conn).await?;
-    }
+    allow_only_key(conn, id).await?;
     Ok(())
 }
 
-/// Undo [`allow_only_key`], which another new key needs first.
+/// The owner removes the old constraint only inside the transaction that replaces the key.
 pub async fn allow_all_keys(conn: &mut PgConnection) -> sqlx::Result<()> {
     conn.execute(
         "ALTER DOMAIN context.sealed_value DROP CONSTRAINT IF EXISTS sealed_value_data_key",
@@ -62,14 +112,11 @@ pub async fn allow_all_keys(conn: &mut PgConnection) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// From now on PostgreSQL refuses every value of another data key, in all columns. A server that was not stopped still
-/// has the old key, and would save texts that nobody can open. This also checks all values that are there.
+/// Check every encrypted column and refuse late writes from a server with the old key.
 pub async fn allow_only_key(conn: &mut PgConnection, key: KeyId) -> sqlx::Result<()> {
-    // The ID is behind the byte for the format.
-    let rule = format!(
-        "ALTER DOMAIN context.sealed_value ADD CONSTRAINT sealed_value_data_key
-         CHECK (substring(value FROM 2 FOR 8) = '\\x{key}'::bytea)"
-    );
-    conn.execute(AssertSqlSafe(rule)).await?;
+    sqlx::query("SELECT mcp.require_database_key($1)")
+        .bind(key.as_bytes())
+        .execute(conn)
+        .await?;
     Ok(())
 }

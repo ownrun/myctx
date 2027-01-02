@@ -191,15 +191,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
     let (inline_file_id, paperless_file_id) = (attached[0], attached[1]);
 
     // An imported email of Alice with one attachment.
-    let connected_account = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO ingest.connected_accounts (id, owner_user_id, name, kind, config, login)
-         VALUES ($1, $2, 'Mail', 'imap', '{}', '\\x02' || decode(repeat('00', 48), 'hex'))",
-    )
-    .bind(connected_account)
-    .bind(env.alice_id.as_uuid())
-    .execute(&env.ephemeral_admin_pool)
-    .await?;
+    let connected_account = crate::imported_mailbox(env).await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     let email_document_id: Uuid = sqlx::query_scalar(
         "SELECT context.add_record('document', $1, 'Field Trip Permission Slip', p_body => 'Please sign.', p_key => $2)",
@@ -1682,21 +1674,19 @@ async fn verify_preview_disabled_connected_accounts_and_triage_check(
     }
 
     // Verify Paperless triage CHECK constraint (MIGRATION_11)
-    let pl_connected_account_id = Uuid::now_v7();
+    let server = "https://paperless.example.com";
+    let pl_connected_account_id = crate::imported_account(
+        env,
+        "E2E Paperless Triage Check",
+        myctx_types::ConnectorKind::Paperless,
+        server,
+        json!({"base_url": server}),
+    )
+    .await?;
     let other_connected_account_id = Uuid::now_v7();
     let valid_pl_key = format!("paperless:{}:418", pl_connected_account_id.simple());
     let cross_pl_key = format!("paperless:{}:418", other_connected_account_id.simple());
     let bad_pl_key = format!("paperless:{}:notanumber", pl_connected_account_id.simple());
-    sqlx::query(
-        "INSERT INTO ingest.connected_accounts (id, owner_user_id, name, kind, config, login)
-         VALUES ($1, $2, 'E2E Paperless Triage Check', 'paperless', '{\"base_url\":\"https://paperless.example.com\"}'::jsonb,
-                 '\\x02' || decode(repeat('00', 48), 'hex'))",
-    )
-    .bind(pl_connected_account_id)
-    .bind(env.alice_id.as_uuid())
-    .execute(&env.ephemeral_admin_pool)
-    .await?;
-
     sqlx::query(
         "INSERT INTO ingest.email_triage (owner_user_id, connected_account_id, external_key)
          VALUES ($1, $2, $3)",

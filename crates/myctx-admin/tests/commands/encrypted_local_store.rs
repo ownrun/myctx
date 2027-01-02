@@ -151,7 +151,6 @@ fn build_full_config(
 ) -> Result<Config> {
     let toml = build_full_toml(env, default_store, extra_stores_toml);
     let secrets = RuntimeSecrets {
-        main_key: None,
         store_identities: store_identities.into_iter().collect(),
     };
     Config::from_toml_and_secrets(&toml, secrets)

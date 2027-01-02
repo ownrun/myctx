@@ -1032,15 +1032,7 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     let (alice_jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);
     // The page after the sign-in reads the settings of the connected account, which this one does not have.
     let alice = env.alice_web().await?;
-    let connected_account = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO ingest.connected_accounts (id, owner_user_id, name, kind, config, login)
-         VALUES ($1, $2, 'Mail', 'imap', '{}', '\\x02' || decode(repeat('00', 48), 'hex'))",
-    )
-    .bind(connected_account)
-    .bind(env.alice_id.as_uuid())
-    .execute(&env.ephemeral_admin_pool)
-    .await?;
+    let connected_account = crate::imported_mailbox(env).await?;
     let thread_key = format!(
         "thread:{}:0123456789abcdef01234567",
         connected_account.simple()

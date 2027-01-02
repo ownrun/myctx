@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::AgeIdentities;
 use myctx_config::search::search_options;
 use myctx_config::stores;
 use myctx_config::{Config, StartupSettings};
@@ -15,9 +14,11 @@ use myctx_database::maintenance::UnresolvedDeletion;
 use myctx_database::options::{DatabaseLogin, DatabaseUrl, DestinationMismatch, PoolOptions};
 use myctx_database::{Database, connected_accounts};
 use myctx_identity::OAuthState;
+use myctx_schema::KeyUse;
 use myctx_sealing::Keys;
 use myctx_search::options::EmbeddingMode;
 use myctx_transfers::{FileStore, FileTransfers};
+use myctx_types::DatabaseKey;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
@@ -29,8 +30,8 @@ use crate::options::{file_options, oauth_options, sync_options};
 use crate::self_check::boot_self_check;
 use crate::unlock::{self, ListenerGuard};
 
-// An explicit time limit bounds normal startup. After a remote unlock, keep the
-// opened settings while PostgreSQL is unreachable. Any other failure stops startup.
+// After a remote unlock, keep the opened settings while PostgreSQL is unreachable.
+// Retrying the initial key comparison is safe. Never retry a migration.
 async fn wait_for_database<T, F>(limit: Option<Duration>, mut check: impl FnMut() -> F) -> Result<T>
 where
     F: Future<Output = Result<T>>,
@@ -80,10 +81,10 @@ pub(crate) struct ConnectedDatabase {
     pub enabled_users: Vec<EnabledUser>,
 }
 
-/// `main_key` opens the data key.
 pub(crate) async fn connect_database(
     mut options: PoolOptions,
-    main_key: Option<&AgeIdentities>,
+    database_key: Option<&DatabaseKey>,
+    usage: KeyUse,
     wait: impl Into<Option<Duration>>,
 ) -> Result<ConnectedDatabase> {
     // Read the override once. A retry must never switch to a different address.
@@ -104,20 +105,21 @@ pub(crate) async fn connect_database(
                     "checking MYCTX_DATABASE_URL or MYCTX_DATABASE_URL_FILE against server.db_url",
                 )?;
         }
-        open_database(&options, main_key, source).await
+        open_database(&options, database_key, usage, source).await
     })
     .await
 }
 
 async fn open_database(
     options: &PoolOptions,
-    main_key: Option<&AgeIdentities>,
+    database_key: Option<&DatabaseKey>,
+    usage: KeyUse,
     source: &str,
 ) -> Result<ConnectedDatabase> {
     let pools = DbPools::connect(options)
         .await
         .with_context(|| format!("connecting as myctx_runtime with {source}"))?;
-    let keys = myctx_schema::check_and_open_keys(options.url.as_ref(), main_key).await?;
+    let keys = myctx_schema::check_and_open_keys(options.url.as_ref(), database_key, usage).await?;
     let enabled_users = boot_self_check(&pools).await?;
     Ok(ConnectedDatabase {
         pools,
@@ -152,23 +154,24 @@ impl Runtime {
         crate::options::check_runtime_settings(&config)?;
         // Before the wait, because a wrong setting does not become right.
         let options = pool_options(&config)?;
-        let main_key = config.secrets.main_key.as_ref();
+        let database_key = config.server.database_key.as_deref();
         let ConnectedDatabase {
             pools,
             keys,
             enabled_users,
-        } = connect_database(options, main_key, wait_for_db).await?;
+        } = connect_database(options, database_key, KeyUse::Startup, wait_for_db).await?;
 
         let store_registry = Arc::new(stores::open_registry(&config).await?);
         // Drop and zeroize all private age keys immediately after eager boot validation.
         config.secrets.drop_private_keys();
+        config.server.database_key = None;
         if keys.id().is_none() {
             tracing::warn!(
-                "the database has no key, so sensitive records and new connected services are refused. `myctx db migrate` makes one"
+                "set server.database_key to enable sensitive records and connected services"
             );
-        } else if !keys.has_restore_key() {
+        } else if !keys.copy_proved() {
             tracing::warn!(
-                "there is no restore key, so nothing can become sensitive. Make one with `myctx db key new`, set its public part as MYCTX_RESTORE_RECIPIENT and run `myctx db migrate`"
+                "no copy of the database key has been proved. Run `myctx db key prove` with your offline copy"
             );
         }
         let config = Arc::new(config);

@@ -43,7 +43,7 @@ pub use cli_loaders::{
     EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget,
     LocalStoreQualifyConfig,
 };
-pub use encrypted::{StartupSettings, UnlockError, with_key_file};
+pub use encrypted::{KeySource, StartupSettings, UnlockError, with_key_file};
 pub use files::{
     DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, FilesConfig,
@@ -54,10 +54,7 @@ use myctx_net_guard::Host;
 pub use quotas::QuotasConfig;
 use reading::parse_toml;
 pub use secret_file::{MAX_SECRET_FILE_BYTES, read_secret_file};
-pub use secrets::{
-    RuntimeSecrets, database_url_override, load_main_key, load_store_identities,
-    missing_main_key_file, refuse_old_name,
-};
+pub use secrets::{RuntimeSecrets, database_url_override, load_store_identities};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 pub use server::{DEFAULT_ALLOWED_ORIGINS, ServerConfig};
@@ -218,6 +215,7 @@ fn one_table(
 }
 
 struct ConfigToml {
+    inline: bool,
     source: String,
     contents: String,
     /// The rights of the file, if everybody on this machine can read it.
@@ -237,6 +235,7 @@ impl ConfigToml {
         let mut contents = String::new();
         file.read_to_string(&mut contents)?;
         Ok(Self {
+            inline: false,
             source: path.to_owned(),
             contents,
             open_mode,
@@ -302,7 +301,13 @@ impl RawConfig {
 }
 
 impl Config {
-    fn read_config_toml() -> Result<ConfigToml, ConfigReadError> {
+    fn read_config_toml() -> Result<ConfigToml> {
+        let config = Self::read_source()?;
+        config.check_key_files()?;
+        Ok(config)
+    }
+
+    fn read_source() -> Result<ConfigToml, ConfigReadError> {
         Self::read_config_from(
             std::env::var("MYCTX_CONFIG_TOML"),
             chosen_config_path(|var| std::env::var(var).ok()),
@@ -317,6 +322,7 @@ impl Config {
             Ok(value) if value.trim().is_empty() => Err(ConfigReadError::EmptyInline),
             Ok(_) if chosen_path.is_some() => Err(ConfigReadError::TwoSources),
             Ok(contents) => Ok(ConfigToml {
+                inline: true,
                 source: "MYCTX_CONFIG_TOML".to_string(),
                 contents,
                 open_mode: None,
@@ -351,10 +357,16 @@ impl Config {
         })
     }
 
+    /// Resolve inline settings, as supplied by `MYCTX_CONFIG_TOML`. Disk readers must use `StartupSettings::read`.
     pub fn from_toml_and_secrets(toml_str: &str, secrets: RuntimeSecrets) -> Result<Self> {
-        Self::resolve(StartupSettings::from_toml(toml_str)?.plain()?, true, |_| {
-            Ok(secrets)
-        })
+        Self::resolve(
+            StartupSettings::from_raw(
+                parse_toml(toml_str).context("failed to parse config.toml")?,
+            )?
+            .plain()?,
+            true,
+            |_| Ok(secrets),
+        )
     }
 
     fn resolve(
@@ -363,7 +375,10 @@ impl Config {
         load_secrets: impl FnOnce(&FilesConfig) -> Result<RuntimeSecrets>,
     ) -> Result<Self> {
         raw.check_limits()?;
-        let server = resolve_raw_server(raw.server.context("missing [server]")?)?;
+        let server = resolve_raw_server(
+            raw.server.context("missing [server]")?,
+            raw.secrets.is_encrypted(),
+        )?;
         let auth = resolve_raw_auth(raw.auth.context("missing [auth]")?)?;
         let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
         let secrets = if require_identities {

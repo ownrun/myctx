@@ -128,7 +128,16 @@ async fn bootstrap_continues_after_an_interruption_and_refuses_wrong_input() -> 
             name = db.name
         ))
         .await?;
-        fails(&mut job.command(), "failed to apply sqlx migrations").await?;
+        let dir = TestTempDir::new("bootstrap")?;
+        let key = dir.join("database_key");
+        let setup = || {
+            let mut command = job.command();
+            command.arg("--create-database-key-file").arg(&key);
+            command
+        };
+        fails(&mut setup(), "failed to apply sqlx migrations").await?;
+        let before = fs::read(&key)?;
+        assert!(!before.is_empty());
         let hidden: bool = sqlx::query_scalar(
             "SELECT count(*) = 2 FROM pg_authid
              WHERE rolname IN ('myctx_owner', 'myctx_runtime') AND rolpassword LIKE 'SCRAM-SHA-256$%'",
@@ -138,7 +147,12 @@ async fn bootstrap_continues_after_an_interruption_and_refuses_wrong_input() -> 
         anyhow::ensure!(hidden, "the job sent a password that the server can log");
         sql(format!("ALTER DATABASE {} RESET ALL", db.name)).await?;
         // After the setup the job does not need the administrator.
-        succeeds(job.command().env_remove("POSTGRES_PASSWORD")).await?;
+        succeeds(setup().env_remove("POSTGRES_PASSWORD")).await?;
+        assert!(fs::read(&key)? == before);
+        let registered: bool = sqlx::query_scalar("SELECT EXISTS (SELECT FROM mcp.database_key_id)")
+            .fetch_one(&db.admin)
+            .await?;
+        assert!(!registered);
 
         fails(
             job.command().env("MYCTX_MCP_PASSWORD", password()),
@@ -163,7 +177,6 @@ async fn bootstrap_continues_after_an_interruption_and_refuses_wrong_input() -> 
         )
         .await?;
 
-        let dir = TestTempDir::new("bootstrap")?;
         let file = dir.join("runtime");
         fs::write(&file, format!("{}\n", job.runtime))?;
         succeeds(
@@ -209,6 +222,14 @@ async fn role_rename_preserves_the_owner_membership_and_records() -> Result<()> 
         succeeds(&mut job.command()).await?;
         let user = db.create_user("alice").await?;
         let record = myctx_test_database::add_file(&db.admin, user, "first.txt", &["hello"]).await?;
+        let dir = TestTempDir::new("existing-keyless")?;
+        let file = dir.join("database_key");
+        fails(
+            job.command().arg("--create-database-key-file").arg(&file),
+            "database key file is missing",
+        )
+        .await?;
+        assert!(!file.exists());
         let roles = || sqlx::query_scalar::<_, i64>(
             "SELECT oid::bigint FROM pg_roles WHERE rolname IN ('myctx_owner', 'myctx_runtime', 'myctx_request')
              ORDER BY rolname",

@@ -46,7 +46,8 @@ async fn start_engine() -> Result<(DbPools, ConnectedAccountSyncEngine)> {
     let mut config = load_config()?;
     let ConnectedDatabase { pools, keys, .. } = connect_database(
         pool_options(&config)?,
-        config.secrets.main_key.as_ref(),
+        config.server.database_key.as_deref(),
+        myctx_schema::KeyUse::Check,
         std::time::Duration::ZERO,
     )
     .await?;
@@ -162,7 +163,8 @@ pub async fn upsert_connected_account(
     let mut config = load_config()?;
     let ConnectedDatabase { pools, keys, .. } = connect_database(
         pool_options(&config)?,
-        config.secrets.main_key.as_ref(),
+        config.server.database_key.as_deref(),
+        myctx_schema::KeyUse::Check,
         std::time::Duration::ZERO,
     )
     .await?;

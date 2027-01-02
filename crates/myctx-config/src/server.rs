@@ -1,12 +1,16 @@
 use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_secret::SecretText;
+use myctx_types::DatabaseKey;
 use nutype::nutype;
 use serde::Deserialize;
 use url::{Origin, Url};
 
+use crate::encrypted::KeySource;
 use crate::entered::{
     AddressRefused, https_or_this_machine, no_login, no_path, no_query_or_fragment, url,
     web_address, without_repeats, without_slashes_at_the_end,
@@ -82,6 +86,7 @@ struct ServerOriginsConfig {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawServerConfig {
     pub(crate) db_url: Option<SecretSetting>,
+    pub(crate) database_key: Option<KeySource>,
     #[serde(default = "default_bind_addr")]
     pub(crate) bind_addr: SocketAddr,
     pub(crate) public_base_url: Option<PublicBaseUrl>,
@@ -153,6 +158,7 @@ fn default_trash_days() -> u16 {
 pub struct ServerConfig {
     /// The commands of the database owner have an address of their own and do without this one.
     pub db_url: Option<SecretText>,
+    pub database_key: Option<Arc<DatabaseKey>>,
     pub bind_addr: SocketAddr,
     pub public_base_url: PublicBaseUrl,
     /// Answer MCP `initialize` and `tools/list` without a token. Tool calls still require one.
@@ -190,7 +196,64 @@ impl ServerConfig {
     }
 }
 
-pub(crate) fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
+impl crate::Config {
+    /// During the move, the database key is next to the old main key. Never interpret a key as a path.
+    pub fn old_main_key_file() -> Result<Option<PathBuf>> {
+        let Some(file) = std::env::var_os("MYCTX_MAIN_KEY_FILE").filter(|v| !v.is_empty()) else {
+            return Ok(None);
+        };
+        let path = PathBuf::from(file);
+        anyhow::ensure!(
+            path.is_absolute() && path.file_name().is_some(),
+            "MYCTX_MAIN_KEY_FILE must name an absolute path"
+        );
+        Ok(Some(path))
+    }
+
+    /// Commands that inspect both lines during a replacement use the same source as startup.
+    pub fn active_database_key_source() -> Result<Option<KeySource>> {
+        let (source, encrypted) = Self::database_key_source()?.unwrap_or_default();
+        resolve_key_source(source, encrypted, Self::old_main_key_file()?)
+    }
+
+    /// Read the key as at startup, without requiring settings for unrelated services.
+    pub fn load_database_key() -> Result<Option<DatabaseKey>> {
+        read_database_key(Self::active_database_key_source()?)
+    }
+}
+
+fn resolve_key_source(
+    source: Option<KeySource>,
+    encrypted: bool,
+    old: Option<PathBuf>,
+) -> Result<Option<KeySource>> {
+    let Some(old) = old else { return Ok(source) };
+    let file = old.with_file_name("database_key");
+    anyhow::ensure!(
+        !encrypted
+            && source.as_ref().is_none_or(|key| {
+                key.file_path()
+                    .is_some_and(|path| path.as_os_str() == file.as_os_str())
+            }),
+        "unset MYCTX_MAIN_KEY_FILE and use server.database_key"
+    );
+    tracing::warn!(
+        "set server.database_key to the database_key file beside the old main key and unset MYCTX_MAIN_KEY_FILE"
+    );
+    Ok(Some(KeySource::File { file }))
+}
+
+fn read_database_key(source: Option<KeySource>) -> Result<Option<DatabaseKey>> {
+    let Some(source) = source else {
+        return Ok(None);
+    };
+    let text = source.read().context("cannot read server.database_key")?;
+    Ok(Some(
+        DatabaseKey::parse(&text).context("invalid server.database_key")?,
+    ))
+}
+
+pub(crate) fn resolve_raw_server(raw: RawServerConfig, encrypted: bool) -> Result<ServerConfig> {
     let bundled = match raw.origins.base {
         OriginsBase::Bundled => DEFAULT_ALLOWED_ORIGINS,
         OriginsBase::None => &[],
@@ -213,8 +276,14 @@ pub(crate) fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
         .transpose()
         .context("invalid server.db_url")?;
 
+    let source = resolve_key_source(
+        raw.database_key,
+        encrypted,
+        crate::Config::old_main_key_file()?,
+    )?;
     Ok(ServerConfig {
         db_url,
+        database_key: read_database_key(source)?.map(Arc::new),
         bind_addr: raw.bind_addr,
         public_base_url: raw
             .public_base_url
@@ -240,6 +309,28 @@ mod tests {
     use super::*;
     use crate::fixtures::refused_without_the_secret;
     use crate::{Config, RuntimeSecrets};
+
+    #[test]
+    fn the_old_variable_only_allows_its_adjacent_file_in_plain_settings() -> Result<()> {
+        let resolve = |source, encrypted| {
+            resolve_key_source(source, encrypted, Some(PathBuf::from("/keys/main_key")))
+        };
+        let named = |path: &str| Some(KeySource::File { file: path.into() });
+        let adjacent = "/keys/database_key";
+        [None, named(adjacent)].into_iter().try_for_each(|source| {
+            assert!(resolve(source.clone(), true).is_err());
+            let key = resolve(source, false)?.context("missing adjacent file")?;
+            assert_eq!(key.file_path(), Some(std::path::Path::new(adjacent)));
+            anyhow::Ok(())
+        })?;
+        assert!(
+            ["/keys/other", "/other/database_key", "/keys/./database_key"]
+                .into_iter()
+                .all(|other| resolve(named(other), false).is_err())
+        );
+        assert!(resolve(Some(KeySource::Text("DEMO".into())), false).is_err());
+        Ok(())
+    }
 
     /// Everything after the address would land behind it, as in `https://ctx.example.com/?a/mcp`.
     #[rstest]

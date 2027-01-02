@@ -26,6 +26,7 @@ fn refuse(variables: impl Iterator<Item = (String, bool)>) -> Result<()> {
 
 fn new_place(variable: &str) -> Option<&'static str> {
     match variable {
+        "MYCTX_MAIN_KEY" | "MYCTX_SERVER_KEY" | "MYCTX_SERVER_KEY_FILE" | "MYCTX_RESTORE_RECIPIENT" | "MYCTX_RESTORE_RECIPIENT_FILE" => Some("the database key to server.database_key after exporting it with `myctx db key export`"),
         "MYCTX_DB_URL" | "MYCTX_DB_URL_FILE" => {
             Some("the address of the database to db_url in [server]")
         }

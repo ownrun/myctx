@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
-use myctx_schema::{check_access, check_and_open_keys};
-use myctx_test_database::{isolated, new_data_key};
+use myctx_schema::{KeyUse, check_access, check_and_open_keys};
+use myctx_test_database::isolated;
+use myctx_types::DatabaseKey;
 use sqlx::{AssertSqlSafe, Executor, PgPool};
 
 #[tokio::test]
@@ -28,6 +29,9 @@ async fn access_check_finds_every_wrong_right() -> Result<()> {
             ("GRANT USAGE ON SCHEMA context TO myctx_runtime", "myctx_runtime must not have USAGE on the schema context"),
             ("REVOKE USAGE ON SCHEMA context FROM myctx_request", "myctx_request lacks USAGE on the schema context"),
             ("CREATE SCHEMA vault", "the schema vault is left over"),
+            ("GRANT SELECT ON mcp.database_key TO myctx_runtime", "myctx_runtime must not have direct access to mcp.database_key"),
+            ("GRANT UPDATE ON mcp.database_key_id TO myctx_runtime", "myctx_runtime must not have direct access to mcp.database_key_id"),
+            ("GRANT EXECUTE ON FUNCTION mcp.require_database_key(bytea) TO myctx_runtime", "myctx_runtime must not run mcp.require_database_key(bytea)"),
             ("GRANT SELECT ON ingest.connected_accounts TO myctx_runtime", "myctx_runtime must not have direct access to ingest.connected_accounts"),
             ("GRANT SELECT (username) ON context.users TO myctx_request", "myctx_request must not have direct access to context.users"),
             ("GRANT INSERT ON mcp.blob_uploads TO myctx_request", "myctx_request must not have direct access to mcp.blob_uploads"),
@@ -58,25 +62,59 @@ async fn access_check_finds_every_wrong_right() -> Result<()> {
 async fn a_server_gets_the_key_only_from_a_database_that_is_right() -> Result<()> {
     isolated(async |db| {
         let url = db.prepare().await?.into();
-        assert!(check_and_open_keys(&url, None).await?.id().is_none());
+        assert!(
+            check_and_open_keys(&url, None, KeyUse::Startup)
+                .await?
+                .id()
+                .is_none()
+        );
 
-        let (sealed, opened, main_key) = new_data_key()?;
-        sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
-            .bind(sealed.sealed)
-            .bind(sealed.proof)
-            .execute(&db.admin)
-            .await?;
-        let keys = check_and_open_keys(&url, Some(&main_key)).await?;
-        assert_eq!(keys.id(), Some(opened.key.id().to_string()));
+        let key = DatabaseKey::generate();
+        let other = DatabaseKey::generate();
+        assert!(
+            check_and_open_keys(&url, Some(&key), KeyUse::Check)
+                .await
+                .is_err()
+        );
+        assert!(
+            check_and_open_keys(&url, None, KeyUse::Check)
+                .await?
+                .id()
+                .is_none()
+        );
+        let (first, second) = tokio::join!(
+            check_and_open_keys(&url, Some(&key), KeyUse::Startup),
+            check_and_open_keys(&url, Some(&other), KeyUse::Startup)
+        );
+        let (winner, loser, keys) = match (first, second) {
+            (Ok(keys), Err(_)) => (&key, &other, keys),
+            (Err(_), Ok(keys)) => (&other, &key, keys),
+            result => anyhow::bail!("expected one registered key: {result:?}"),
+        };
+        keys.require_for_logins()?;
+        assert!(keys.require_for_texts().is_err());
+        let again = check_and_open_keys(&url, Some(winner), KeyUse::Startup).await?;
+        assert_eq!(keys.id(), again.id());
+        assert!(!again.copy_proved());
 
-        // From the last check to the first, so each error hides those before it.
-        for (change, main_key, expected) in [
+        for (candidate, expected) in [
+            (None, "requires server.database_key"),
+            (Some(loser), "does not match this database"),
+        ] {
+            let error = check_and_open_keys(&url, candidate, KeyUse::Startup)
+                .await
+                .err()
+                .context(expected)?;
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+        }
+
+        // Version checks precede privilege checks, and both precede registration.
+        for (change, candidate, expected) in [
             (
                 "GRANT DELETE ON context.records TO myctx_request",
-                Some(&main_key),
+                Some(winner),
                 "instead of SELECT, UPDATE",
             ),
-            ("SELECT 1", None, "MYCTX_MAIN_KEY are missing"),
             (
                 "UPDATE public._sqlx_migrations SET success = false",
                 None,
@@ -84,7 +122,7 @@ async fn a_server_gets_the_key_only_from_a_database_that_is_right() -> Result<()
             ),
         ] {
             db.admin.execute(change).await?;
-            let error = check_and_open_keys(&url, main_key)
+            let error = check_and_open_keys(&url, candidate, KeyUse::Startup)
                 .await
                 .err()
                 .context(expected)?;

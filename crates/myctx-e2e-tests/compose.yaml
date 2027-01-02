@@ -31,8 +31,7 @@ services:
       # For other commands of the database owner. The setup does not read it.
       MYCTX_DATABASE_URL: postgresql://myctx_owner:only-for-tests-owner-password@postgres:5432/context
       # A name without a value takes it from the test. Without one, the variable is not set.
-      MYCTX_MAIN_KEY:
-      MYCTX_RESTORE_RECIPIENT:
+      MYCTX_CONFIG_TOML:
       # Their names in v0.2.0, for the upgrade test.
       MYCTX_SERVER_KEY:
       MYCTX_RECOVERY_RECIPIENT:
@@ -69,7 +68,6 @@ services:
       retries: 60
     environment:
       MYCTX_DB_URL: # Only v0.2.0 reads it.
-      MYCTX_MAIN_KEY:
       MYCTX_SERVER_KEY: # Its name in v0.2.0.
       MYCTX_BLOBS_IDENTITIES:
       MYCTX_CONFIG_TOML: ${MYCTX_CONFIG_TOML:?src/stack.rs sets it}

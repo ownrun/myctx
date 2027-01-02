@@ -55,8 +55,13 @@ async fn replica(env: &TestServer) -> anyhow::Result<(Arc<FileTransfers>, DbPool
     options.max_concurrent_transfers = 1;
     let pool_options = pool_options(&env.config)?;
     let pools = DbPools::connect(&pool_options).await?;
-    let main_key = env.config.secrets.main_key.as_ref();
-    let keys = myctx_schema::check_and_open_keys(pool_options.url.as_ref(), main_key).await?;
+    let database_key = env.config.server.database_key.as_deref();
+    let keys = myctx_schema::check_and_open_keys(
+        pool_options.url.as_ref(),
+        database_key,
+        myctx_schema::KeyUse::Check,
+    )
+    .await?;
     let transfers = FileTransfers::new(
         Arc::new(options),
         Database::new(pools.clone(), keys.clone(), env.config.server.trash_days),

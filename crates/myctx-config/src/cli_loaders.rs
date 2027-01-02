@@ -78,8 +78,6 @@ pub struct LocalStoreQualifyConfig {
 struct RawFilesOnlyConfig {
     #[serde(default)]
     files: RawFilesConfig,
-    #[serde(default)]
-    secrets: crate::encrypted::Envelope,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -218,7 +216,10 @@ impl Config {
     pub fn backup_settings(toml_str: &str) -> Result<(FilesConfig<()>, Vec<PathBuf>)> {
         let raw: RawFilesOnlyConfig =
             crate::parse_toml(toml_str).context("failed to parse [files] in config.toml")?;
-        Ok((raw.files.for_backup()?, raw.secrets.key_files()))
+        Ok((
+            raw.files.for_backup()?,
+            crate::encrypted::key_files(toml_str)?,
+        ))
     }
 
     /// Load a local store (`LocalPlaintext` or `LocalEncrypted`) in bootstrap mode for `myctx local-qualify --store <name>`.
@@ -440,7 +441,6 @@ impl Config {
                     &files.encrypted_stores(),
                     &lookup_var,
                 )?,
-                ..Default::default()
             })
         })
     }

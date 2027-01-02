@@ -6,8 +6,8 @@
 //! upgrade, an administrator runs [`SETUP_SQL`].
 //!
 //! It talks to PostgreSQL, because an upgrade also does what SQL cannot, such as encrypting. [`migrate`], [`revert`],
-//! [`allow_all_keys`] and [`allow_only_key`] need the login of the owner. The others only read, and the login of the
-//! server is enough.
+//! [`allow_all_keys`] and [`allow_only_key`] need the login of the owner. At startup the server may register its first key ID
+//! on an empty database. It can neither replace the ID nor prove a copy.
 //!
 //! It promises that an upgrade and the way back change everything or nothing. It does not log.
 
@@ -19,11 +19,11 @@ mod server_start;
 mod upgrade;
 
 pub use access_rules::check_access;
-pub use data_key::{allow_all_keys, allow_only_key, open_data_key};
+pub use data_key::{KeyUse, UpgradeKey, allow_all_keys, allow_only_key, open_data_key};
 pub use server_start::{DatabaseUnreachable, check_and_open_keys};
 pub use upgrade::{
-    AppliedMigration, MIGRATOR, UpgradeKey, applied_migrations, check_version, migrate,
-    refuse_old_database, revert, up_migrations,
+    AppliedMigration, MIGRATOR, applied_migrations, check_version, migrate, refuse_old_database,
+    revert, up_migrations,
 };
 
 /// Roles, extensions and owner of the database.
