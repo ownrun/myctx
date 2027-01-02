@@ -15,7 +15,6 @@ use myctx_database::access::MemberOrder;
 use myctx_database::access::assistant_action::AssistantAction;
 use myctx_database::access::circles as circles_domain;
 use myctx_database::access::circles::{CircleDetail, CircleDetailOptions};
-use myctx_database::access::rights::RecordsToChange;
 use myctx_database::{Caller, ErrorCode, ServiceError};
 use myctx_types::{AuditReason, CircleName, Sha256Hex, ShortDescription, Username};
 use serde::Deserialize;
@@ -366,7 +365,7 @@ async fn change_circle(
     seen: Option<Sha256Hex>,
     status: StatusCode,
 ) -> ApiResult {
-    change(state, caller, action, &RecordsToChange::new(), seen).await?;
+    change(state, caller, action, None, seen).await?;
     let circle = circles_domain::get_circle(&state.database, caller, circle, CONSOLE_CIRCLE_DETAIL);
     Ok(api_json(
         status,
@@ -445,8 +444,7 @@ async fn delete_api_remove_circle_member(
     } else {
         AssistantAction::RemoveCircleMember { circle, member }
     };
-    let nothing = RecordsToChange::new();
-    change(&state, &caller, &action, &nothing, req.seen).await?;
+    change(&state, &caller, &action, None, req.seen).await?;
     let circle = if is_self_leave {
         None
     } else {

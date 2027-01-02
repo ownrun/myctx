@@ -1,9 +1,9 @@
 //! May the caller do with these records what only an owner may, such as archive, move or delete them? An edit asks
 //! `records` instead.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use myctx_types::{AuthScope, RecordKind, RecordUuid, SpaceName};
+use myctx_types::{AuthScope, MAX_BULK_ARCHIVE_IDS, RecordKind, RecordUuid, SpaceName};
 use serde_json::json;
 use sqlx::Row;
 
@@ -96,9 +96,44 @@ pub(super) async fn check_assistant_each(
     Ok(())
 }
 
-/// The records that one call changes, each once and in the order of their locks, with the revision that the page
-/// showed. An assistant names no revision here.
-pub type RecordsToChange = BTreeMap<RecordUuid, Option<i32>>;
+/// Records in the order of their locks, with the revision that the page showed.
+pub(crate) type ShownRevisions = BTreeMap<RecordUuid, Option<i32>>;
+
+/// The records that one call changes, between 1 and [`MAX_BULK_ARCHIVE_IDS`], each once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordsToChange(ShownRevisions);
+
+impl RecordsToChange {
+    /// `shown` has the revisions that the page showed. An assistant names none.
+    pub fn new(
+        ids: &[RecordUuid],
+        mut shown: BTreeMap<RecordUuid, i32>,
+    ) -> Result<Self, ServiceError> {
+        if ids.is_empty() || ids.len() > MAX_BULK_ARCHIVE_IDS {
+            return Err(ServiceError::Invalid(format!(
+                "Name between 1 and {MAX_BULK_ARCHIVE_IDS} records, not {}.",
+                ids.len()
+            )));
+        }
+        // Each once, or the second one would find no revision.
+        let ids: BTreeSet<_> = ids.iter().copied().collect();
+        let records = ids.into_iter().map(|id| (id, shown.remove(&id))).collect();
+        if !shown.is_empty() {
+            return Err(ServiceError::Invalid(
+                "`expected_revisions` names a record that is not in `ids`.".into(),
+            ));
+        }
+        Ok(Self(records))
+    }
+
+    pub fn ids(&self) -> Vec<RecordUuid> {
+        self.0.keys().copied().collect()
+    }
+
+    pub(crate) fn shown(&self) -> &ShownRevisions {
+        &self.0
+    }
+}
 
 /// What a call did to one of its records.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,7 +186,7 @@ impl OwnedRecord {
 /// for it, and [`check_assistant`] says why.
 pub(crate) async fn lock_owned(
     tx: &mut UserTx,
-    records: &RecordsToChange,
+    records: &ShownRevisions,
 ) -> Result<Vec<OwnedRecord>, ServiceError> {
     let (owned, failed) = lock_found(tx, records).await?;
     failed.finish(records.len())?;
@@ -173,7 +208,7 @@ pub(crate) async fn lock_records(
 /// [`lock_owned`] for a change that can also fail in other ways, so that one error names all records.
 pub(super) async fn lock_found(
     tx: &mut UserTx,
-    records: &RecordsToChange,
+    records: &ShownRevisions,
 ) -> Result<(Vec<OwnedRecord>, Failed), ServiceError> {
     let ids: Vec<_> = records.keys().copied().collect();
     let locked = lock_records(tx, &ids).await?;
@@ -201,7 +236,7 @@ pub(super) async fn lock_found(
 /// [`lock_owned`] without the locks.
 pub(crate) async fn read_owned(
     tx: &mut UserTx,
-    records: &RecordsToChange,
+    records: &ShownRevisions,
 ) -> Result<Vec<OwnedRecord>, ServiceError> {
     let (owned, failed) = read_found(tx, records).await?;
     failed.finish(records.len())?;
@@ -210,7 +245,7 @@ pub(crate) async fn read_owned(
 
 async fn read_found(
     tx: &mut UserTx,
-    records: &RecordsToChange,
+    records: &ShownRevisions,
 ) -> Result<(Vec<OwnedRecord>, Failed), ServiceError> {
     let ids: Vec<_> = records.keys().copied().collect();
     let rows = sqlx::query(
@@ -377,4 +412,26 @@ pub(crate) fn check_seen(records: &[OwnedRecord]) -> Result<(), ServiceError> {
         updated_at: record.updated_at,
     }
     .into_app_error(None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_changes_1_to_100_records() {
+        let (a, b) = (RecordUuid::now_v7(), RecordUuid::now_v7());
+        let some = |ids: &[RecordUuid], shown: &[(RecordUuid, i32)]| {
+            RecordsToChange::new(ids, shown.iter().copied().collect()).ok()
+        };
+        let both = RecordsToChange([(a, Some(3)), (b, None)].into());
+        assert_eq!(some(&[b, a, b, a], &[(a, 3)]), Some(both));
+        assert!(some(&[a], &[]).is_some());
+        assert_eq!(some(&[a], &[(b, 1)]), None);
+        assert_eq!(some(&[], &[]), None);
+        let many: Vec<_> = (0..101).map(|_| RecordUuid::now_v7()).collect();
+        assert_eq!(some(&many, &[]), None);
+        assert_eq!(some(&[a; 101], &[]), None);
+        assert_eq!(some(&many[1..], &[]).map(|all| all.ids().len()), Some(100));
+    }
 }

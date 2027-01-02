@@ -17,7 +17,7 @@ use crate::access::readers::{
     listed, moved, not_yours_again, quoted, readers, titles, who_can_open,
 };
 use crate::access::requests::{FoundRecord, RequestedRecord};
-use crate::access::rights::{RecordsToChange, lock_records};
+use crate::access::rights::{RecordsToChange, ShownRevisions, lock_records};
 use crate::access::sharing::{FileLeftOut, lock_access};
 use crate::changes::perform::{Outcome, perform};
 use crate::connected_accounts::assistants::account_name;
@@ -172,7 +172,7 @@ pub(super) async fn run_request(
     action: &AssistantAction,
     trash_days: u16,
 ) -> Result<(Change, Outcome), ServiceError> {
-    let ran = run(tx, user, action, &RecordsToChange::new(), trash_days).await?;
+    let ran = run(tx, user, action, None, trash_days).await?;
     Ok((ran.change.ok_or_else(like_this)?, ran.outcome))
 }
 
@@ -184,7 +184,7 @@ pub(super) async fn run(
     tx: &mut UserTx,
     user: UserId,
     action: &AssistantAction,
-    shown: &RecordsToChange,
+    shown: Option<&RecordsToChange>,
     trash_days: u16,
 ) -> Result<Ran, ServiceError> {
     lock(tx, action).await?;
@@ -234,7 +234,7 @@ pub(super) async fn run(
     }
 
     // One that is not found has no revision, and is an error there, with all IDs.
-    let mut records: RecordsToChange = action.records().iter().map(|id| (*id, None)).collect();
+    let mut records: ShownRevisions = action.records().iter().map(|id| (*id, None)).collect();
     records.extend(
         before
             .iter()
@@ -274,7 +274,7 @@ pub(super) async fn run(
     let (before, after): (Vec<_>, Vec<_>) = changed.into_iter().unzip();
     // A repeated call changes nothing, so it needs no check. Otherwise all of them count.
     let is_old = |Readers { record, .. }: &Readers| {
-        let seen = shown.get(&record.id).copied().flatten();
+        let seen = shown.and_then(|shown| shown.shown().get(&record.id).copied().flatten());
         seen.is_some_and(|revision| revision != record.revision)
     };
     if !before.is_empty() && before.iter().chain(&same).any(is_old) {

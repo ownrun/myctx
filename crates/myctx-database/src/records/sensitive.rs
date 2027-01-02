@@ -6,8 +6,8 @@ use myctx_types::RecordUuid;
 use sqlx::Row;
 
 use crate::access::rights::{
-    ChangedRecords, OwnedRecord, RecordChange, RecordsToChange, check_assistant_all, check_seen,
-    lock_owned,
+    ChangedRecords, OwnedRecord, RecordChange, RecordsToChange, ShownRevisions,
+    check_assistant_all, check_seen, lock_owned,
 };
 use crate::records::files::{AttachedRecord, own_attached_in_tx};
 use crate::records::texts::{RowSealed as _, key_error, text};
@@ -24,11 +24,10 @@ pub async fn set_sensitive(
     sensitive: bool,
 ) -> Result<ChangedRecords<AttachedRecord>, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
-    let changes = set_sensitive_in_tx(&mut tx, records, sensitive, keys).await?;
+    let changes = set_sensitive_in_tx(&mut tx, records.shown(), sensitive, keys).await?;
     let mut files_left_out = Vec::new();
     if sensitive {
-        let ids: Vec<_> = records.keys().copied().collect();
-        files_left_out = own_attached_in_tx(&mut tx, &ids).await?;
+        files_left_out = own_attached_in_tx(&mut tx, &records.ids()).await?;
         files_left_out.retain(|file| !file.record.sensitive);
     }
     tx.commit().await?;
@@ -41,7 +40,7 @@ pub async fn set_sensitive(
 /// [`set_sensitive`] in the transaction of the caller.
 pub(crate) async fn set_sensitive_in_tx(
     tx: &mut UserTx,
-    records: &RecordsToChange,
+    records: &ShownRevisions,
     sensitive: bool,
     keys: &Keys,
 ) -> Result<Vec<RecordChange>, ServiceError> {

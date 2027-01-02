@@ -7,11 +7,14 @@ pub(crate) mod search;
 mod tests;
 pub(crate) mod transfers;
 
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
+use myctx_database::access::rights::RecordsToChange;
 use myctx_database::{ErrorCode, ServiceError};
-use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
+use myctx_types::Username;
 
 /// Parse ISO-8601 date (`YYYY-MM-DD` -> UTC midnight `00:00:00Z`) or RFC 3339 timestamp.
 pub(crate) fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<Timestamp, ServiceError> {
@@ -52,24 +55,13 @@ pub(crate) fn parse_uuid<T: std::str::FromStr>(
     })
 }
 
-/// The list of a bulk call, sorted and without repeats.
-pub(crate) fn parse_ids(raw: &[String], field_name: &str) -> Result<Vec<RecordUuid>, ServiceError> {
-    if raw.is_empty() || raw.len() > MAX_BULK_ARCHIVE_IDS {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!(
-                "`{field_name}` must contain between 1 and {MAX_BULK_ARCHIVE_IDS} UUIDs, not {}.",
-                raw.len()
-            ),
-        ));
-    }
-    let mut ids = raw
+/// The `ids` of a call that changes records.
+pub(crate) fn parse_ids(raw: &[String]) -> Result<RecordsToChange, ServiceError> {
+    let ids: Vec<_> = raw
         .iter()
-        .map(|id| parse_uuid(id, field_name))
-        .collect::<Result<Vec<_>, _>>()?;
-    ids.sort_unstable();
-    ids.dedup();
-    Ok(ids)
+        .map(|id| parse_uuid(id, "ids"))
+        .collect::<Result<_, _>>()?;
+    RecordsToChange::new(&ids, BTreeMap::new())
 }
 
 pub(crate) fn parse_opt_uuid<T: std::str::FromStr>(

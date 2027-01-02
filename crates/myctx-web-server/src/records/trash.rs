@@ -99,7 +99,7 @@ async fn delete_version(
     let id = parse_document_id(&raw_id)?;
     let version = parse_version(&raw_version)?;
     let req = parse_json(payload)?;
-    let record = RecordsToChange::from([(id, Some(req.expected_revision))]);
+    let record = RecordsToChange::new(&[id], [(id, req.expected_revision)].into())?;
     delete(
         &state,
         &session,
@@ -122,10 +122,10 @@ async fn delete(
     let reason = reason_or_default(reason.as_ref(), "Moved to the trash");
     let caller = session.caller().with_reason(reason);
     let action = AssistantAction::Delete {
-        ids: records.keys().copied().collect(),
+        ids: records.ids(),
         version,
     };
-    let done = change(state, &caller, &action, &records, seen).await?;
+    let done = change(state, &caller, &action, Some(&records), seen).await?;
     let purge_at = done.purge_at.ok_or_else(|| {
         ServiceError::Internal(anyhow::anyhow!("a deletion has no last day in the trash"))
     })?;

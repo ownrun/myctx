@@ -1,7 +1,6 @@
 //! `manage_record`: archive, restore, delete and mark documents and files as sensitive, and bring back earlier
 //! versions.
 use myctx_database::access::assistant_action::AssistantAction;
-use myctx_database::access::rights::RecordsToChange;
 use myctx_database::records::documents::archive::archive_records;
 use myctx_database::records::documents::history::restore_version;
 use myctx_database::records::sensitive::set_sensitive;
@@ -20,7 +19,7 @@ use crate::tools::{
 
 /// What to ask the person for if only they can do it. Input that is not valid is refused before that.
 fn to_ask(input: &ManageRecordInput) -> Option<AssistantAction> {
-    let ids = parse_ids(input.ids.as_deref()?, "ids").ok()?;
+    let ids = parse_ids(input.ids.as_deref()?).ok()?.ids();
     match input.action {
         ManageRecordAction::MarkOrdinary => Some(AssistantAction::MarkOrdinary { ids }),
         ManageRecordAction::Delete => Some(AssistantAction::Delete {
@@ -106,10 +105,7 @@ async fn change_record(
         format!("To delete a `version`, name one record, not {}.", ids.len()),
     )?;
     // The assistant names no revision, because these actions change no content.
-    let records: RecordsToChange = parse_ids(&ids, "ids")?
-        .into_iter()
-        .map(|id| (id, None))
-        .collect();
+    let records = parse_ids(&ids)?;
     let done = match input.action {
         ManageRecordAction::MarkSensitive | ManageRecordAction::MarkOrdinary => {
             let sensitive = input.action == ManageRecordAction::MarkSensitive;

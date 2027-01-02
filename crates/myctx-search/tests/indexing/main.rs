@@ -6,6 +6,7 @@ use std::ops::AsyncFnOnce;
 
 use anyhow::Result;
 use axum::http::StatusCode;
+use myctx_database::access::rights::RecordsToChange;
 use myctx_database::db::DbPools;
 use myctx_database::records::sensitive::set_sensitive;
 use myctx_database::{Caller, Database};
@@ -19,7 +20,8 @@ async fn protect(pools: &DbPools, user: UserId, record: Uuid, revision: i32) -> 
     #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
     let caller = Caller::new(user, EffectiveScopes::console_full(), "test");
     let database = Database::new(pools.clone(), new_data_key()?.1.into(), 3);
-    let records = [(record.try_into()?, Some(revision))].into();
+    let id = record.try_into()?;
+    let records = RecordsToChange::new(&[id], [(id, revision)].into())?;
     set_sensitive(&database, &caller, &records, true).await?;
     Ok(())
 }

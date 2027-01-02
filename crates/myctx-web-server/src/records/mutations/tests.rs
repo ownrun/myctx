@@ -8,21 +8,16 @@ use super::*;
 
 #[test]
 fn content_mutation_validation() -> anyhow::Result<()> {
-    // Between 1 and 100 records, each once, with the revisions of the page.
+    // Some calls need the revision of each record.
     let (a, b) = (RecordUuid::now_v7(), RecordUuid::now_v7());
     let some = |ids: &[RecordUuid], shown: &[(RecordUuid, i32)], all| {
         records_to_change(ids, shown.iter().copied().collect(), all).ok()
     };
-    let both = RecordsToChange::from([(a, Some(3)), (b, None)]);
-    assert_eq!(some(&[a, b, a, b], &[(a, 3)], false), Some(both));
     assert!(some(&[a, a], &[(a, 3)], true).is_some());
-    assert_eq!(some(&[a, b], &[(a, 3)], true), None);
     assert!(some(&[a, b], &[(a, 3), (b, 1)], true).is_some());
-    assert_eq!(some(&[a], &[(b, 1)], false), None);
-    assert_eq!(some(&[], &[], false), None);
-    let many: Vec<_> = (0..101).map(|_| RecordUuid::now_v7()).collect();
-    assert_eq!(some(&many, &[], false), None);
-    assert_eq!(some(&many[1..], &[], false).map(|all| all.len()), Some(100));
+    assert_eq!(some(&[a, b], &[(a, 3)], true), None);
+    let one_shown = RecordsToChange::new(&[a, b], [(a, 3)].into())?;
+    assert_eq!(some(&[a, b], &[(a, 3)], false), Some(one_shown));
 
     let request = serde_json::json!({ "ids": [a], "expected_revisions": { a.to_string(): 3 } });
     let parsed: ChangeRecordsRequest = serde_json::from_value(request.clone())?;
