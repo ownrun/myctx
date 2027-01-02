@@ -6,9 +6,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::access::readers::who_can_open_in_tx;
-use crate::access::rights::{
-    RecordsToChange, ShownRevisions, check_assistant_all, check_seen, read_owned,
-};
+use crate::access::rights::{ShownRevisions, check_seen, read_owned};
 use crate::access::sharing::{FileLeftOut, RecordName};
 use crate::tx::UserTx;
 use crate::{Caller, Database, ErrorCode, ServiceError};
@@ -169,17 +167,6 @@ pub(crate) async fn delete_in_tx(
         purge_at = move_to_trash(tx, record.id, record.revision, days, None).await?;
     }
     Ok(purge_at)
-}
-
-/// Whether an assistant may ask the person to delete these. PostgreSQL never lets it do that itself.
-pub(crate) async fn check_ask_to_delete(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-    records: &RecordsToChange,
-) -> Result<(), ServiceError> {
-    let tx = &mut pools.begin_read_tx(caller).await?;
-    let owned = read_owned(tx, records.shown()).await?;
-    check_assistant_all(tx, &owned, false, |_| true).await
 }
 
 /// Delete one earlier version of a record. Returns when it will be gone for good.

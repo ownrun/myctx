@@ -12,15 +12,14 @@ use myctx_types::{AuditReason, Sha256Hex};
 pub use self::asked::{Request, answer_request, ask_action, open_request};
 pub use self::run::{AccessChanged, Change};
 use crate::access::assistant_action::AssistantAction;
-use crate::access::circles::{CircleDetailOptions, circle_header, load_circle_detail};
+use crate::access::circles::{CircleDetailOptions, load_circle_detail};
 use crate::access::readers::ChangedRecord;
 use crate::access::requests::AskedAction;
-use crate::access::rights::{RecordChange, RecordsToChange};
+use crate::access::rights::{RecordChange, RecordsToChange, check_assistant_all, read_owned};
 use crate::access::sharing::FileLeftOut;
 use crate::changes::perform::perform;
 use crate::changes::run::{Ran, run};
 use crate::records::sensitive::{set_sensitive, set_sensitive_in_tx};
-use crate::records::trash::check_ask_to_delete;
 use crate::tx::UserTx;
 use crate::{Caller, Database, ErrorCode, ServiceError};
 
@@ -73,10 +72,6 @@ async fn change(
     if let Some(name) = action.circle() {
         let mut tx = database.pools.begin_write_tx(caller).await?;
         let user = caller.user_id();
-        let left = match action {
-            AssistantAction::LeaveCircle { .. } => Some(circle_header(&mut tx, name).await?),
-            _ => None,
-        };
         perform(
             &mut tx,
             user,
@@ -85,10 +80,9 @@ async fn change(
             database.trash_days,
         )
         .await?;
-        let circle = match left {
-            Some(left) => left,
-            None => load_circle_detail(&mut tx, name, user, CircleDetailOptions::ASSISTANT).await?,
-        };
+        // PostgreSQL requires the person for a leave or removal, so neither reaches this read.
+        let circle =
+            load_circle_detail(&mut tx, name, user, CircleDetailOptions::ASSISTANT).await?;
         tx.commit().await?;
         return Ok(AccessChanged {
             circle: Some(Box::new(circle)),
@@ -98,6 +92,17 @@ async fn change(
     let (tx, ran) = begin(database, caller, action, None).await?;
     tx.commit().await?;
     Ok(ran.done)
+}
+
+/// Check ownership and the right to ask before creating a request. Deletion stays in records::trash.
+async fn check_ask_to_delete(
+    Database { pools, .. }: &Database,
+    caller: &Caller,
+    records: &RecordsToChange,
+) -> Result<(), ServiceError> {
+    let tx = &mut pools.begin_read_tx(caller).await?;
+    let owned = read_owned(tx, records.shown()).await?;
+    check_assistant_all(tx, &owned, false, |_| true).await
 }
 
 /// What the console gets for a change.

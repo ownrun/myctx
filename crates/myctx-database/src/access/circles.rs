@@ -212,10 +212,12 @@ async fn load_counts(
     .collect()
 }
 
-/// What a caller who leaves can still see. Read this before removing the membership.
-pub(crate) async fn circle_header(
+/// Load a single circle's detail inside an active RLS transaction.
+pub(crate) async fn load_circle_detail(
     tx: &mut UserTx,
     circle: &CircleName,
+    caller_user_id: UserId,
+    options: CircleDetailOptions,
 ) -> Result<CircleDetail, ServiceError> {
     let row = sqlx::query(
         "SELECT name, description, auto_co_own, created_at, archived_at
@@ -227,27 +229,6 @@ pub(crate) async fn circle_header(
     .map_err(from_sqlx)?
     .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Circle not found."))?;
 
-    Ok(CircleDetail {
-        name: row.validated("name")?,
-        description: row.get("description"),
-        auto_co_own: row.get("auto_co_own"),
-        my_role: None,
-        member_count: 0,
-        counts: None,
-        members: Vec::new(),
-        created_at: row.timestamp("created_at"),
-        archived_at: row.opt_timestamp("archived_at"),
-    })
-}
-
-/// Load a single circle's detail inside an active RLS transaction.
-pub(crate) async fn load_circle_detail(
-    tx: &mut UserTx,
-    circle: &CircleName,
-    caller_user_id: UserId,
-    options: CircleDetailOptions,
-) -> Result<CircleDetail, ServiceError> {
-    let header = circle_header(tx, circle).await?;
     let names = [circle.clone()];
     let (mut by_circle, mut my_roles) =
         load_members_by_circle(tx, Some(&names), Some(caller_user_id), options.member_order)
@@ -262,11 +243,15 @@ pub(crate) async fn load_circle_detail(
     };
 
     Ok(CircleDetail {
+        name: row.validated("name")?,
+        description: row.get("description"),
+        auto_co_own: row.get("auto_co_own"),
         my_role: my_roles.remove(circle),
         member_count: members.len() as i64,
         counts,
         members,
-        ..header
+        created_at: row.timestamp("created_at"),
+        archived_at: row.opt_timestamp("archived_at"),
     })
 }
 
@@ -570,7 +555,7 @@ pub async fn list_circles(
         .await
 }
 
-/// The console gets counts after committing a change, so it does not count records while holding the circle lock.
+/// After a confirmed change the console reads counts here, outside the transaction that locked the circle.
 pub async fn get_circle(
     Database { pools, .. }: &Database,
     caller: &Caller,
