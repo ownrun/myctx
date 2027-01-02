@@ -16,33 +16,29 @@ pub enum ClearableField {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveRecordInput {
-    /// Document or file to update.
     pub id: Option<String>,
     pub expected_revision: Option<i32>,
     /// Create only (default personal).
     pub space: Option<String>,
-    /// Like `Travel/2026`.
     pub prefix: Option<String>,
     /// Title or file name.
     pub title: Option<String>,
     /// Replaces all Markdown. For a file, its description or what it says.
     pub text: Option<String>,
-    /// Update instead of `text`. Copy each piece exactly. It must occur once. All or none.
+    /// Update without `text`. Copy each piece exactly. Must occur once. All or none.
     pub old_texts: Option<Vec<String>>,
-    /// One replacement per piece, in order. Empty string deletes.
+    /// Replacements in order. Empty string deletes.
     pub new_texts: Option<Vec<String>>,
-    /// Lowercase.
     pub tags: Option<Vec<String>>,
-    /// Synonyms, translations, name variants. No secrets. Replaces all. Without it, they stay.
+    /// Replaces all synonyms and translations. No secrets.
     pub search_aliases: Option<Vec<String>>,
     /// `YYYY-MM-DD` or RFC 3339.
     pub starts_on: Option<String>,
     pub ends_on: Option<String>,
-    /// Your upsert slug, while it is in `space`.
+    /// Upsert key in `space`.
     pub external_key: Option<String>,
     /// Create only: encrypt the text. Later reads need approval.
     pub sensitive: Option<bool>,
-    /// Update only.
     pub clear_fields: Option<Vec<ClearableField>>,
     pub reason: String,
 }
