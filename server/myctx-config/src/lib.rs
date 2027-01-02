@@ -37,13 +37,16 @@ pub use auth::{
     AuthConfig, ClientAuthMethod, DEFAULT_OIDC_PROVIDER_ID, ExternalAsConfig, ExternalScope,
     OidcProviderConfig, ProviderRegistrationMode, SessionsConfig,
 };
+pub use cli_loaders::{
+    EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget,
+    LocalStoreQualifyConfig,
+};
 pub use duration::parse_config_duration;
 pub use embeddings::EmbeddingsConfig;
 pub use files::{
     DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptedStoreBootstrapConfig,
-    EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig, LocalEncryptedConfig,
-    LocalPlaintextConfig, LocalStoreQualifyConfig, RecipientPolicy, S3SseMode, S3StoreConfig,
+    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, FilesConfig,
+    LocalEncryptedConfig, LocalPlaintextConfig, RecipientPolicy, S3SseMode, S3StoreConfig,
     StoreConfig, StoreEncryptionConfig,
 };
 pub use limits::{FreshAuthTtl, InitialMessages, PollInterval, PoolConnections, RequestTimeout};

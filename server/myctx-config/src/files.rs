@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
+use myctx_age_keys::{AgeRecipient, ClassicalKeys};
 use myctx_blobs::options::{
     MAX_STORE_RECIPIENTS, PinnedGeneration, S3AccessKeyId, S3Credentials, S3Limits,
     S3SecretAccessKey, S3SessionToken, max_chunks_per_part,
@@ -523,64 +523,6 @@ pub enum FilesValidationMode {
     /// Bootstrap mode (`keys --store <name> init`): permits `store_id`, `active_gen`,
     /// `min_next_gen`, and `generations` to be omitted before generation 1 is initialized.
     Bootstrap,
-}
-
-/// Backend-specific target for an encrypted-store CLI operation (`LocalEncrypted` or `S3Encrypted`).
-#[derive(Debug, Clone)]
-pub enum EncryptedStoreCliTarget {
-    Local(Box<LocalEncryptedConfig>),
-    S3(Box<S3StoreConfig>),
-}
-
-impl EncryptedStoreCliTarget {
-    /// Return the encryption configuration for this target store.
-    pub fn encryption(&self) -> &StoreEncryptionConfig {
-        match self {
-            Self::Local(local) => &local.encryption,
-            Self::S3(store) => &store.encryption,
-        }
-    }
-
-    /// Extract the S3 store config, failing if the target is a local store.
-    pub fn into_s3(self, store_name: &StoreName) -> Result<S3StoreConfig> {
-        match self {
-            Self::S3(store) => Ok(*store),
-            Self::Local(_) => {
-                anyhow::bail!(
-                    "store {store_name:?} is not configured as type = \"s3\" in [files.stores]"
-                )
-            }
-        }
-    }
-}
-
-/// Bootstrap bundle for `myctx keys --store <name> init` / `inspect` on any encrypted store
-/// (`LocalEncrypted` or `S3Encrypted`) without requiring DB, OAuth, or `age` identity secrets.
-#[derive(Debug, Clone)]
-pub struct EncryptedStoreBootstrapConfig {
-    pub store_name: StoreName,
-    pub files: FilesConfig,
-    pub target: EncryptedStoreCliTarget,
-}
-
-/// Strictly validated bundle for encrypted-store CLI commands (`keys rewrap`, `keys rotate-gen`,
-/// `verify-blobs --store`, `recover-blob --store`) on either `LocalEncrypted` or `S3Encrypted`
-/// without requiring DB or OAuth secrets.
-#[derive(Debug, Clone)]
-pub struct EncryptedStoreCliConfig {
-    pub store_name: StoreName,
-    pub files: FilesConfig,
-    pub target: EncryptedStoreCliTarget,
-    pub identities: Option<AgeIdentities>,
-}
-
-/// Bootstrap bundle for `myctx local-qualify --store <name>` on any local store
-/// (`LocalPlaintext` or `LocalEncrypted`) without requiring DB, OAuth, S3, or `age` identity secrets.
-#[derive(Debug, Clone)]
-pub struct LocalStoreQualifyConfig {
-    pub store_name: StoreName,
-    pub blob_dir: PathBuf,
-    pub is_encrypted: bool,
 }
 
 fn prefixes_overlap(a: &S3Prefix, b: &S3Prefix) -> bool {
