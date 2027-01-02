@@ -223,7 +223,7 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 
 ## 6. Building it
 
-Assistants can already find, read and import, move mails to the archive and back, save drafts, hide items or show them again, test,
+Assistants can already find, read and import, move mails to the archive and back, save drafts, upload files, hide items or show them again, test,
 start the sync of a mailbox, and read a secret after the user allowed it. The rest is missing. Each step is useful alone:
 
 1. **The new words.** This is built. The old names of the tools are refused, and the answer says the new ones. In the settings, the commands and the links they still
@@ -232,7 +232,7 @@ start the sync of a mailbox, and read a secret after the user allowed it. The re
    the rules. If the user ends the limit of an assistant to some records, the settings count for it again.
 3. **Mail:** pull a whole thread, archive, delete, save a draft. Deletion needs the check below before release. myctx keeps the folder, ID, subject and sender of a
    moved mail encrypted for 90 days. The user can move archived mail back for that long.
-4. **Paperless:** upload and delete.
+4. **Paperless:** upload is built. Moving documents to the trash is missing.
 5. **Send a mail.**
 6. **Save a new login.** First we check that the password manager lets myctx add one after the approval on the phone.
 
@@ -298,7 +298,7 @@ The names are a draft. Hiding an item, the test and the sync are left out here.
 - **`myctx-connector-host` checks and prepares each action.** For an upload it reads the record with the rights of the assistant and hands over only the text or
   the file. It also searches the saved list of a password manager.
 - **For what only a mailbox can do, the host calls `myctx-connector-imap` directly,** including moves to the trash and, later, sending. What systems share is a trait.
-  [Decision 0021](0021-crate-layering.md#traits) says which. How Paperless uploads and deletes is decided with step 4. A password manager keeps its steps for
+  [Decision 0021](0021-crate-layering.md#traits) says which. For uploads the host uses the `FileChanges` trait. It passes only the chosen text or file. A password manager keeps its steps for
   the phone, as today.
 
 Tests will check each row of the table in [1.1](#11-what-a-connector-offers). Before assistants can ask to delete or send mail, we still need to check how several assistants

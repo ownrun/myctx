@@ -10,11 +10,13 @@ use myctx_console_api::access::{
     ActionsResponse,
 };
 use myctx_console_api::records::ChangeRecordsRequest;
-use myctx_types::{AgentId, CallAction, CallUuid, MailAddress, MailChangeState, RecordUuid};
+use myctx_types::{
+    AgentId, CallAction, CallUuid, FileChangeState, MailAddress, MailChangeState, RecordUuid,
+};
 
-use self::model::Change;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{LoadMore, Loaded, PageFrame, RouteLink};
+use crate::pages::access::actions::model::Change;
 use crate::routes::{CircleRouteTarget, ConsoleRoute, FlashMessage};
 use crate::ui::{
     EmptyState, MascotScene, QuietCheckbox, format_relative_past_ts, format_ts_iso, try_focus,
@@ -227,6 +229,9 @@ fn ActionRow(
         <li class="flush-row record-row action-row">
             <div class="row-main">
                 <Sentence change on_navigate />
+                {(!action.file_changes.is_empty()).then(|| view! {
+                    <div class="row-sub">{file_results(&action.file_changes)}</div>
+                })}
                 {action.effects.into_iter().map(|effect| view! {
                     <div class="action-effect">
                         <Sentence change=Change::effect(effect) on_navigate />
@@ -316,6 +321,27 @@ fn Sentence(change: Change, on_navigate: Callback<ConsoleRoute>) -> impl IntoVie
             })}
         </div>
     }
+}
+
+fn file_results(changes: &[FileChangeState]) -> String {
+    let (done, failed, unknown) =
+        changes
+            .iter()
+            .fold((0, 0, 0), |(done, failed, unknown), state| match state {
+                FileChangeState::Done => (done + 1, failed, unknown),
+                FileChangeState::Failed => (done, failed + 1, unknown),
+                FileChangeState::Unknown => (done, failed, unknown + 1),
+            });
+    [
+        (done, "completed"),
+        (failed, "failed"),
+        (unknown, "with unknown result"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count != 0)
+    .map(|(count, what)| format!("{count} {what}"))
+    .collect::<Vec<_>>()
+    .join(", ")
 }
 
 fn mail_lines(action: CallAction, mails: Vec<ActionMailView>) -> impl IntoView {

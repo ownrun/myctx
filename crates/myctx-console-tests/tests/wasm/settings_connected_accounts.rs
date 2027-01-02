@@ -1017,10 +1017,51 @@ async fn the_page_of_an_older_mailbox_says_what_is_new() -> Result<()> {
         "01950000-0000-7000-8000-00000000c00e",
     ]
     .map(ConnectedAccountUuid::parse);
-    let mut account = imap_connected_account_view(old?, "Old mail", vec!["INBOX"]);
-    account.changes_explained = false;
+    let account = imap_connected_account_view(old?, "Old mail", vec!["INBOX"]);
     let known = imap_connected_account_view(new?, "New mail", vec!["INBOX"]);
-    setup_connected_accounts_base_routes(&page, vec![account.clone(), known]).await?;
+    show_news_once(
+        &page,
+        &env,
+        account,
+        known,
+        "move mails to the archive and back, and save drafts. They do not ask each time",
+        "Moving mail to the trash needs your click each time.",
+    )
+    .await?;
+    page.screenshots("account-news").await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn opening_an_older_document_account_explains_uploads_and_trash() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let old = paperless_connected_account_view(ConnectedAccountUuid::now_v7(), "Old docs", false);
+    let known = paperless_connected_account_view(ConnectedAccountUuid::now_v7(), "New docs", false);
+    show_news_once(
+        &page,
+        &env,
+        old,
+        known,
+        "upload documents and files from myctx without asking each time",
+        "Moving a document and all its versions to the trash needs your click each time.",
+    )
+    .await?;
+    page.close().await
+}
+
+async fn show_news_once(
+    page: &Page,
+    env: &WasmTestEnv,
+    mut account: ConnectedAccountView,
+    known: ConnectedAccountView,
+    news_text: &str,
+    confirmation: &str,
+) -> Result<()> {
+    account.changes_explained = false;
+    let old_name = account.name.clone();
+    let new_name = known.name.clone();
+    setup_connected_accounts_base_routes(page, vec![account.clone(), known]).await?;
     let told = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&told);
     let heard = Arc::new(Notify::new());
@@ -1053,25 +1094,22 @@ async fn the_page_of_an_older_mailbox_says_what_is_new() -> Result<()> {
         page.locator(".connected-account-row-trigger")
             .filter_has_text(name)
     };
-    let news = page.get_by_text(
-        "move mails to the archive and back, and save drafts. They do not ask each time",
-    );
-    open("New mail").click().await?;
+    let news = page.get_by_text(news_text);
+    open(&new_name).click().await?;
     page.locator("section[aria-label='What assistants may do']")
         .wait_for()
         .await?;
     assert_eq!((news.count().await?, told.load(Ordering::Acquire)), (0, 0));
 
     page.goto(&env.url("/?tab=connected-accounts")).await?;
-    open("Old mail").click().await?;
+    open(&old_name).click().await?;
     news.wait_for().await?;
     page.locator("p.security-note")
-        .filter_has_text("Moving mail to the trash needs your click each time.")
+        .filter_has_text(confirmation)
         .wait_for()
         .await?;
-    page.screenshots("account-news").await?;
     tokio::time::timeout(Duration::from_secs(10), heard.notified()).await?;
     // It stays to be read, and the server hears it once.
     assert_eq!((news.count().await?, told.load(Ordering::Acquire)), (1, 1));
-    page.close().await
+    Ok(())
 }

@@ -2,8 +2,8 @@ use std::num::NonZeroU32;
 
 use anyhow::Context as _;
 use myctx_connector_api::{
-    Asked, Connection, Connector, ConnectorError, Content, Draft, ItemRef, Items, ListedItem,
-    Login, Page, Preview, Query, Reason, Settings, Tested, Wish, Wording,
+    Asked, Connection, Connector, ConnectorError, Content, Draft, FileChanges, ItemRef, Items,
+    ListedItem, Login, Page, Preview, Query, Reason, Settings, Tested, Wish, Wording,
 };
 use myctx_types::{
     BoxFuture, ConnectedAccountUuid, ConnectorKind, ExternalKey, PaperlessLogin, PaperlessSettings,
@@ -30,7 +30,9 @@ static WORDING: Wording = Wording {
 pub struct PaperlessConnector;
 
 /// What every call needs.
-async fn open(connection: &Connection<'_>) -> Result<(PaperlessSettings, Server), ConnectorError> {
+pub(crate) async fn open(
+    connection: &Connection<'_>,
+) -> Result<(PaperlessSettings, Server), ConnectorError> {
     let settings: PaperlessSettings = connection.settings()?;
     let server = Server::connect(
         &settings.base_url,
@@ -114,6 +116,10 @@ impl Connector for PaperlessConnector {
             | ConnectorError::WrongFile(_)
             | ConnectorError::Other(_) => "Temporarily unable to read this Paperless-ngx server.",
         }
+    }
+
+    fn file_changes(&self) -> Option<&dyn FileChanges> {
+        Some(self)
     }
 
     fn items(&self) -> Option<&dyn Items> {

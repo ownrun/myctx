@@ -4,6 +4,7 @@ mod dismiss;
 mod feed;
 mod feed_request;
 mod feed_types;
+mod file_uploads;
 mod import;
 mod import_status;
 mod item;

@@ -14,7 +14,7 @@ use myctx_database::access::sharing::{CannotSee, FileLeftOut, RecordName};
 use myctx_database::access::{DocumentCircleRow, DocumentMemberRow, agents, approvals};
 use myctx_database::changes::{AccessChanged, Change};
 use myctx_database::connected_accounts::mail_changes::MailOfCall;
-use myctx_types::AUDIT_ACTOR_UI;
+use myctx_types::{AUDIT_ACTOR_UI, FileChangeState};
 
 pub fn document_member_view(row: DocumentMemberRow) -> DocumentMemberView {
     DocumentMemberView {
@@ -327,7 +327,11 @@ pub fn record_agent_view(row: approvals::RecordAgent) -> RecordAgentView {
     }
 }
 
-pub fn action_view(row: Action, mails: Vec<MailOfCall>) -> ActionView {
+pub fn action_view(
+    row: Action,
+    mails: Vec<MailOfCall>,
+    file_changes: Vec<FileChangeState>,
+) -> ActionView {
     ActionView {
         id: row.id,
         at: row.at,
@@ -359,6 +363,7 @@ pub fn action_view(row: Action, mails: Vec<MailOfCall>) -> ActionView {
             .collect(),
         reason: row.reason,
         allowed: row.allowed,
+        file_changes,
         mails: mails
             .into_iter()
             .map(|one| {

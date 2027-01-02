@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AgentId, CallAction, CallUuid, CircleName, LinkRelation, MailAddress, MailChangeState,
-    RecordKind, RecordUuid, Username,
+    AgentId, CallAction, CallUuid, CircleName, FileChangeState, LinkRelation, MailAddress,
+    MailChangeState, RecordKind, RecordUuid, Username,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +51,9 @@ pub struct ActionView {
     pub allowed: bool,
     /// Of a call that changed mails in a mailbox. `to` is the name of its account.
     pub mails: Vec<ActionMailView>,
+    /// One result per attempted upload or move. No filenames or document titles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_changes: Vec<FileChangeState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -6,6 +6,7 @@ use axum::extract::{Query, State};
 use myctx_console_api::access::{ActionsQuery, ActionsResponse};
 use myctx_console_api::endpoints;
 use myctx_database::access::actions::{self, ActionsFilter};
+use myctx_database::connected_accounts::file_changes::files_of_calls;
 use myctx_database::connected_accounts::mail_changes::mails_of_calls;
 use myctx_types::CallAction;
 
@@ -44,13 +45,28 @@ async fn get_actions(
         .map(|one| one.id)
         .collect();
     let mut mails = mails_of_calls(&state.database, &session.caller(), &changed_mails).await?;
+    let changed_files: Vec<_> = found
+        .iter()
+        .filter(|one| {
+            matches!(
+                one.action,
+                CallAction::SaveConnectedFile | CallAction::DeleteConnectedFile
+            )
+        })
+        .map(|one| one.id)
+        .collect();
+    let mut files = files_of_calls(&state.database, &session.caller(), &changed_files).await?;
     let actions: Vec<_> = found
         .into_iter()
         .map(|one| {
             let of_call = mails
                 .extract_if(.., |mail| mail.call_id == one.id)
                 .collect();
-            action_view(one, of_call)
+            let file_changes = files
+                .extract_if(.., |file| file.call_id == one.id)
+                .map(|file| file.state)
+                .collect();
+            action_view(one, of_call, file_changes)
         })
         .collect();
     let next_cursor = actions.last().filter(|_| more).map(|last| last.id);

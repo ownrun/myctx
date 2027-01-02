@@ -25,7 +25,7 @@ pub(crate) use crate::tools::access::{
 };
 pub(crate) use crate::tools::connected_accounts::{
     get_connected_item, import_connected_items, manage_connected_account, manage_mail,
-    save_mail_draft,
+    save_connected_file, save_mail_draft,
 };
 pub(crate) use crate::tools::orient::orient;
 pub(crate) use crate::tools::passwords::{get_password, search_passwords};
