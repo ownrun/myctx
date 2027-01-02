@@ -116,10 +116,14 @@ Without clean-up, nobody can open what was deleted, but it stays on your disk an
 
 ```sh
 myctx gc --dry-run     # Say what would go
-MYCTX_DATABASE_URL_FILE=/etc/myctx/runtime_url myctx gc --only trash
+# Trash only, on a host with peer authentication
+sudo -u myctx_runtime env MYCTX_DATABASE_URL='postgresql:///context?host=/run/postgresql' \
+  /usr/local/bin/myctx gc --only trash
 ```
 
 Run `myctx gc` and `myctx gc-blobs` as the runtime account. File collection uses `server.db_url` by default. Trash alone requires an explicit runtime URL and reads no settings. PostgreSQL excludes overlapping [backups](operations/backup-and-restore.md#back-up-the-instance). Deleted data can remain in backups and WAL archives.
+
+**Reading the status.** `myctx db maintenance status` reports the last committed claim. During a long purge or scan the worker can still hold the row lock after the displayed expiry time. Do not take `"active": false` alone as proof that the worker stopped. For a [manual backup](operations/backup-and-restore.md#manual-or-third-party-offline-backup), request a pause and wait for it to complete.
 
 **If maintenance stops**, run `myctx db maintenance status` as the owner. For an unconfirmed deletion, request `myctx db maintenance pause`, stop the old process and prevent restart. Check the live references and both local paths, or obtain a definitive S3 result. Follow [the recovery rules](decisions/0026-clean-up-in-the-worker.md#52-a-deletion-can-outlive-its-ticket). Resolve each target separately.
 
@@ -242,7 +246,11 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
 
 ### 3.1 Undo an upgrade
 
-Going back to v0.1.9 or earlier only works from [the backup](operations/backup-and-restore.md#go-back-to-a-backup). Going back from a newer version to v0.1.10 works without it only right after the upgrade: once somebody has saved something, or if the upgrade turned secret fields into documents, `myctx db revert` refuses and changes nothing. In all other cases keep writes paused and:
+Going back to v0.1.9 or earlier only works from [the backup](operations/backup-and-restore.md#go-back-to-a-backup). Going back from a newer version to v0.1.10 works without it only right after the upgrade: once somebody has saved something, or if the upgrade turned secret fields into documents, `myctx db revert` refuses and changes nothing. Keep the server, workers and scheduled jobs stopped until the last step.
+
+**Before undoing the maintenance migration**, run `myctx db maintenance status` as the [owner](#run-administration-commands). Wait for `active` to be false. After stopping a job allow two minutes from its last renewal. Check the [status](#daily-clean-up) again. If `request_id` is set, follow [the recovery procedure](#daily-clean-up). If paused, run `myctx db maintenance resume` only after the job has ended and the request is settled.
+
+A single recorded reconciliation prevents undoing this migration. Keep the evidence and [restore the pre-upgrade backup](operations/backup-and-restore.md#go-back-to-a-backup). A dry run lists migrations without running their checks.
 
 1. Find the last migration that `myctx db status` showed as applied before the upgrade. If the upgrade added none, continue at step 4.
 2. As the database owner, run `myctx db revert --to VERSION --dry-run` with the new version, because the old one cannot undo newer migrations. Without `--to`, only the newest migration is reverted.
