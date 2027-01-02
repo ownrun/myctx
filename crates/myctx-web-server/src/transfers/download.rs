@@ -38,21 +38,16 @@ enum DownloadKind<'a> {
 }
 
 impl<'a> Download<'a> {
-    /// Reserve a stream before redeeming a single-use download.
     pub async fn get(
         transfers: &FileTransfers,
         headers: &'a HeaderMap,
         sniff: bool,
     ) -> Result<Self, TransferError> {
-        Ok(Self::reserved(transfers.acquire().await?, headers, sniff))
-    }
-
-    pub fn reserved(slot: TransferSlot, headers: &'a HeaderMap, sniff: bool) -> Self {
-        Self(DownloadKind::Get {
+        Ok(Self(DownloadKind::Get {
             headers,
-            slot,
+            slot: transfers.acquire().await?,
             sniff,
-        })
+        }))
     }
 }
 
