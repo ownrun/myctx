@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -14,7 +15,7 @@ use myctx_types::{
     GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
 };
 use nutype::nutype;
-use serde::de::Error as _;
+use serde::de::{DeserializeSeed, Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use url::Url;
 
@@ -375,23 +376,47 @@ impl RawStoreConfig {
 fn stores_by_name<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<BTreeMap<StoreName, RawStoreConfig>>, D::Error> {
-    let entered = BTreeMap::<String, RawStoreConfig>::deserialize(deserializer)?;
-    let count = entered.len();
-    let stores = entered
-        .into_iter()
-        .map(|(name, store)| {
-            let name = StoreName::try_new(name).map_err(|refused| {
-                D::Error::custom(format_args!("the name of a store: {refused}"))
-            })?;
-            Ok((name, store))
-        })
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
-    if stores.len() < count {
-        return Err(D::Error::custom(
-            "two stores have the same name, because capital letters do not count",
-        ));
+    struct Stores;
+
+    impl<'de> Visitor<'de> for Stores {
+        type Value = BTreeMap<StoreName, RawStoreConfig>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a table of stores")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut stores = BTreeMap::new();
+            std::iter::from_fn(|| {
+                let name = map.next_key_seed(NewName(&stores)).transpose()?;
+                Some(name.and_then(|name| {
+                    stores.insert(name, map.next_value()?);
+                    Ok(())
+                }))
+            })
+            .collect::<Result<(), _>>()?;
+            Ok(stores)
+        }
     }
-    Ok(Some(stores))
+
+    // Refuse a duplicate while we still have the place of the second name.
+    struct NewName<'a>(&'a BTreeMap<StoreName, RawStoreConfig>);
+
+    impl<'de> DeserializeSeed<'de> for NewName<'_> {
+        type Value = StoreName;
+
+        fn deserialize<D: Deserializer<'de>>(self, key: D) -> Result<StoreName, D::Error> {
+            let name = StoreName::deserialize(key)?;
+            if self.0.contains_key(&name) {
+                return Err(D::Error::custom(
+                    "two stores have the same name, because capital letters do not count",
+                ));
+            }
+            Ok(name)
+        }
+    }
+
+    deserializer.deserialize_map(Stores).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1112,23 +1137,42 @@ mod tests {
         [
             ("AGE-SECRET-KEY-PQ-1DEMO", "private age key"),
             ("age1pq1demo", "not a valid public age key"),
-            (public.as_str(), "repeats an earlier one"),
         ]
         .into_iter()
         .try_for_each(|(second, expected)| {
-            let error = crate::parse_toml(&format!(
-                "mode = \"encrypted\"\nrecipients = [\"{public}\", \"{second}\"]"
+            let error = crate::parse_toml::<RawStoreEncryptionConfig>(&format!(
+                "mode = \"encrypted\"\nrecipients = [\"{public}\",\n  \"{second}\"]"
             ))
-            .and_then(|raw| validate_store_encryption(raw, "demo", FilesValidationMode::Strict))
             .err()
             .context("a wrong public key was accepted")?;
             let error = format!("{error:#}");
-            assert!(error.contains("recipients, entry 2"), "{error}");
+            assert!(
+                error.contains("line 3, column 3: recipients, entry 2"),
+                "{error}"
+            );
             assert!(
                 error.contains(expected) && !error.contains(second),
                 "{error}"
             );
             anyhow::Ok(())
         })
+    }
+
+    #[test]
+    fn a_public_key_cannot_be_listed_twice() -> Result<()> {
+        let public = test_pq_age_recipient(7)?;
+        let raw = crate::parse_toml(&format!(
+            "mode = \"encrypted\"\nrecipients = [\"{public}\", \"{public}\"]"
+        ))?;
+        let error = validate_store_encryption(raw, "demo", FilesValidationMode::Strict)
+            .err()
+            .context("a repeated key was accepted")?;
+        let shown = format!("{error:#}");
+        assert!(
+            shown.contains("recipients, entry 2, repeats an earlier one"),
+            "{shown}"
+        );
+        assert!(!shown.contains(&public), "{shown}");
+        Ok(())
     }
 }

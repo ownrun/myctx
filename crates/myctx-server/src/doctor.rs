@@ -603,14 +603,21 @@ blob_dir = "{}"
         };
         let report = config_not_loaded(err).format_report();
         assert!(
-            report.contains("line 17, column 25: connectors.allowed_private_hosts, entry 1: a host must be a name"),
+            report.contains("line 17, column 26: connectors.allowed_private_hosts, entry 1: a host must be a name"),
             "{report}"
         );
         Ok(())
     }
 
     #[rstest]
-    #[case::unknown_setting("client_password = \"made-up-secret\"", "client_password")]
+    #[case::unknown_setting(
+        "client_password = \"made-up-secret\"",
+        "line 6, column 1: auth.provider: unknown field"
+    )]
+    #[case::secret_as_name(
+        "made-up-secret = true",
+        "line 6, column 1: auth.provider: unknown field"
+    )]
     #[case::public_client("client_secret = \"made-up-secret\"", "client_secret")]
     #[case::old_setting(
         "client_auth = \"client_secret_basic\"\nclient_secret_env = \"made-up-secret\"",

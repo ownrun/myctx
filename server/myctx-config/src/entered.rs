@@ -7,8 +7,8 @@ use std::hash::Hash;
 use std::marker::PhantomData;
 
 use myctx_types::is_loopback_url;
-use serde::de::{Error as _, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, forward_to_deserialize_any};
+use serde::de::{Error as _, IntoDeserializer, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use url::Url;
 
 /// Why an address is refused. The texts end with a full stop, because `nutype` puts another sentence after them.
@@ -76,30 +76,6 @@ pub(crate) fn url<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Url, D::
     Url::parse(entered.trim()).map_err(|_not_a_url| D::Error::custom(AddressRefused::NoWebAddress))
 }
 
-/// A text that was read already, for a type that reads its own text. The one of `serde` does not know a type around it.
-struct Text<E>(String, PhantomData<E>);
-
-impl<'de, E: serde::de::Error> Deserializer<'de> for Text<E> {
-    type Error = E;
-
-    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, E> {
-        visitor.visit_string(self.0)
-    }
-
-    fn deserialize_newtype_struct<V: Visitor<'de>>(
-        self,
-        _name: &'static str,
-        visitor: V,
-    ) -> Result<V::Value, E> {
-        visitor.visit_newtype_struct(self)
-    }
-
-    forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit unit_struct seq
-        tuple tuple_struct map struct enum identifier ignored_any
-    }
-}
-
 /// An empty text is the same as no setting, as in a file that a template has filled.
 pub(crate) fn none_if_empty<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
@@ -110,7 +86,7 @@ where
     if entered.trim().is_empty() {
         return Ok(None);
     }
-    T::deserialize(Text(entered, PhantomData)).map(Some)
+    T::deserialize(entered.into_deserializer()).map(Some)
 }
 
 /// A list, or one text with spaces between the entries. Keeps the first of equal entries.
@@ -144,7 +120,12 @@ impl<'de, T: Deserialize<'de> + Clone + Eq + Hash> Deserialize<'de> for Words<T>
             fn visit_str<E: serde::de::Error>(self, entered: &str) -> Result<Vec<T>, E> {
                 entered
                     .split_whitespace()
-                    .map(|word| T::deserialize(Text(word.to_owned(), PhantomData)))
+                    .enumerate()
+                    .map(|(index, word)| {
+                        T::deserialize(word.into_deserializer()).map_err(|refused: E| {
+                            E::custom(format_args!("entry {}: {refused}", index + 1))
+                        })
+                    })
                     .collect()
             }
 

@@ -1,9 +1,12 @@
 //! Reads `config.toml` into the types of this crate.
 //!
 //! The error of the TOML library repeats a value that does not fit, and that can be a secret in the wrong line. So the
-//! library only reads the text, and `serde` fills the types with an error of our own, which never gets the value.
+//! library only parses the document. Our errors give the place and what was expected. A number or duration outside
+//! its limits is also shown.
 
 use std::fmt;
+use std::iter::Enumerate;
+use std::marker::PhantomData;
 use std::ops::Range;
 
 use serde::de::{
@@ -11,9 +14,8 @@ use serde::de::{
 };
 use serde::{Deserializer, de, forward_to_deserialize_any};
 use toml::Spanned;
-use toml::de::{DeArray, DeInteger, DeString, DeTable, DeValue};
+use toml::de::{DeArray, DeInteger, DeTable, DeValue};
 
-/// The error says where it is, and never what was entered.
 pub(crate) fn parse_toml<T: DeserializeOwned>(text: &str) -> anyhow::Result<T> {
     let place = |span: Option<Range<usize>>| {
         let before = text.get(..span?.start)?;
@@ -25,7 +27,7 @@ pub(crate) fn parse_toml<T: DeserializeOwned>(text: &str) -> anyhow::Result<T> {
         Ok(table) => {
             let span = table.span();
             let table = Entered(Spanned::new(span, DeValue::Table(table.into_inner())));
-            match T::deserialize(table) {
+            match table.read(PhantomData::<T>) {
                 Ok(read) => return Ok(read),
                 Err(refused) => (place(refused.span.clone()), anyhow::Error::new(refused)),
             }
@@ -111,6 +113,13 @@ impl de::Error for Refused {
         ))
     }
 
+    fn unknown_field(_entered: &str, expected: &'static [&'static str]) -> Self {
+        Self::custom(format_args!(
+            "unknown field, expected one of: {}",
+            expected.join(", ")
+        ))
+    }
+
     fn unknown_variant(_entered: &str, expected: &'static [&'static str]) -> Self {
         Self::custom(format_args!("must be one of: {}", expected.join(", ")))
     }
@@ -119,19 +128,14 @@ impl de::Error for Refused {
 /// A value of the file, with its place.
 struct Entered<'i>(Spanned<DeValue<'i>>);
 
-impl<'de> IntoDeserializer<'de, Refused> for Entered<'de> {
-    type Deserializer = Self;
-
-    fn into_deserializer(self) -> Self {
-        self
-    }
-}
-
-impl<'de> Deserializer<'de> for Entered<'de> {
-    type Error = Refused;
-
-    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Refused> {
+impl<'de> Entered<'de> {
+    // A type may refuse a value after reading it, when the deserializer is already gone.
+    fn read<S: DeserializeSeed<'de>>(self, seed: S) -> Result<S::Value, Refused> {
         let span = self.0.span();
+        seed.deserialize(self).map_err(|refused| refused.at(span))
+    }
+
+    fn visit<V: Visitor<'de>>(self, visitor: V, keys: Keys) -> Result<V::Value, Refused> {
         match self.0.into_inner() {
             DeValue::String(text) => visitor.visit_string(text.into_owned()),
             DeValue::Integer(number) => visit_integer(&number, visitor),
@@ -147,15 +151,35 @@ impl<'de> Deserializer<'de> for Entered<'de> {
                 Err(de::Error::invalid_type(Unexpected::Other("date"), &visitor))
             }
             DeValue::Array(list) => visitor.visit_seq(Entries {
-                left: list.into_iter(),
-                next: 0,
+                left: list.into_iter().enumerate(),
             }),
             DeValue::Table(table) => visitor.visit_map(SettingsOf {
-                left: table.into_iter(),
+                left: table.into_iter().enumerate(),
+                keys,
                 value: None,
             }),
         }
-        .map_err(|refused: Refused| refused.at(span))
+    }
+}
+
+impl<'de> Deserializer<'de> for Entered<'de> {
+    type Error = Refused;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Refused> {
+        self.visit(visitor, Keys::Fields(&[]))
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Refused> {
+        self.visit(visitor, Keys::Fields(fields))
+    }
+
+    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Refused> {
+        self.visit(visitor, Keys::Names)
     }
 
     /// TOML has no value for "nothing", so a setting that is there has one.
@@ -168,10 +192,7 @@ impl<'de> Deserializer<'de> for Entered<'de> {
         _name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Refused> {
-        let span = self.0.span();
-        visitor
-            .visit_newtype_struct(self)
-            .map_err(|refused| refused.at(span))
+        visitor.visit_newtype_struct(self)
     }
 
     fn deserialize_enum<V: Visitor<'de>>(
@@ -180,7 +201,6 @@ impl<'de> Deserializer<'de> for Entered<'de> {
         variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Refused> {
-        let span = self.0.span();
         match self.0.into_inner() {
             DeValue::String(word) => {
                 let word: de::value::CowStrDeserializer<'_, Refused> = word.into_deserializer();
@@ -188,18 +208,16 @@ impl<'de> Deserializer<'de> for Entered<'de> {
             }
             _ => Err(de::Error::unknown_variant("", variants)),
         }
-        .map_err(|refused: Refused| refused.at(span))
     }
 
     forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf unit unit_struct seq tuple
-        tuple_struct map struct identifier ignored_any
+        tuple_struct identifier ignored_any
     }
 }
 
 struct Entries<'i> {
-    left: <DeArray<'i> as IntoIterator>::IntoIter,
-    next: usize,
+    left: Enumerate<<DeArray<'i> as IntoIterator>::IntoIter>,
 }
 
 impl<'de> de::SeqAccess<'de> for Entries<'de> {
@@ -209,21 +227,28 @@ impl<'de> de::SeqAccess<'de> for Entries<'de> {
         &mut self,
         seed: S,
     ) -> Result<Option<S::Value>, Refused> {
-        let Some(entry) = self.left.next() else {
+        let Some((index, entry)) = self.left.next() else {
             return Ok(None);
         };
-        let index = self.next;
-        self.next += 1;
-        seed.deserialize(Entered(entry))
+        Entered(entry)
+            .read(seed)
             .map(Some)
             .map_err(|refused| refused.inside(Step::Entry(index)))
     }
 }
 
+enum Keys {
+    /// Only names known to the struct may be shown. Ignored and untyped tables can contain arbitrary keys.
+    Fields(&'static [&'static str]),
+    /// A map checks its keys as StoreName, Username or EmbeddingProfile before reading the values.
+    Names,
+}
+
 struct SettingsOf<'i> {
-    left: toml::map::IntoIter<Spanned<DeString<'i>>, Spanned<DeValue<'i>>>,
+    left: Enumerate<<DeTable<'i> as IntoIterator>::IntoIter>,
+    keys: Keys,
     /// Of the setting whose name was read last.
-    value: Option<(String, Spanned<DeValue<'i>>)>,
+    value: Option<(Step, Spanned<DeValue<'i>>)>,
 }
 
 impl<'de> de::MapAccess<'de> for SettingsOf<'de> {
@@ -233,21 +258,33 @@ impl<'de> de::MapAccess<'de> for SettingsOf<'de> {
         &mut self,
         seed: S,
     ) -> Result<Option<S::Value>, Refused> {
-        let Some((name, value)) = self.left.next() else {
+        let Some((index, (name, value))) = self.left.next() else {
             return Ok(None);
         };
-        self.value = Some((name.get_ref().to_string(), value));
+        let key = name.get_ref().as_ref();
+        let step = match self.keys {
+            Keys::Fields(fields) if !fields.contains(&key) => Step::Entry(index),
+            Keys::Fields(_) | Keys::Names => Step::Setting(key.trim().to_owned()),
+        };
         let name = Spanned::new(name.span(), DeValue::String(name.into_inner()));
-        seed.deserialize(Entered(name)).map(Some)
+        let read = Entered(name)
+            .read(seed)
+            .map_err(|refused| match self.keys {
+                Keys::Names => refused.inside(Step::Entry(index)),
+                Keys::Fields(_) => refused,
+            })?;
+        self.value = Some((step, value));
+        Ok(Some(read))
     }
 
     fn next_value_seed<S: DeserializeSeed<'de>>(&mut self, seed: S) -> Result<S::Value, Refused> {
-        let (name, value) = self
+        let (step, value) = self
             .value
             .take()
             .ok_or_else(|| <Refused as de::Error>::custom("a value was read before its name"))?;
-        seed.deserialize(Entered(value))
-            .map_err(|refused| refused.inside(Step::Setting(name)))
+        Entered(value)
+            .read(seed)
+            .map_err(|refused| refused.inside(step))
     }
 }
 

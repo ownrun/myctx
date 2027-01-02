@@ -49,9 +49,11 @@ pub enum ClientAuthMethod {
 )]
 pub struct ProviderLabel(String);
 
+const MAX_GROUP_CHARS: usize = 128;
+
 #[nutype(
     sanitize(trim),
-    validate(with = a_name::<128>, error = NameRefused),
+    validate(with = a_name::<MAX_GROUP_CHARS>, error = NameRefused),
     derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, Deserialize)
 )]
 pub struct GroupName(String);
@@ -82,6 +84,7 @@ fn sso_without_a_name(name: String) -> String {
     validate(not_empty),
     derive(Debug, Clone, PartialEq, Eq, AsRef, Deserialize)
 )]
+#[serde(transparent)]
 pub struct ClientId(String);
 
 /// A scope that the sign-in asks for.
@@ -90,6 +93,7 @@ pub struct ClientId(String);
     validate(with = a_scope, error = ScopeRefused),
     derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, TryFrom, Deserialize)
 )]
+#[serde(transparent)]
 pub struct SignInScope(String);
 
 /// A scope that an app can show or that it needs: one of ours, or one of the protocol for the sign-in.
@@ -98,6 +102,7 @@ pub struct SignInScope(String);
     validate(with = an_external_scope, error = ScopeRefused),
     derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, TryFrom, Deserialize)
 )]
+#[serde(transparent)]
 pub struct ExternalScope(String);
 
 /// A scope that gives a right, or the old name of one.
@@ -106,6 +111,7 @@ pub struct ExternalScope(String);
     validate(with = a_right, error = ScopeRefused),
     derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, TryFrom, Deserialize)
 )]
+#[serde(transparent)]
 struct RightScope(String);
 
 #[derive(Debug, thiserror::Error)]
@@ -151,12 +157,12 @@ pub struct GroupsClaim(String);
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "must be the name of a claim such as groups, or a path such as realm_access.roles, with at most 128 characters."
+    "must be the name of a claim such as groups, or a path such as realm_access.roles, with at most {MAX_GROUP_CHARS} characters."
 )]
 pub struct ClaimRefused;
 
 fn a_claim(claim: &str) -> Result<(), ClaimRefused> {
-    let fits = claim.len() <= 128
+    let fits = claim.chars().count() <= MAX_GROUP_CHARS
         && !claim.contains(|c: char| c.is_control() || c.is_whitespace())
         && claim.split('.').all(|part| !part.is_empty());
     fits.then_some(()).ok_or(ClaimRefused)
@@ -167,6 +173,7 @@ fn a_claim(claim: &str) -> Result<(), ClaimRefused> {
     validate(with = only_a_host, error = AddressRefused),
     derive(Debug, Clone, AsRef, Deserialize)
 )]
+#[serde(transparent)]
 pub struct InternalUrl(#[serde(deserialize_with = "url")] Url);
 
 fn only_a_host(url: &Url) -> Result<(), AddressRefused> {
@@ -180,6 +187,7 @@ fn only_a_host(url: &Url) -> Result<(), AddressRefused> {
     validate(with = encrypted_or_local, error = AddressRefused),
     derive(Debug, Clone, PartialEq, Eq, AsRef, Deserialize)
 )]
+#[serde(transparent)]
 pub struct IntrospectionUrl(#[serde(deserialize_with = "url")] Url);
 
 fn encrypted_or_local(url: &Url) -> Result<(), AddressRefused> {

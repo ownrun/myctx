@@ -48,8 +48,9 @@ mod tests {
 
     #[test]
     fn zero_is_a_limit_and_typos_are_errors() -> anyhow::Result<()> {
-        let q: QuotasConfig =
-            toml::from_str("period='day'\n[per_user]\ndocuments=3\n[users.alice]\nfile_bytes=0")?;
+        let q: QuotasConfig = crate::parse_toml(
+            "period='day'\n[per_user]\ndocuments=3\n[users.alice]\nfile_bytes=0",
+        )?;
         let alice = q.users.values().next().map(|limits| limits.file_bytes);
         assert_eq!(alice, Some(Some(0)));
         assert_eq!(q.period, QuotaPeriod::Day);
@@ -61,7 +62,7 @@ mod tests {
         ]
         .into_iter()
         .for_each(|invalid| {
-            assert!(toml::from_str::<QuotasConfig>(invalid).is_err());
+            assert!(crate::parse_toml::<QuotasConfig>(invalid).is_err());
         });
         Ok(())
     }

@@ -422,6 +422,72 @@ fn a_name_has_characters_and_not_bytes() -> Result<()> {
 }
 
 #[test]
+fn group_names_and_claims_count_characters() -> Result<()> {
+    let longest = "é".repeat(128);
+    let auth = auth_with(
+        &format!(
+            "registration = 'group'\nallowed_groups = ['{longest}']\ngroups_claim = '{longest}'"
+        ),
+        "",
+    )?;
+    assert_eq!(auth.providers[0].groups_claim.as_ref(), longest);
+    assert_eq!(texts(&auth.providers[0].allowed_groups), [longest.as_str()]);
+    auth_with(
+        "registration = 'group'\nallowed_groups = ['é']\ngroups_claim = 'é'",
+        "",
+    )?;
+    assert!(auth_with("allowed_groups = ['']", "").is_err());
+    assert!(auth_with(&format!("allowed_groups = ['{longest}a']"), "").is_err());
+    ["", ".a", "a.", "a..b", &format!("{longest}a")]
+        .into_iter()
+        .for_each(|claim| {
+            assert!(auth_with(&format!("groups_claim = '{claim}'"), "").is_err());
+        });
+    Ok(())
+}
+
+#[test]
+fn scopes_keep_the_first_of_equal_entries() -> Result<()> {
+    let defaults = auth_with("", "")?;
+    assert_eq!(
+        texts(&defaults.providers[0].scopes),
+        ["openid", "profile", "email"]
+    );
+    [
+        "' profile  openid profile '",
+        "[' profile ', 'openid', 'profile']",
+    ]
+    .into_iter()
+    .try_for_each(|scopes| {
+        let auth = auth_with(&format!("scopes = {scopes}"), "")?;
+        assert_eq!(texts(&auth.providers[0].scopes), ["profile", "openid"]);
+        anyhow::Ok(())
+    })?;
+    assert!(auth_with("scopes = ''", "").is_err());
+    assert!(auth_with("scopes = []", "").is_err());
+    Ok(())
+}
+
+#[rstest]
+#[case::omitted(None)]
+#[case::empty(Some(""))]
+#[case::spaces(Some("   "))]
+fn empty_optional_texts_use_the_defaults(#[case] blank: Option<&str>) -> Result<()> {
+    let auth = match blank {
+        None => auth_with("", "")?,
+        Some(blank) => auth_with(
+            &format!("display_name = '{blank}'\ninternal_url = '{blank}'"),
+            &format!("introspection_url = '{blank}'\nintrospection_client_id = '{blank}'"),
+        )?,
+    };
+    assert_eq!(auth.providers[0].display_name.as_ref(), "SSO");
+    assert!(auth.providers[0].internal_url.is_none());
+    assert!(auth.external_as.introspection_url.is_none());
+    assert!(auth.external_as.introspection_client_id.is_none());
+    Ok(())
+}
+
+#[test]
 fn registration_external_as_scopes_and_sessions_fail_closed() -> Result<()> {
     let make = |issuer: &str, provider_extra: &str, extra: &str| -> String {
         format!(
@@ -1018,7 +1084,7 @@ blob_dir = "/var/lib/myctx/blobs"
         ),
         s3_store_block(
             "my_r2",
-            "https://acct.r2.cloudflarestorage.com/",
+            "https://s3.example.com/objects///",
             "myctx-blobs",
             "prod2",
             &id2,
@@ -1029,6 +1095,11 @@ blob_dir = "/var/lib/myctx/blobs"
     let cfg = Config::from_toml_and_secrets(&toml, store_test_secrets(&["myb2", "my_r2"])?)?;
     assert_eq!(cfg.files.default_store.as_str(), "myb2");
     assert_eq!(cfg.files.stores.len(), 3);
+    let other = cfg
+        .files
+        .s3_store(&StoreName::try_new("my_r2")?)
+        .context("my_r2 store")?;
+    assert_eq!(other.endpoint.as_str(), "https://s3.example.com/objects");
     let myb2_name = StoreName::try_new("myb2")?;
     let myb2 = cfg.files.s3_store(&myb2_name).context("myb2 store")?;
     assert_eq!(
@@ -1246,6 +1317,12 @@ default_store = "myb2"
             .is_some_and(|e| e.to_string().contains("allow_insecure_http"))
     );
 
+    let allowed = insecure.replace(
+        "path_style = true",
+        "path_style = true\nallow_insecure_http = true",
+    );
+    Config::from_toml_and_secrets(&allowed, store_test_secrets(&["myb2"])?)?;
+
     // 7. Duplicate generation IDs rejected
     let dup_gen = wrap(&format!(
         r#"
@@ -1401,6 +1478,13 @@ recipients = ["{pq}"]
         boot.credentials.secret_access_key.as_ref().expose(),
         "SECRETEXAMPLE"
     );
+
+    let empty = pre_init_toml.replace(
+        "mode = \"encrypted\"",
+        "mode = \"encrypted\"\nstore_id = '  '",
+    );
+    let boot = Config::from_toml_for_encrypted_keys_init(&empty, &store_name)?;
+    assert!(boot.target.encryption().store_id.is_none());
 
     // Strict CLI loader rejects pre-init config
     assert!(
@@ -2292,7 +2376,7 @@ required_scopes = ["openid"]
 #[test]
 fn download_links_last_at_most_an_hour() {
     let resolve = |snippet: &str| {
-        let raw = toml::from_str::<RawFilesConfig>(snippet)?;
+        let raw = parse_toml::<RawFilesConfig>(snippet)?;
         resolve_raw_files(raw, FilesValidationMode::Strict)
     };
     assert!(resolve("download_ttl = \"1h\"").is_ok());
@@ -2470,104 +2554,185 @@ fn the_public_address_is_only_an_address(
     refused_without_the_secret(loaded, &reason)
 }
 
-/// The same word in every kind of setting, and where it goes in the file.
 #[rstest]
 #[case::number(
     "[server]\ntrash_days = 'DEMO'",
-    "server.trash_days: has a value of the wrong kind"
+    "line 2, column 14: server.trash_days: has a value of the wrong kind"
 )]
 #[case::large_number(
     "[server]\ntrash_days = 7341000",
-    "server.trash_days: has a value that does not fit"
+    "line 2, column 14: server.trash_days: has a value that does not fit"
 )]
 #[case::larger_than_any(
     "[server]\ntrash_days = 73410000000000000000000",
-    "server.trash_days: has a value that does not fit"
+    "line 2, column 14: server.trash_days: has a value that does not fit"
 )]
 #[case::yes_or_no(
     "[server]\npublic_tool_list = 'DEMO'",
-    "server.public_tool_list: has a value of the wrong kind"
+    "line 2, column 20: server.public_tool_list: has a value of the wrong kind"
 )]
 #[case::text(
     "[server]\npublic_base_url = 7341",
-    "server.public_base_url: has a value of the wrong kind"
+    "line 2, column 19: server.public_base_url: has a value of the wrong kind"
 )]
-#[case::address("[server]\nbind_addr = 'DEMO'", "server.bind_addr: ")]
-#[case::table("server = 'DEMO'", "server: has a value of the wrong kind")]
+#[case::address(
+    "[server]\nbind_addr = 'DEMO'",
+    "line 2, column 13: server.bind_addr: "
+)]
+#[case::table(
+    "server = 'DEMO'",
+    "line 1, column 10: server: has a value of the wrong kind"
+)]
 #[case::list(
     "[server.origins]\nadditional = 'DEMO'",
-    "server.origins.additional: has a value of the wrong kind"
+    "line 2, column 14: server.origins.additional: has a value of the wrong kind"
 )]
 #[case::origin(
     "[server.origins]\nadditional = ['https://a.example', 'https://a.example/DEMO']",
-    "server.origins.additional, entry 2: must not have a path."
+    "line 2, column 36: server.origins.additional, entry 2: must not have a path."
 )]
 #[case::choice(
     "[auth.provider]\nclient_auth = 'DEMO'",
-    "auth.provider.client_auth: must be one of: none, client_secret_basic, client_secret_post"
+    "line 2, column 15: auth.provider.client_auth: must be one of: none, client_secret_basic, client_secret_post"
 )]
 #[case::registration(
     "[auth.provider]\nregistration = 'DEMO'",
-    "auth.provider.registration: must be one of: "
+    "line 2, column 16: auth.provider.registration: must be one of: "
 )]
 #[case::in_a_list(
     "[[auth.providers]]\nissuer = 'https://a.example'\nclient_id = 'a'\n[[auth.providers]]\nissuer = 'DEMO'",
-    "auth.providers[1].issuer: "
+    "line 5, column 10: auth.providers[1].issuer: "
 )]
 #[case::internal_url(
     "[auth.provider]\ninternal_url = 'http://a.example/DEMO'",
-    "auth.provider.internal_url: must not have a path."
+    "line 2, column 16: auth.provider.internal_url: must not have a path."
 )]
-#[case::client_id("[auth.provider]\nclient_id = ' '", "auth.provider.client_id: ")]
 #[case::introspection_url(
     "[auth.external_as]\nintrospection_url = 'http://a.example/DEMO'",
-    "auth.external_as.introspection_url: must start with https://"
+    "line 2, column 21: auth.external_as.introspection_url: must start with https://"
 )]
 #[case::scopes_as_a_text(
     "[auth.external_as]\nscopes_supported = 'openid DEMO'",
-    "auth.external_as.scopes_supported: must be one of "
-)]
-#[case::console_scope(
-    "[auth.external_as]\ndefault_scopes = ['console:full']",
-    "auth.external_as.default_scopes, entry 1: must be one of "
-)]
-#[case::folder(
-    "[files]\nblob_dir = ''",
-    "files.blob_dir: must be the path of a folder."
+    "line 2, column 20: auth.external_as.scopes_supported: entry 2: must be one of "
 )]
 #[case::kind_of_store(
     "[files.stores.one]\ntype = 'DEMO'",
-    "files.stores.one.type: must be one of: local, s3"
+    "line 2, column 8: files.stores.one.type: must be one of: local, s3"
 )]
-#[case::folder_of_a_store(
-    "[files.stores.one]\ntype = 'local'\nblob_dir = ''",
-    "files.stores.one.blob_dir: must be the path of a folder."
+#[case::s3_login(
+    "[files.stores.one]\nendpoint = 'https://DEMO@s3.example.com'",
+    "line 2, column 12: files.stores.one.endpoint: must not have a login."
+)]
+#[case::s3_query(
+    "[files.stores.one]\nendpoint = 'https://s3.example.com/?key=DEMO'",
+    "line 2, column 12: files.stores.one.endpoint: must not have a query or a fragment."
+)]
+#[case::s3_fragment(
+    "[files.stores.one]\nendpoint = 'https://s3.example.com/#DEMO'",
+    "line 2, column 12: files.stores.one.endpoint: must not have a query or a fragment."
 )]
 #[case::encryption(
     "[files.stores.one.encryption]\nmode = 'DEMO'",
-    "files.stores.one.encryption.mode: must be one of: encrypted"
-)]
-#[case::generation(
-    "[[files.stores.one.encryption.generations]]\nid = 0",
-    "files.stores.one.encryption.generations[0].id: has a value that does not fit"
+    "line 2, column 8: files.stores.one.encryption.mode: must be one of: encrypted"
 )]
 #[case::name_of_a_store(
     "[files.stores.'DEMO 7341']\ntype = 'local'",
-    "files.stores: the name of a store: "
+    "line 1, column 15: files.stores, entry 1: store name"
 )]
-#[case::same_name(
-    "[files.stores.one]\ntype = 'local'\n[files.stores.ONE]\ntype = 'local'",
-    "files.stores: two stores have the same name"
+#[case::quotas(
+    "[quotas]\nperiod = 'DEMO'",
+    "line 2, column 10: quotas.period: must be one of: "
 )]
-#[case::quotas("[quotas]\nperiod = 'DEMO'", "quotas.period: must be one of: ")]
-fn no_kind_of_setting_shows_what_was_entered(
+#[case::unknown_setting(
+    "[server]\n\n  'DEMO-secret' = true",
+    "line 3, column 3: server: unknown field, expected one of: "
+)]
+#[case::duplicate_key(
+    "'DEMO-secret' = 1\n'DEMO-secret' = 2",
+    "line 2, column 1: duplicate key"
+)]
+#[case::broken_toml("[server]\npublic_base_url = 'DEMO", "line 2, column 24:")]
+#[case::missing_store_type(
+    "[files.stores.'DEMO-secret']",
+    "line 1, column 15: files.stores, entry 1: store name"
+)]
+#[case::bad_store_type(
+    "[files.stores.one]\ntype = 'local'\n[files.stores.\"DEMO\\nsecret\"]\ntype = 'wrong'",
+    "line 3, column 15: files.stores, entry 2: store name"
+)]
+#[case::store_name_with_white_space(
+    "[files.stores.\"\\none\\n\"]\ntype = 'DEMO'",
+    "line 2, column 8: files.stores.one.type: must be one of: local, s3"
+)]
+#[case::stores_as_text(
+    "[files]\nstores = 'DEMO'",
+    "line 2, column 10: files.stores: has a value of the wrong kind, expected a table of stores"
+)]
+#[case::unknown_provider_setting(
+    "[embeddings.profiles.default]\nprovider = 'bge-m3'\n'DEMO-key' = 7341-01-01",
+    "line 3, column 14: embeddings.profiles.default, entry 2: has a value of the wrong kind"
+)]
+#[case::multiline_list(
+    "[connectors]\nallowed_private_hosts = [\n  'mail.example.com',\n  'DEMO host',\n]",
+    "line 4, column 3: connectors.allowed_private_hosts, entry 2: a host must be a name"
+)]
+#[case::store_id(
+    "[files.stores.one.encryption]\nstore_id = 'DEMO'",
+    "line 2, column 12: files.stores.one.encryption.store_id: "
+)]
+#[case::wrong_kind_for_optional_text(
+    "[auth.provider]\ninternal_url = 7341",
+    "line 2, column 16: auth.provider.internal_url: has a value of the wrong kind"
+)]
+#[case::date(
+    "[server]\ntrash_days = 7341-01-01",
+    "line 2, column 14: server.trash_days: has a value of the wrong kind"
+)]
+#[case::float(
+    "[server]\ntrash_days = 7341.5",
+    "line 2, column 14: server.trash_days: has a value of the wrong kind"
+)]
+fn a_secret_in_the_file_is_named_by_its_place(
     #[case] toml: &str,
     #[case] reason: &str,
 ) -> Result<()> {
+    assert!(toml.contains("DEMO") || toml.contains("7341"));
     let loaded = Config::from_toml_and_secrets(toml, RuntimeSecrets::default());
-    let shown = loaded.as_ref().err().map(|error| format!("{error:#}"));
-    assert!(shown.is_some_and(|shown| shown.contains("line ")));
     refused_without_the_secret(loaded, reason)
+}
+
+#[rstest]
+#[case::client_id(
+    "[auth.provider]\nclient_id = ' '",
+    "line 2, column 13: auth.provider.client_id: "
+)]
+#[case::console_scope(
+    "[auth.external_as]\ndefault_scopes = ['console:full']",
+    "line 2, column 19: auth.external_as.default_scopes, entry 1: must be one of "
+)]
+#[case::folder(
+    "[files]\nblob_dir = ''",
+    "line 2, column 12: files.blob_dir: must be the path of a folder."
+)]
+#[case::folder_of_a_store(
+    "[files.stores.one]\ntype = 'local'\nblob_dir = ''",
+    "line 3, column 12: files.stores.one.blob_dir: must be the path of a folder."
+)]
+#[case::generation(
+    "[[files.stores.one.encryption.generations]]\nid = 0",
+    "line 2, column 6: files.stores.one.encryption.generations[0].id: has a value that does not fit"
+)]
+#[case::same_name(
+    "[files.stores.one]\ntype = 'local'\n[files.stores.ONE]\ntype = 'local'",
+    "line 3, column 15: files.stores, entry 2: two stores have the same name"
+)]
+fn a_wrong_setting_is_named_by_its_place(#[case] toml: &str, #[case] reason: &str) -> Result<()> {
+    let error = parse_toml::<RawConfig>(toml)
+        .err()
+        .context("it was accepted")?;
+    let shown = format!("{error:#}");
+    assert!(shown.starts_with(reason), "{shown}");
+    Ok(())
 }
 
 #[rstest]
@@ -2683,18 +2848,6 @@ fn the_old_names_of_the_connected_account_settings_mean_the_new_ones() -> anyhow
 }
 
 #[test]
-fn an_error_of_toml_says_where_it_is() {
-    let error = Config::from_toml_and_secrets("[server]\n\n  wrong = 1", RuntimeSecrets::default())
-        .err()
-        .map(|err| format!("{err:#}"))
-        .unwrap_or_default();
-    assert!(
-        error.contains("line 3, column 3: server: unknown field `wrong`"),
-        "{error}"
-    );
-}
-
-#[test]
 fn an_allowed_private_host_that_is_none_is_refused_without_showing_it() -> anyhow::Result<()> {
     let load = |hosts: &str| {
         let toml = format!(
@@ -2718,7 +2871,7 @@ fn an_allowed_private_host_that_is_none_is_refused_without_showing_it() -> anyho
             .map(|err| format!("{err:#}"))
             .unwrap_or_default();
         assert!(
-            error.contains("line 7, column 25: connectors.allowed_private_hosts, entry 2: a host must be a name"),
+            error.contains("line 7, column 38: connectors.allowed_private_hosts, entry 2: a host must be a name"),
             "{error}"
         );
         assert!(!error.contains("made-up-secret"), "{error}");
