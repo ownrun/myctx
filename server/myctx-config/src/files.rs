@@ -249,7 +249,7 @@ struct RawGenerationConfig {
 /// Let GenerationId check the number, but report the limit in the same words as other settings.
 fn generation_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<GenerationId, D::Error> {
     let entered = u32::deserialize(deserializer)?;
-    GenerationId::try_from(entered).map_err(|_| {
+    GenerationId::try_from(entered).map_err(|_zero| {
         serde::de::Error::custom(NumberOutsideLimit::TooSmall {
             min: GenerationId::FIRST.get().into(),
             entered: entered.into(),
