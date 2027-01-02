@@ -2,14 +2,14 @@ use myctx_config::{ClientAuthMethod, Config, ExternalAsConfig, OidcProviderConfi
 use myctx_identity::options::{ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions};
 use myctx_oidc::{ClientOptions, ClientSecret, IntrospectionOptions, IntrospectionSecret};
 
-use super::texts;
+use crate::options::{mcp_resource_uri, texts};
 
 pub fn oauth_options(config: &Config) -> OAuthOptions {
     let external_as = &config.auth.external_as;
     let sessions = config.auth.sessions;
     OAuthOptions {
         public_base_url: config.server.public_base_url_trimmed().to_owned(),
-        mcp_resource: config.server.mcp_resource_uri(),
+        mcp_resource: mcp_resource_uri(&config.server),
         providers: config
             .auth
             .providers()

@@ -5,12 +5,11 @@
 //! A program reads the settings and the secrets when it starts. A wrong value is an error. The program then gives every
 //! other crate only its own options, so that no crate sees the secrets of another one.
 //!
-//! It reads `config.toml` and the files with keys, because that is its task, but never uses the network. It logs only a
-//! setting that is ignored now, because the program starts all the same and has no error to return.
+//! It reads settings and key files. Opening the configured stores can access local folders and S3.
+//! It logs an ignored setting when the program can still start.
 
 mod auth;
 mod cli_loaders;
-mod defaults;
 mod duration;
 mod embeddings;
 mod entered;
@@ -31,29 +30,26 @@ pub mod stores;
 
 use std::fs;
 use std::io::Read as _;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 pub use auth::{
     AuthConfig, ClientAuthMethod, DEFAULT_OIDC_PROVIDER_ID, ExternalAsConfig, ExternalScope,
-    OidcProviderConfig, ProviderRegistrationMode, SessionsConfig,
+    OidcProviderConfig,
+};
+pub use cli_loaders::{
+    EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget,
+    LocalStoreQualifyConfig,
 };
 pub use duration::parse_config_duration;
-pub use embeddings::EmbeddingsConfig;
 pub use files::{
-    DEFAULT_LOCAL_STORE_NAME, DEFAULT_MAX_OPEN_UPLOADS_PER_USER,
-    DEFAULT_MAX_PROXIED_CHUNKS_PER_PART, DEFAULT_MULTIPART_CHUNKS_PER_PART,
-    DEFAULT_MULTIPART_SESSION_TTL, DEFAULT_S3_CONNECT_TIMEOUT,
-    DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES, DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-    DEFAULT_S3_REQUEST_TIMEOUT, DEFAULT_UPLOAD_CUTOFF_BYTES, EncryptedStoreBootstrapConfig,
-    EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig, LocalEncryptedConfig,
-    LocalPlaintextConfig, LocalStoreQualifyConfig, RecipientPolicy, S3SseMode, S3StoreConfig,
-    StoreConfig, StoreEncryptionConfig,
+    DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, FilesConfig,
+    LocalPlaintextConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
 };
-pub use limits::{FreshAuthTtl, InitialMessages, PollInterval, PoolConnections, RequestTimeout};
+pub use limits::{FreshAuthTtl, InitialMessages, PollInterval, RequestTimeout};
 use myctx_net_guard::Host;
-use myctx_types::StoreName;
-pub use myctx_types::{DbRole, Username};
-pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
+pub use quotas::QuotasConfig;
 use reading::parse_toml;
 pub use secret_file::read_secret_file;
 pub use secrets::{
@@ -61,22 +57,17 @@ pub use secrets::{
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
-pub use server::{DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig};
+pub use server::{DEFAULT_ALLOWED_ORIGINS, ServerConfig};
 
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
-use crate::defaults::{
-    default_connectors_max_connected_accounts_per_user, default_connectors_max_initial_messages,
-    default_connectors_max_message_bytes, default_connectors_poll_interval,
-    default_worker_poll_interval,
-};
-use crate::embeddings::{RawEmbeddingsConfig, resolve_raw_embeddings};
+use crate::embeddings::{EmbeddingsConfig, RawEmbeddingsConfig, resolve_raw_embeddings};
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
-use crate::limits::{ConnectedAccountsPerUser, MessageBytes, WorkerPollInterval};
+use crate::limits::{ConnectedAccountsPerUser, MessageBytes, WorkerPollInterval, unwrap_in_const};
 use crate::old_variables::refuse_old_variables;
 use crate::server::{RawServerConfig, resolve_raw_server};
 
 /// Primary default configuration file path when `MYCTX_CONFIG` is unset.
-pub const DEFAULT_CONFIG_PATH: &str = "/etc/myctx/config.toml";
+const DEFAULT_CONFIG_PATH: &str = "/etc/myctx/config.toml";
 
 /// Resolve the active configuration file path (`MYCTX_CONFIG`, falling back to
 /// `/etc/myctx/config.toml`).
@@ -141,25 +132,17 @@ impl RawConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct ConnectorsConfig {
     /// Without a value, connected accounts are on as soon as the database has a key.
     pub enabled: Option<bool>,
     /// Older versions had it.
     poll_tick: Option<IgnoredAny>,
-    #[serde(default = "default_connectors_poll_interval")]
     pub default_poll_interval: PollInterval,
-    #[serde(default = "default_connectors_max_message_bytes")]
     pub max_message_bytes: MessageBytes,
-    #[serde(default = "default_connectors_max_initial_messages")]
     pub max_initial_messages: InitialMessages,
-    #[serde(
-        default = "default_connectors_max_connected_accounts_per_user",
-        alias = "max_plugins_per_user",
-        alias = "max_sources_per_user"
-    )]
+    #[serde(alias = "max_plugins_per_user", alias = "max_sources_per_user")]
     pub max_connected_accounts_per_user: ConnectedAccountsPerUser,
-    #[serde(default)]
     pub allowed_private_hosts: Vec<Host>,
 }
 
@@ -175,10 +158,14 @@ impl Default for ConnectorsConfig {
         Self {
             enabled: None,
             poll_tick: None,
-            default_poll_interval: default_connectors_poll_interval(),
-            max_message_bytes: default_connectors_max_message_bytes(),
-            max_initial_messages: default_connectors_max_initial_messages(),
-            max_connected_accounts_per_user: default_connectors_max_connected_accounts_per_user(),
+            default_poll_interval: const {
+                unwrap_in_const(&PollInterval::try_new(Duration::from_secs(300)))
+            },
+            max_message_bytes: const { unwrap_in_const(&MessageBytes::try_new(26_214_400)) },
+            max_initial_messages: const { unwrap_in_const(&InitialMessages::try_new(50)) },
+            max_connected_accounts_per_user: const {
+                unwrap_in_const(&ConnectedAccountsPerUser::try_new(10))
+            },
             allowed_private_hosts: Vec::new(),
         }
     }
@@ -195,7 +182,9 @@ pub struct WorkerConfig {
 impl Default for WorkerConfig {
     fn default() -> Self {
         Self {
-            poll_interval: default_worker_poll_interval(),
+            poll_interval: const {
+                unwrap_in_const(&WorkerPollInterval::try_new(Duration::from_secs(2)))
+            },
         }
     }
 }
@@ -334,24 +323,30 @@ impl Config {
     pub fn load_from_env() -> Result<Self> {
         refuse_old_variables()?;
         let raw = Self::read_raw()?;
-        Self::resolve(raw, |files| {
+        Self::resolve(raw, true, |files| {
             RuntimeSecrets::load_from_env_for_stores(&files.encrypted_stores())
         })
     }
 
     pub fn from_toml_and_secrets(toml_str: &str, secrets: RuntimeSecrets) -> Result<Self> {
         let raw: RawConfig = parse_toml(toml_str).context("failed to parse config.toml")?;
-        Self::resolve(raw, |_| Ok(secrets))
+        Self::resolve(raw, true, |_| Ok(secrets))
     }
 
     fn resolve(
         raw: RawConfig,
+        require_identities: bool,
         load_secrets: impl FnOnce(&FilesConfig) -> Result<RuntimeSecrets>,
     ) -> Result<Self> {
         let server = resolve_raw_server(raw.server)?;
         let auth = resolve_raw_auth(raw.auth)?;
         let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
-        let secrets = load_secrets(&files)?;
+        let secrets = if require_identities {
+            load_secrets(&files)?
+        } else {
+            // Garbage collection needs the stores but never opens private keys.
+            RuntimeSecrets::default()
+        };
         let cfg = Self {
             server,
             auth,
@@ -362,12 +357,11 @@ impl Config {
             quotas: raw.quotas,
             secrets,
         };
-        cfg.validate(true, None)?;
+        cfg.validate(require_identities)?;
         Ok(cfg)
     }
 
-    /// `target_store` is the only store that needs its private keys. Without it, all of them do.
-    fn validate(&self, require_identities: bool, target_store: Option<&StoreName>) -> Result<()> {
+    fn validate(&self, require_identities: bool) -> Result<()> {
         let connections = self.server.db_max_connections.into_inner();
         let file_connections = self.server.db_file_pool_connections.into_inner();
         if connections.saturating_add(file_connections) > 20 {
@@ -386,11 +380,6 @@ impl Config {
 
         if require_identities {
             self.files.encrypted_stores().into_keys().try_for_each(|name| {
-                if let Some(filter) = target_store
-                    && &name != filter
-                {
-                    return anyhow::Ok(());
-                }
                 if self.secrets.store_identities(&name).is_none() {
                     let upper = name.env_suffix();
                     anyhow::bail!(

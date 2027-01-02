@@ -3,14 +3,18 @@ use myctx_web_server::options::{
     ConnectedAccountDefaults, ExternalAsOptions, HttpOptions, SignInProvider,
 };
 
-use super::texts;
+use crate::options::{mcp_resource_uri, texts};
 
 pub fn http_options(config: &Config) -> HttpOptions {
     let Config { server, auth, .. } = config;
     HttpOptions {
         public_base_url: server.public_base_url_trimmed().to_owned(),
-        mcp_resource: server.mcp_resource_uri(),
-        mcp_allowed_origins: server.canonical_allowed_origins().to_vec(),
+        mcp_resource: mcp_resource_uri(server),
+        mcp_allowed_origins: server
+            .allowed_origins
+            .iter()
+            .map(url::Origin::ascii_serialization)
+            .collect(),
         mcp_max_concurrent: server.mcp_max_concurrent.into_inner(),
         mcp_request_timeout: server.mcp_request_timeout.into_inner(),
         public_tool_list: server.public_tool_list,

@@ -400,7 +400,7 @@ pub async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
         concurrency: args.concurrency,
     };
 
-    let mut config = Config::load_for_blobs_cli(true, None)?;
+    let mut config = Config::load_for_blobs_cli(true)?;
     let registry = open_registry_for_migrate_blobs(&config, &opts).await?;
     // Drop and zeroize all private age keys immediately after opening stores.
     config.secrets.drop_private_keys();

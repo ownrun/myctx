@@ -139,7 +139,7 @@ async fn protected_resource_metadata() -> Result<()> {
             "/.well-known/oauth-protected-resource/mcp",
         ] {
             let prm = env.get_json(path).await?;
-            assert_eq!(prm["resource"], env.config.server.mcp_resource_uri());
+            assert_eq!(prm["resource"], env.url("/mcp"));
             assert_eq!(
                 prm["authorization_servers"],
                 json!([env.rauthy.issuer_url()])

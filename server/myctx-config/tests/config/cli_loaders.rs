@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use myctx_age_keys::new_identity;
-use myctx_config::{Config, EncryptedStoreCliTarget};
+use myctx_config::{Config, EncryptedStoreCliTarget, RuntimeSecrets};
 use myctx_types::{StoreId, StoreName};
 
 use crate::fixtures::{
@@ -71,6 +71,32 @@ recipients = ["{pq}"]
 }
 
 #[test]
+fn blob_commands_check_the_whole_config_but_files_only_commands_do_not() -> anyhow::Result<()> {
+    let toml = base_toml("[files]\nmax_direct_upload_bytes = 3000000\nmax_blob_bytes = 4000000");
+    let error = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())
+        .err()
+        .context("the server accepted an upload larger than a request")?;
+    let reason = format!("{error:#}");
+    assert!(
+        reason.contains("server.mcp_max_request_body_bytes"),
+        "{reason}"
+    );
+    [false, true]
+        .into_iter()
+        .try_for_each(|require_identities| {
+            let error =
+                Config::from_toml_for_blobs_cli_with_env(&toml, require_identities, |_| None)
+                    .err()
+                    .context("the command accepted an upload larger than a request")?;
+            assert_eq!(format!("{error:#}"), reason);
+            anyhow::Ok(())
+        })?;
+    let files = Config::from_toml_files_only(&toml)?;
+    assert_eq!(files.max_direct_upload_bytes.into_inner(), 3_000_000);
+    Ok(())
+}
+
+#[test]
 fn each_command_loads_only_the_private_keys_that_it_needs() -> anyhow::Result<()> {
     let local_enc = StoreName::try_new("local_enc")?;
     let myb2 = StoreName::try_new("myb2")?;
@@ -114,12 +140,21 @@ fn each_command_loads_only_the_private_keys_that_it_needs() -> anyhow::Result<()
     };
 
     // blobs CLI with require_identities=false (gc-blobs) succeeds without reading any identity files
-    let gc_cfg = Config::from_toml_for_blobs_cli_with_env(&strict_toml, false, None, missing)?;
+    let gc_cfg = Config::from_toml_for_blobs_cli_with_env(&strict_toml, false, missing)?;
     assert!(gc_cfg.secrets.store_identities(&local_enc).is_none());
     assert!(gc_cfg.secrets.store_identities(&myb2).is_none());
 
+    let missing_keys = Config::from_toml_for_blobs_cli_with_env(&strict_toml, true, |_| None)
+        .err()
+        .context("verification accepted a missing identity")?;
+    let reason = format!("{missing_keys:#}");
+    assert!(
+        reason.contains("MYCTX_STORE_LOCAL_ENC_IDENTITIES_FILE"),
+        "{reason}"
+    );
+
     // blobs CLI with require_identities=true loads identities for BOTH local_enc and myb2
-    let verify_cfg = Config::from_toml_for_blobs_cli_with_env(&strict_toml, true, None, lookup)?;
+    let verify_cfg = Config::from_toml_for_blobs_cli_with_env(&strict_toml, true, lookup)?;
     assert_eq!(
         public_keys(verify_cfg.secrets.store_identities(&local_enc))?,
         std::slice::from_ref(&local_public)

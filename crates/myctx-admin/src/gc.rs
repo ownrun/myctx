@@ -129,7 +129,7 @@ fn open_stores(args: &GcBlobsArgs) -> Result<OpenedGc> {
         })
         .transpose()?;
     // Identity-free least-privilege config load: zero age identities required.
-    let config = Config::load_for_blobs_cli(false, store.as_ref())?;
+    let config = Config::load_for_blobs_cli(false)?;
     let options = GcBlobsOptions {
         all_stores: store.is_none(),
         store,

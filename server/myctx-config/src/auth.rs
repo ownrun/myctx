@@ -2,26 +2,25 @@ use std::collections::HashSet;
 use std::fmt;
 use std::hash::Hash;
 use std::marker::PhantomData;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_secret::SecretText;
-pub use myctx_types::ProviderRegistrationMode;
-use myctx_types::{AuthScope, EffectiveScopes, OidcIssuer, OidcProviderId};
+use myctx_types::{
+    AuthScope, EffectiveScopes, OidcIssuer, OidcProviderId, ProviderRegistrationMode,
+};
 use nutype::nutype;
 use serde::de::{IgnoredAny, IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use url::Url;
 
-use crate::defaults::{
-    default_session_absolute_ttl, default_session_eligibility_recheck_ttl,
-    default_session_fresh_auth_ttl, default_session_idle_ttl,
-};
 use crate::entered::{
     AddressRefused, https_or_this_machine, no_login, no_path, no_query_or_fragment, none_if_empty,
     url, web_address, without_repeats,
 };
 use crate::limits::{
     EligibilityRecheckTtl, FreshAuthTtl, SessionAbsoluteTtl, SessionIdleTtl, readable,
+    unwrap_in_const,
 };
 use crate::secrets::SecretSetting;
 
@@ -361,13 +360,6 @@ pub struct ExternalAsConfig {
     pub introspection_client_secret: Option<SecretText>,
 }
 
-impl ExternalAsConfig {
-    /// Space-delimited advertised scopes for RFC 9728 metadata.
-    pub fn scopes_supported_param(&self) -> String {
-        with_spaces(&self.scopes_supported)
-    }
-}
-
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawExternalAsConfig {
@@ -389,32 +381,32 @@ struct RawExternalAsConfig {
 
 /// Sliding durable Web Console session lifetime & freshness policy (`[auth.sessions]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct SessionsConfig {
-    #[serde(default = "default_session_idle_ttl")]
     pub idle_ttl: SessionIdleTtl,
-    #[serde(default = "default_session_absolute_ttl")]
     pub absolute_ttl: SessionAbsoluteTtl,
-    #[serde(default = "default_session_eligibility_recheck_ttl")]
     pub eligibility_recheck_ttl: EligibilityRecheckTtl,
-    #[serde(default = "default_session_fresh_auth_ttl")]
     pub fresh_auth_ttl: FreshAuthTtl,
 }
 
 impl Default for SessionsConfig {
     fn default() -> Self {
         Self {
-            idle_ttl: default_session_idle_ttl(),
-            absolute_ttl: default_session_absolute_ttl(),
-            eligibility_recheck_ttl: default_session_eligibility_recheck_ttl(),
-            fresh_auth_ttl: default_session_fresh_auth_ttl(),
+            idle_ttl: const { unwrap_in_const(&SessionIdleTtl::try_new(Duration::from_secs(604_800))) },
+            absolute_ttl: const {
+                unwrap_in_const(&SessionAbsoluteTtl::try_new(Duration::from_secs(2_592_000)))
+            },
+            eligibility_recheck_ttl: const {
+                unwrap_in_const(&EligibilityRecheckTtl::try_new(Duration::from_secs(86_400)))
+            },
+            fresh_auth_ttl: const { unwrap_in_const(&FreshAuthTtl::try_new(Duration::from_secs(600))) },
         }
     }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RawAuthConfig {
+pub(crate) struct RawAuthConfig {
     #[serde(default)]
     provider: Option<RawOidcProviderConfig>,
     #[serde(default)]
@@ -453,7 +445,7 @@ impl AuthConfig {
     }
 
     /// Look up an OIDC provider by its canonical lowercase `id`.
-    pub fn provider(&self, id: &str) -> Option<&OidcProviderConfig> {
+    fn provider(&self, id: &str) -> Option<&OidcProviderConfig> {
         let needle = id.trim().to_ascii_lowercase();
         self.providers.iter().find(|p| p.id.as_str() == needle)
     }
@@ -738,7 +730,7 @@ fn validate_sessions_config(sessions: SessionsConfig) -> Result<SessionsConfig> 
     Ok(sessions)
 }
 
-pub fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
+pub(crate) fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
     let providers = match (raw.provider, raw.providers) {
         (Some(_), Some(_)) => {
             anyhow::bail!(

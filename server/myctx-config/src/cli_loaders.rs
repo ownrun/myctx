@@ -1,18 +1,77 @@
+use std::path::PathBuf;
+
 use anyhow::{Context, Result};
+use myctx_age_keys::AgeIdentities;
+use myctx_blobs::options::RecipientPolicy;
 use myctx_types::StoreName;
 use serde::Deserialize;
 
-use crate::auth::resolve_raw_auth;
 use crate::embeddings::{EmbeddingsConfig, RawEmbeddingsConfig, resolve_raw_embeddings};
 use crate::files::{
-    EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig,
-    FilesValidationMode, LocalStoreQualifyConfig, RawFilesConfig, RecipientPolicy, S3StoreConfig,
-    StoreConfig, resolve_raw_files,
+    FilesConfig, FilesValidationMode, LocalEncryptedConfig, RawFilesConfig, S3StoreConfig,
+    StoreConfig, StoreEncryptionConfig, resolve_raw_files,
 };
 use crate::old_variables::refuse_old_variables;
 use crate::secrets::{RuntimeSecrets, find_all_store_identities, find_store_identities};
-use crate::server::resolve_raw_server;
-use crate::{Config, RawConfig, one_table};
+use crate::{Config, RawConfig};
+
+/// Backend-specific target for an encrypted-store CLI operation (`LocalEncrypted` or `S3Encrypted`).
+#[derive(Debug, Clone)]
+pub enum EncryptedStoreCliTarget {
+    Local(Box<LocalEncryptedConfig>),
+    S3(Box<S3StoreConfig>),
+}
+
+impl EncryptedStoreCliTarget {
+    /// Return the encryption configuration for this target store.
+    pub fn encryption(&self) -> &StoreEncryptionConfig {
+        match self {
+            Self::Local(local) => &local.encryption,
+            Self::S3(store) => &store.encryption,
+        }
+    }
+
+    /// Extract the S3 store config, failing if the target is a local store.
+    pub fn into_s3(self, store_name: &StoreName) -> Result<S3StoreConfig> {
+        match self {
+            Self::S3(store) => Ok(*store),
+            Self::Local(_) => {
+                anyhow::bail!(
+                    "store {store_name:?} is not configured as type = \"s3\" in [files.stores]"
+                )
+            }
+        }
+    }
+}
+
+/// Bootstrap bundle for `myctx keys --store <name> init` / `inspect` on any encrypted store
+/// (`LocalEncrypted` or `S3Encrypted`) without requiring DB, OAuth, or `age` identity secrets.
+#[derive(Debug, Clone)]
+pub struct EncryptedStoreBootstrapConfig {
+    pub store_name: StoreName,
+    pub files: FilesConfig,
+    pub target: EncryptedStoreCliTarget,
+}
+
+/// Strictly validated bundle for encrypted-store CLI commands (`keys rewrap`, `keys rotate-gen`,
+/// `verify-blobs --store`, `recover-blob --store`) on either `LocalEncrypted` or `S3Encrypted`
+/// without requiring DB or OAuth secrets.
+#[derive(Debug, Clone)]
+pub struct EncryptedStoreCliConfig {
+    pub store_name: StoreName,
+    pub files: FilesConfig,
+    pub target: EncryptedStoreCliTarget,
+    pub identities: Option<AgeIdentities>,
+}
+
+/// Bootstrap bundle for `myctx local-qualify --store <name>` on any local store
+/// (`LocalPlaintext` or `LocalEncrypted`) without requiring DB, OAuth, S3, or `age` identity secrets.
+#[derive(Debug, Clone)]
+pub struct LocalStoreQualifyConfig {
+    pub store_name: StoreName,
+    pub blob_dir: PathBuf,
+    pub is_encrypted: bool,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawFilesOnlyConfig {
@@ -279,63 +338,38 @@ impl Config {
             .into_s3(store_name)
     }
 
-    /// Load configuration + store secrets for offline blob administration CLIs (`gc-blobs`,
-    /// `migrate-blobs`, `verify-blobs --all-stores`) without requiring OAuth signing keys or
-    /// `server.db_url`.
-    ///
-    /// - When `require_identities == false` (`gc-blobs`), `age` private identities are NOT
-    ///   required (preserving least-privilege identity-free orphan sweeping).
-    /// - When `target_store` is `Some(name)`, only the private keys of that store are read
-    ///   (while full `[files.stores]` namespace validation still runs across all configured stores).
-    pub fn load_for_blobs_cli(
-        require_identities: bool,
-        target_store: Option<&StoreName>,
-    ) -> Result<Self> {
+    /// Load the full settings for offline blob commands. Migration and verification need the
+    /// identities of all encrypted stores. Garbage collection needs none, even for one store.
+    pub fn load_for_blobs_cli(require_identities: bool) -> Result<Self> {
         refuse_old_variables()?;
-        let raw = Self::read_raw()?;
-        Self::for_blobs_cli(raw, require_identities, target_store, |k| {
+        Self::for_blobs_cli(Self::read_raw()?, require_identities, |k| {
             std::env::var(k).ok()
         })
     }
 
-    /// Pure/testable loader for offline blob administration CLIs (no OAuth signing key required).
+    /// Read the same settings from text with a caller-provided environment.
     pub fn from_toml_for_blobs_cli_with_env(
         toml_str: &str,
         require_identities: bool,
-        target_store: Option<&StoreName>,
         lookup_var: impl Fn(&str) -> Option<String>,
     ) -> Result<Self> {
         let raw = crate::parse_toml(toml_str).context("failed to parse config.toml")?;
-        Self::for_blobs_cli(raw, require_identities, target_store, lookup_var)
+        Self::for_blobs_cli(raw, require_identities, lookup_var)
     }
 
     fn for_blobs_cli(
         raw: RawConfig,
         require_identities: bool,
-        target_store: Option<&StoreName>,
         lookup_var: impl Fn(&str) -> Option<String>,
     ) -> Result<Self> {
-        let server = resolve_raw_server(raw.server)?;
-        let auth = resolve_raw_auth(raw.auth)?;
-        let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
-        let mut secrets = RuntimeSecrets::default();
-        // `gc` runs without the private keys, so nobody has to give it the right to read them.
-        if require_identities {
-            let mut stores = files.encrypted_stores();
-            stores.retain(|name, _| target_store.is_none_or(|target| name == target));
-            secrets.store_identities = find_all_store_identities(&stores, &lookup_var)?;
-        }
-        let cfg = Self {
-            server,
-            auth,
-            files,
-            connectors: one_table(raw.connectors, raw.plugins, raw.sources)?,
-            worker: raw.worker,
-            embeddings: resolve_raw_embeddings(raw.embeddings)?,
-            quotas: raw.quotas,
-            secrets,
-        };
-        cfg.validate(require_identities, target_store)?;
-        Ok(cfg)
+        Self::resolve(raw, require_identities, |files| {
+            Ok(RuntimeSecrets {
+                store_identities: find_all_store_identities(
+                    &files.encrypted_stores(),
+                    &lookup_var,
+                )?,
+                ..Default::default()
+            })
+        })
     }
 }

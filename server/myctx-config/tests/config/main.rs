@@ -13,12 +13,67 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_config::{
-    ClientAuthMethod, Config, DEFAULT_ALLOWED_ORIGINS, ProviderRegistrationMode, RuntimeSecrets,
-};
-use myctx_types::{AuthScope, StoreId};
+use myctx_config::{ClientAuthMethod, Config, DEFAULT_ALLOWED_ORIGINS, RuntimeSecrets};
+use myctx_types::{AuthScope, ProviderRegistrationMode, StoreId};
+use rstest::rstest;
 
 use crate::fixtures::{base_toml, s3_store_block, store_test_secrets, texts};
+
+#[rstest]
+#[case::omitted("")]
+#[case::empty("[auth.sessions]\n[files]\n[connectors]\n[worker]")]
+fn omitted_and_empty_tables_use_the_same_defaults(#[case] tables: &str) -> Result<()> {
+    let config = Config::from_toml_and_secrets(&base_toml(tables), RuntimeSecrets::default())?;
+    let server = config.server;
+    assert_eq!(server.bind_addr.to_string(), "127.0.0.1:8090");
+    assert_eq!(server.db_max_connections.into_inner(), 8);
+    assert_eq!(server.db_file_pool_connections.into_inner(), 2);
+    assert_eq!(
+        server.db_statement_timeout.into_inner(),
+        Duration::from_secs(10)
+    );
+    assert_eq!(
+        server.db_file_statement_timeout.into_inner(),
+        Duration::from_secs(30)
+    );
+    assert_eq!(server.mcp_max_concurrent.into_inner(), 16);
+    assert_eq!(server.mcp_max_request_body_bytes, 2_097_152);
+    assert_eq!(
+        server.mcp_request_timeout.into_inner(),
+        Duration::from_secs(30)
+    );
+    assert_eq!(
+        server.file_request_timeout.into_inner(),
+        Duration::from_secs(120)
+    );
+    assert_eq!(server.trash_days, 30);
+    assert_eq!(config.auth.sessions, Default::default());
+
+    let files = config.files;
+    assert_eq!(files.max_blob_bytes.into_inner(), 99_614_720);
+    assert_eq!(files.max_direct_upload_bytes.into_inner(), 1_048_576);
+    assert_eq!(files.download_ttl.into_inner(), Duration::from_secs(300));
+    assert_eq!(files.upload_ttl.into_inner(), Duration::from_secs(600));
+    assert_eq!(files.max_inline_image_bytes, 4_194_304);
+    assert!(files.allow_inline_images);
+    assert_eq!(files.max_concurrent_transfers.into_inner(), 16);
+    assert_eq!(files.max_capabilities.into_inner(), 10_000);
+    assert_eq!(files.max_open_uploads_per_user.into_inner(), 8);
+
+    let connectors = config.connectors;
+    assert_eq!(
+        connectors.default_poll_interval.into_inner(),
+        Duration::from_secs(300)
+    );
+    assert_eq!(connectors.max_message_bytes.into_inner(), 26_214_400);
+    assert_eq!(connectors.max_initial_messages.into_inner(), 50);
+    assert_eq!(connectors.max_connected_accounts_per_user.into_inner(), 10);
+    assert_eq!(
+        config.worker.poll_interval.into_inner(),
+        Duration::from_secs(2)
+    );
+    Ok(())
+}
 
 #[test]
 fn single_provider_shorthand_and_defaults_parse() -> Result<()> {
@@ -42,7 +97,7 @@ allowed_groups = ["myctx"]
     );
     assert!(!cfg.server.public_tool_list);
     assert_eq!(
-        cfg.server.canonical_allowed_origins().len(),
+        cfg.server.allowed_origins.len(),
         DEFAULT_ALLOWED_ORIGINS.len()
     );
     assert_eq!(cfg.auth.providers.len(), 1);

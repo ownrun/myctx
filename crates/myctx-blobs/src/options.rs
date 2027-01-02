@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use myctx_age_keys::{AgeIdentities, AgeRecipient};
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 pub use myctx_file_encryption::MAX_STORE_RECIPIENTS;
 use myctx_file_encryption::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, StoreKeys, VerifiedKey,
@@ -23,12 +23,23 @@ pub struct PinnedGeneration {
 }
 
 /// Which keys may open an encrypted store, and whether it takes new files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RecipientPolicy {
     /// Only hybrid post-quantum `age` keys.
     PqRequired,
     /// Classical `age` keys can still open old files. Nothing new is written.
     LegacyReadOnly,
+}
+
+impl RecipientPolicy {
+    /// Only an old store that is read and no longer written may still have classical keys.
+    pub fn classical_keys(self) -> ClassicalKeys {
+        match self {
+            Self::LegacyReadOnly => ClassicalKeys::Allowed,
+            Self::PqRequired => ClassicalKeys::Refused,
+        }
+    }
 }
 
 /// The keys of an encrypted store.

@@ -1,13 +1,14 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
-use std::path::{Component, Path, PathBuf};
+mod overlap;
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
+use myctx_age_keys::{AgeRecipient, ClassicalKeys};
 use myctx_blobs::options::{
-    MAX_STORE_RECIPIENTS, PinnedGeneration, S3AccessKeyId, S3Credentials, S3Limits,
-    S3SecretAccessKey, S3SessionToken, max_chunks_per_part,
+    MAX_STORE_RECIPIENTS, PinnedGeneration, RecipientPolicy, S3AccessKeyId, S3Credentials,
+    S3Limits, S3SecretAccessKey, S3SessionToken, S3SseMode, max_chunks_per_part,
 };
 use myctx_blobs::{LCB2_MAX_PLAINTEXT_BYTES, lcb2_ciphertext_len};
 use myctx_types::{
@@ -17,13 +18,6 @@ use nutype::nutype;
 use serde::{Deserialize, Deserializer};
 use url::Url;
 
-use crate::defaults::{
-    default_allow_inline_images, default_blob_dir, default_download_ttl, default_max_blob_bytes,
-    default_max_capabilities, default_max_concurrent_transfers, default_max_direct_upload_bytes,
-    default_max_inline_image_bytes, default_max_open_uploads_per_user,
-    default_max_proxied_chunks_per_part, default_multipart_chunks_per_part,
-    default_multipart_session_ttl, default_upload_cutoff_bytes, default_upload_ttl,
-};
 use crate::entered::{
     AddressRefused, no_login, no_query_or_fragment, none_if_empty, url, web_address,
     without_slashes_at_the_end,
@@ -34,29 +28,6 @@ use crate::limits::{
     S3ConnectTimeout, S3RequestTimeout, UploadCutoff, UploadTtl, unwrap_in_const,
 };
 use crate::secrets::SecretSetting;
-
-/// Default store name synthesized when legacy `[files].blob_dir` is used without `[files.stores]`.
-pub const DEFAULT_LOCAL_STORE_NAME: &str = "local";
-
-/// Default single-shot S3 upload cutoff (`8 MiB`).
-pub const DEFAULT_UPLOAD_CUTOFF_BYTES: UploadCutoff =
-    unwrap_in_const(&UploadCutoff::try_new(8 * 1024 * 1024));
-
-/// Default `LCB2` chunks per non-final multipart part (`16` -> `16_777_856 B` ciphertext/part).
-pub const DEFAULT_MULTIPART_CHUNKS_PER_PART: ChunksPerPart =
-    unwrap_in_const(&ChunksPerPart::try_new(16));
-
-/// Default ceiling on proxied `LCB2` chunks per part (`64` -> `67_111_584 B`, safe under Cloudflare 100 MiB cap).
-pub const DEFAULT_MAX_PROXIED_CHUNKS_PER_PART: ChunksPerPart =
-    unwrap_in_const(&ChunksPerPart::try_new(64));
-
-/// Default durable resumable multipart session lifetime (`24h`).
-pub const DEFAULT_MULTIPART_SESSION_TTL: MultipartSessionTtl =
-    unwrap_in_const(&MultipartSessionTtl::try_new(Duration::from_secs(86_400)));
-
-/// Default maximum open resumable multipart upload sessions per user.
-pub const DEFAULT_MAX_OPEN_UPLOADS_PER_USER: OpenUploads =
-    unwrap_in_const(&OpenUploads::try_new(8));
 
 /// Default R2-safe maximum S3 part size (`5 GiB - 5 MiB` = `5_363_466_240 B`, `K_provider_max = 5114`).
 pub const DEFAULT_S3_PROVIDER_MAX_PART_BYTES: ProviderPartBytes = unwrap_in_const(
@@ -74,6 +45,10 @@ pub const DEFAULT_S3_REQUEST_TIMEOUT: S3RequestTimeout =
 pub const DEFAULT_S3_CONNECT_TIMEOUT: S3ConnectTimeout =
     unwrap_in_const(&S3ConnectTimeout::try_new(Duration::from_secs(10)));
 
+fn local_store_name() -> Result<StoreName> {
+    StoreName::try_new("local").context("internal error: invalid default local store name")
+}
+
 /// Legacy plaintext content-addressed local filesystem blob store (`type = "local"` without `[encryption]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalPlaintextConfig {
@@ -87,39 +62,11 @@ pub struct LocalEncryptedConfig {
     pub encryption: StoreEncryptionConfig,
 }
 
-/// Optional S3 server-side encryption header policy (`sse = "none"` or `"aes256"`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum S3SseMode {
-    #[default]
-    None,
-    Aes256,
-}
-
 /// The setting `mode` is required, so that a later version can add another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum EncryptionMode {
     Encrypted,
-}
-
-/// Recipient cryptography policy for an encrypted store (hybrid PQ required by default).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RecipientPolicy {
-    #[default]
-    PqRequired,
-    LegacyReadOnly,
-}
-
-impl RecipientPolicy {
-    /// Only an old store that is read and no longer written may still have classical keys.
-    pub fn classical_keys(self) -> ClassicalKeys {
-        match self {
-            Self::LegacyReadOnly => ClassicalKeys::Allowed,
-            Self::PqRequired => ClassicalKeys::Refused,
-        }
-    }
 }
 
 /// Application-layer encryption settings for an encrypted blob store (`[files.stores.<name>.encryption]`).
@@ -152,7 +99,7 @@ impl StoreEncryptionConfig {
     }
 
     /// Return the configured `min_next_gen` or fail if absent (strict mode guarantees `Some`).
-    pub fn require_min_next_gen(&self) -> Result<u32> {
+    pub(crate) fn require_min_next_gen(&self) -> Result<u32> {
         self.min_next_gen
             .context("encrypted store encryption.min_next_gen is not configured")
     }
@@ -188,7 +135,7 @@ impl S3StoreConfig {
     }
 
     /// Maximum `LCB2` 1 MiB records fitting in a single S3 multipart part (including 160 B footer).
-    pub(crate) fn provider_max_chunks_per_part(&self) -> u32 {
+    fn provider_max_chunks_per_part(&self) -> u32 {
         max_chunks_per_part(self.provider_max_part_bytes.into_inner())
     }
 
@@ -216,6 +163,14 @@ pub enum StoreConfig {
 }
 
 impl StoreConfig {
+    fn plaintext(blob_dir: Option<BlobDir>) -> Self {
+        let blob_dir = blob_dir.map_or_else(
+            || PathBuf::from("/var/lib/myctx/blobs"),
+            BlobDir::into_inner,
+        );
+        Self::LocalPlaintext(LocalPlaintextConfig { blob_dir })
+    }
+
     /// Return the store's encryption configuration if this store is encrypted (`LocalEncrypted` or `S3Encrypted`).
     pub fn encryption(&self) -> Option<&StoreEncryptionConfig> {
         match self {
@@ -269,8 +224,7 @@ struct RawStoreEncryptionConfig {
     mode: EncryptionMode,
     #[serde(default, deserialize_with = "none_if_empty")]
     store_id: Option<StoreId>,
-    #[serde(default)]
-    recipient_policy: RecipientPolicy,
+    recipient_policy: Option<RecipientPolicy>,
     #[serde(default, deserialize_with = "active_generation")]
     active_gen: Option<GenerationId>,
     #[serde(default)]
@@ -401,44 +355,27 @@ fn stores_by_name<'de, D: Deserializer<'de>>(
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RawFilesConfig {
-    #[serde(default)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct RawFilesConfig {
     blob_dir: Option<BlobDir>,
-    #[serde(default)]
     default_store: Option<StoreName>,
-    #[serde(default, deserialize_with = "stores_by_name")]
+    #[serde(deserialize_with = "stores_by_name")]
     stores: Option<BTreeMap<StoreName, RawStoreConfig>>,
     /// No longer used. Accepted so that an existing file still loads.
-    #[serde(default)]
     inline_threshold_bytes: u64,
-    #[serde(default = "default_max_blob_bytes")]
     max_blob_bytes: BlobBytes,
-    #[serde(default = "default_max_direct_upload_bytes")]
     max_direct_upload_bytes: DirectUploadBytes,
-    #[serde(default = "default_download_ttl")]
     download_ttl: DownloadTtl,
-    #[serde(default = "default_upload_ttl")]
     upload_ttl: UploadTtl,
-    #[serde(default = "default_max_inline_image_bytes")]
     max_inline_image_bytes: usize,
-    #[serde(default = "default_max_concurrent_transfers")]
     max_concurrent_transfers: ConcurrentTransfers,
-    #[serde(default = "default_allow_inline_images")]
     allow_inline_images: bool,
-    #[serde(default = "default_max_capabilities")]
     max_capabilities: OpenLinks,
-    #[serde(default = "default_upload_cutoff_bytes")]
     upload_cutoff_bytes: UploadCutoff,
-    #[serde(default = "default_multipart_chunks_per_part")]
     multipart_chunks_per_part: ChunksPerPart,
-    #[serde(default = "default_max_proxied_chunks_per_part")]
     max_proxied_chunks_per_part: ChunksPerPart,
-    #[serde(default = "default_multipart_session_ttl")]
     multipart_session_ttl: MultipartSessionTtl,
-    #[serde(default = "default_max_open_uploads_per_user")]
     max_open_uploads_per_user: OpenUploads,
-    #[serde(default)]
     multipart_strict_mime_allowlist: bool,
 }
 
@@ -459,19 +396,22 @@ impl Default for RawFilesConfig {
             default_store: None,
             stores: None,
             inline_threshold_bytes: 0,
-            max_blob_bytes: default_max_blob_bytes(),
-            max_direct_upload_bytes: default_max_direct_upload_bytes(),
-            download_ttl: default_download_ttl(),
-            upload_ttl: default_upload_ttl(),
-            max_inline_image_bytes: default_max_inline_image_bytes(),
-            max_concurrent_transfers: default_max_concurrent_transfers(),
-            allow_inline_images: default_allow_inline_images(),
-            max_capabilities: default_max_capabilities(),
-            upload_cutoff_bytes: default_upload_cutoff_bytes(),
-            multipart_chunks_per_part: default_multipart_chunks_per_part(),
-            max_proxied_chunks_per_part: default_max_proxied_chunks_per_part(),
-            multipart_session_ttl: default_multipart_session_ttl(),
-            max_open_uploads_per_user: default_max_open_uploads_per_user(),
+            max_blob_bytes: const { unwrap_in_const(&BlobBytes::try_new(99_614_720)) },
+            max_direct_upload_bytes: const { unwrap_in_const(&DirectUploadBytes::try_new(1_048_576)) },
+            download_ttl: const { unwrap_in_const(&DownloadTtl::try_new(Duration::from_secs(300))) },
+            upload_ttl: const { unwrap_in_const(&UploadTtl::try_new(Duration::from_secs(600))) },
+            // A phone photo is a third larger as base64. Some chat apps refuse images above 10 MB.
+            max_inline_image_bytes: 4_194_304,
+            max_concurrent_transfers: const { unwrap_in_const(&ConcurrentTransfers::try_new(16)) },
+            allow_inline_images: true,
+            max_capabilities: const { unwrap_in_const(&OpenLinks::try_new(10_000)) },
+            upload_cutoff_bytes: const { unwrap_in_const(&UploadCutoff::try_new(8 * 1024 * 1024)) },
+            multipart_chunks_per_part: const { unwrap_in_const(&ChunksPerPart::try_new(16)) },
+            max_proxied_chunks_per_part: const { unwrap_in_const(&ChunksPerPart::try_new(64)) },
+            multipart_session_ttl: const {
+                unwrap_in_const(&MultipartSessionTtl::try_new(Duration::from_secs(86_400)))
+            },
+            max_open_uploads_per_user: const { unwrap_in_const(&OpenUploads::try_new(8)) },
             multipart_strict_mime_allowlist: false,
         }
     }
@@ -543,231 +483,18 @@ impl FilesConfig {
     /// have overlapping S3 `(canonical_endpoint, bucket, prefix)` namespaces, or have equal/nested
     /// local `blob_dir` paths.
     pub fn validate_store_namespaces(&self) -> Result<()> {
-        validate_store_namespaces(&self.stores)
+        overlap::validate_store_namespaces(&self.stores)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FilesValidationMode {
+pub(crate) enum FilesValidationMode {
     /// Strict startup validation (`serve`, `doctor`, `keys rewrap`): requires `store_id`,
-    /// `active_gen`, `min_next_gen`, non-empty `generations`, credentials, and identities.
+    /// `active_gen`, `min_next_gen`, non-empty `generations` and credentials. Each command decides whether to load identities.
     Strict,
     /// Bootstrap mode (`keys --store <name> init`): permits `store_id`, `active_gen`,
     /// `min_next_gen`, and `generations` to be omitted before generation 1 is initialized.
     Bootstrap,
-}
-
-/// Backend-specific target for an encrypted-store CLI operation (`LocalEncrypted` or `S3Encrypted`).
-#[derive(Debug, Clone)]
-pub enum EncryptedStoreCliTarget {
-    Local(Box<LocalEncryptedConfig>),
-    S3(Box<S3StoreConfig>),
-}
-
-impl EncryptedStoreCliTarget {
-    /// Return the encryption configuration for this target store.
-    pub fn encryption(&self) -> &StoreEncryptionConfig {
-        match self {
-            Self::Local(local) => &local.encryption,
-            Self::S3(store) => &store.encryption,
-        }
-    }
-
-    /// Extract the S3 store config, failing if the target is a local store.
-    pub fn into_s3(self, store_name: &StoreName) -> Result<S3StoreConfig> {
-        match self {
-            Self::S3(store) => Ok(*store),
-            Self::Local(_) => {
-                anyhow::bail!(
-                    "store {store_name:?} is not configured as type = \"s3\" in [files.stores]"
-                )
-            }
-        }
-    }
-}
-
-/// Bootstrap bundle for `myctx keys --store <name> init` / `inspect` on any encrypted store
-/// (`LocalEncrypted` or `S3Encrypted`) without requiring DB, OAuth, or `age` identity secrets.
-#[derive(Debug, Clone)]
-pub struct EncryptedStoreBootstrapConfig {
-    pub store_name: StoreName,
-    pub files: FilesConfig,
-    pub target: EncryptedStoreCliTarget,
-}
-
-/// Strictly validated bundle for encrypted-store CLI commands (`keys rewrap`, `keys rotate-gen`,
-/// `verify-blobs --store`, `recover-blob --store`) on either `LocalEncrypted` or `S3Encrypted`
-/// without requiring DB or OAuth secrets.
-#[derive(Debug, Clone)]
-pub struct EncryptedStoreCliConfig {
-    pub store_name: StoreName,
-    pub files: FilesConfig,
-    pub target: EncryptedStoreCliTarget,
-    pub identities: Option<AgeIdentities>,
-}
-
-/// Bootstrap bundle for `myctx local-qualify --store <name>` on any local store
-/// (`LocalPlaintext` or `LocalEncrypted`) without requiring DB, OAuth, S3, or `age` identity secrets.
-#[derive(Debug, Clone)]
-pub struct LocalStoreQualifyConfig {
-    pub store_name: StoreName,
-    pub blob_dir: PathBuf,
-    pub is_encrypted: bool,
-}
-
-fn prefixes_overlap(a: &S3Prefix, b: &S3Prefix) -> bool {
-    let a = a.as_str();
-    let b = b.as_str();
-    if a.is_empty() || b.is_empty() || a == b {
-        return true;
-    }
-    (b.starts_with(a) && b.as_bytes().get(a.len()) == Some(&b'/'))
-        || (a.starts_with(b) && a.as_bytes().get(b.len()) == Some(&b'/'))
-}
-
-fn normalize_lexical_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    let mut has_root = false;
-    path.components().for_each(|comp| match comp {
-        Component::Prefix(p) => out.push(p.as_os_str()),
-        Component::RootDir => {
-            has_root = true;
-            out.push(comp.as_os_str());
-        }
-        Component::CurDir => {}
-        Component::ParentDir => {
-            let last_is_normal = matches!(out.components().next_back(), Some(Component::Normal(_)));
-            if last_is_normal {
-                out.pop();
-            } else if !has_root {
-                out.push(comp.as_os_str());
-            }
-        }
-        Component::Normal(seg) => out.push(seg),
-    });
-    if out.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        out
-    }
-}
-
-/// Resolve a local `blob_dir` to see if it overlaps with another one:
-/// canonicalize directly if it exists; otherwise normalize lexical components (`.`, `..`, trailing
-/// slashes), canonicalize the deepest existing ancestor, and re-append the remaining tail.
-fn resolve_local_path_for_overlap(path: &Path) -> PathBuf {
-    if let Ok(canonical) = fs::canonicalize(path) {
-        return canonical;
-    }
-    let anchored = if path.is_absolute() {
-        path.to_path_buf()
-    } else if let Ok(cwd) = std::env::current_dir() {
-        cwd.join(path)
-    } else {
-        path.to_path_buf()
-    };
-    let normalized = normalize_lexical_path(&anchored);
-    normalized
-        .ancestors()
-        .find_map(|ancestor| {
-            let mut resolved = fs::canonicalize(ancestor).ok()?;
-            resolved.extend(normalized.strip_prefix(ancestor).ok()?);
-            Some(resolved)
-        })
-        .unwrap_or(normalized)
-}
-
-fn path_components_equal(a: Component<'_>, b: Component<'_>, case_insensitive: bool) -> bool {
-    if !case_insensitive {
-        return a == b;
-    }
-    match (a, b) {
-        (Component::Normal(sa), Component::Normal(sb)) => match (sa.to_str(), sb.to_str()) {
-            (Some(ta), Some(tb)) => ta.to_lowercase() == tb.to_lowercase(),
-            _ => sa == sb,
-        },
-        (Component::Prefix(pa), Component::Prefix(pb)) => {
-            match (pa.as_os_str().to_str(), pb.as_os_str().to_str()) {
-                (Some(ta), Some(tb)) => ta.to_lowercase() == tb.to_lowercase(),
-                _ => pa == pb,
-            }
-        }
-        _ => a == b,
-    }
-}
-
-pub fn local_paths_overlap_with_case(a: &Path, b: &Path, case_insensitive: bool) -> bool {
-    let a_comps: Vec<Component<'_>> = a.components().collect();
-    let b_comps: Vec<Component<'_>> = b.components().collect();
-    if a_comps.is_empty() || b_comps.is_empty() {
-        return false;
-    }
-    let min_len = a_comps.len().min(b_comps.len());
-    a_comps[..min_len]
-        .iter()
-        .zip(&b_comps[..min_len])
-        .all(|(ca, cb)| path_components_equal(*ca, *cb, case_insensitive))
-}
-
-fn local_paths_overlap(a: &Path, b: &Path) -> bool {
-    let case_insensitive = cfg!(any(target_os = "macos", target_os = "windows"));
-    local_paths_overlap_with_case(a, b, case_insensitive)
-}
-
-fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Result<()> {
-    // 1. Global store_id uniqueness across ALL encrypted stores (LocalEncrypted + S3Encrypted).
-    let mut seen_store_ids: HashMap<StoreId, &StoreName> = HashMap::new();
-    let mut s3_entries: Vec<(&StoreName, &S3StoreConfig, &str)> = Vec::new();
-    let mut local_entries: Vec<(&StoreName, PathBuf)> = Vec::new();
-
-    stores.iter().try_for_each(|(name, cfg)| {
-        if let Some(enc) = cfg.encryption()
-            && let Some(store_id) = enc.store_id
-            && let Some(prev) = seen_store_ids.insert(store_id, name)
-        {
-            anyhow::bail!("duplicate encryption.store_id shared by stores {prev:?} and {name:?}");
-        }
-
-        match cfg {
-            StoreConfig::S3Encrypted(s3) => {
-                s3_entries.push((name, s3.as_ref(), s3.canonical_endpoint()));
-            }
-            StoreConfig::LocalPlaintext(local) => {
-                let resolved = resolve_local_path_for_overlap(&local.blob_dir);
-                local_entries.push((name, resolved));
-            }
-            StoreConfig::LocalEncrypted(local) => {
-                let resolved = resolve_local_path_for_overlap(&local.blob_dir);
-                local_entries.push((name, resolved));
-            }
-        }
-        anyhow::Ok(())
-    })?;
-
-    // 2. S3 physical namespace overlap check on (canonical_endpoint, bucket, prefix).
-    s3_entries.iter().enumerate().try_for_each(|(idx, (name_a, s3_a, endpoint_a))| {
-        s3_entries[idx + 1..].iter().try_for_each(|(name_b, s3_b, endpoint_b)| {
-            if endpoint_a == endpoint_b
-                && s3_a.bucket == s3_b.bucket
-                && prefixes_overlap(&s3_a.prefix, &s3_b.prefix)
-            {
-                anyhow::bail!("the S3 stores {name_a:?} and {name_b:?} have the same endpoint and bucket, and equal or nested prefixes");
-            }
-            anyhow::Ok(())
-        })
-    })?;
-
-    // 3. Local directory overlap check across all LocalPlaintext and LocalEncrypted stores.
-    local_entries.iter().enumerate().try_for_each(|(idx, (name_a, resolved_a))| {
-        local_entries[idx + 1..].iter().try_for_each(|(name_b, resolved_b)| {
-            if local_paths_overlap(resolved_a, resolved_b) {
-                anyhow::bail!("the local stores {name_a:?} and {name_b:?} have equal or nested blob_dir paths, after following symlinks");
-            }
-            anyhow::Ok(())
-        })
-    })?;
-
-    Ok(())
 }
 
 fn validate_store_encryption(
@@ -805,7 +532,8 @@ fn validate_store_encryption(
             "{label}.encryption.recipients must not mix post-quantum (age1pq1...) and classical (age1...) recipients"
         );
     }
-    if raw.recipient_policy == RecipientPolicy::PqRequired && has_classical {
+    let recipient_policy = raw.recipient_policy.unwrap_or(RecipientPolicy::PqRequired);
+    if recipient_policy == RecipientPolicy::PqRequired && has_classical {
         anyhow::bail!(
             "{label}.encryption.recipients contains a classical age1... recipient, which is forbidden under recipient_policy = \"pq-required\""
         );
@@ -869,7 +597,7 @@ fn validate_store_encryption(
     let EncryptionMode::Encrypted = raw.mode;
     Ok(StoreEncryptionConfig {
         store_id: raw.store_id,
-        recipient_policy: raw.recipient_policy,
+        recipient_policy,
         active_gen: raw.active_gen,
         min_next_gen: raw.min_next_gen,
         generations,
@@ -884,7 +612,10 @@ fn largest_encrypted_file(max_blob_bytes: u64) -> Result<u64> {
     })
 }
 
-pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Result<FilesConfig> {
+pub(crate) fn resolve_raw_files(
+    raw: RawFilesConfig,
+    mode: FilesValidationMode,
+) -> Result<FilesConfig> {
     let max_blob_bytes = raw.max_blob_bytes.into_inner();
     let max_direct_upload_bytes = raw.max_direct_upload_bytes.into_inner();
     if (max_direct_upload_bytes as u64) > max_blob_bytes {
@@ -904,15 +635,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
 
     match raw.stores {
         None => {
-            let local_name = StoreName::try_new(DEFAULT_LOCAL_STORE_NAME)
-                .context("internal error: invalid default local store name")?;
-            let blob_dir = raw
-                .blob_dir
-                .map_or_else(default_blob_dir, BlobDir::into_inner);
-            stores.insert(
-                local_name,
-                StoreConfig::LocalPlaintext(LocalPlaintextConfig { blob_dir }),
-            );
+            stores.insert(local_store_name()?, StoreConfig::plaintext(raw.blob_dir));
         }
         Some(raw_stores) => {
             if raw.blob_dir.is_some() {
@@ -927,7 +650,6 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
             raw_stores.into_iter().try_for_each(|(name, raw_store)| {
                 let label = format!("files.stores.{name}");
                 raw_store.refuse_settings_of_the_other_kind(&label)?;
-                let blob_dir = raw_store.blob_dir.map(BlobDir::into_inner);
                 match (raw_store.kind, raw_store.encryption) {
                     (StoreKind::Local, None) => {
                         local_plaintext_count += 1;
@@ -936,11 +658,10 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                                 "at most one plaintext local store (type = \"local\" without [encryption]) may be configured in [files.stores]"
                             );
                         }
-                        let blob_dir = blob_dir.unwrap_or_else(default_blob_dir);
-                        stores.insert(name, StoreConfig::LocalPlaintext(LocalPlaintextConfig { blob_dir }));
+                        stores.insert(name, StoreConfig::plaintext(raw_store.blob_dir));
                     }
                     (StoreKind::Local, Some(raw_encryption)) => {
-                        let Some(blob_dir) = blob_dir else {
+                        let Some(blob_dir) = raw_store.blob_dir.map(BlobDir::into_inner) else {
                             anyhow::bail!("{label}.blob_dir is required for encrypted local stores");
                         };
                         if !blob_dir.is_absolute() {
@@ -1007,7 +728,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             provider_max_object_bytes: raw_store
                                 .provider_max_object_bytes
                                 .unwrap_or(DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES),
-                            sse: raw_store.sse.unwrap_or_default(),
+                            sse: raw_store.sse.unwrap_or(S3SseMode::None),
                             request_timeout: raw_store
                                 .request_timeout
                                 .unwrap_or(DEFAULT_S3_REQUEST_TIMEOUT),
@@ -1049,7 +770,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
     }
 
     // No two stores may have the same store_id, overlapping S3 prefixes or overlapping local folders.
-    validate_store_namespaces(&stores)?;
+    overlap::validate_store_namespaces(&stores)?;
 
     let default_store = match raw.default_store {
         Some(name) => {
@@ -1060,8 +781,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
             name
         }
         None => {
-            let local_name = StoreName::try_new(DEFAULT_LOCAL_STORE_NAME)
-                .context("internal error: invalid default local store name")?;
+            let local_name = local_store_name()?;
             if stores.contains_key(&local_name) {
                 local_name
             } else {
@@ -1111,10 +831,7 @@ mod tests {
     use myctx_test_basics::test_pq_age_recipient;
 
     use super::*;
-    use crate::fixtures::{
-        base_toml, local_enc_store_block, refused_without_the_secret, s3_store_block,
-        store_test_secrets, wrap_files_toml,
-    };
+    use crate::fixtures::{base_toml, s3_store_block, store_test_secrets};
     use crate::{Config, RuntimeSecrets, parse_toml};
 
     #[test]
@@ -1286,129 +1003,6 @@ blob_dir = "/var/lib/myctx/blobs"
         assert_eq!(aws.provider_max_chunks_per_part(), 5119);
         aws.provider_max_part_bytes = ProviderPartBytes::try_new(u64::MAX)?;
         assert_eq!(aws.provider_max_chunks_per_part(), u32::MAX);
-        Ok(())
-    }
-
-    #[test]
-    fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<()> {
-        let pq = myctx_test_basics::test_pq_age_recipient(71)?;
-        let id_a = StoreId::now_v7().to_string();
-        let id_b = StoreId::now_v7().to_string();
-
-        let two_local_toml = |dir_a: &str, id1: &str, dir_b: &str, id2: &str| {
-            wrap_files_toml(&format!(
-                "[files]\ndefault_store = \"enc_a\"\n{}\n{}",
-                local_enc_store_block("enc_a", dir_a, id1, &pq, "pq-required"),
-                local_enc_store_block("enc_b", dir_b, id2, &pq, "pq-required"),
-            ))
-        };
-
-        // 1. Duplicate store_id across LocalEncrypted + S3Encrypted rejected
-        let dup_cross = wrap_files_toml(&format!(
-            "[files]\ndefault_store = \"local_enc\"\n{}\n{}",
-            local_enc_store_block("local_enc", "/tmp/lc-dup-local", &id_a, &pq, "pq-required"),
-            s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id_a, &pq),
-        ));
-        let secrets = store_test_secrets(&["local_enc", "myb2"])?;
-        assert!(
-            Config::from_toml_and_secrets(&dup_cross, secrets)
-                .err()
-                .is_some_and(|e| e.to_string().contains("duplicate encryption.store_id"))
-        );
-
-        // 2. Duplicate store_id across two LocalEncrypted stores rejected
-        let dup_local = two_local_toml("/tmp/lc-dup-a", &id_a, "/tmp/lc-dup-b", &id_a);
-        assert!(
-            Config::from_toml_and_secrets(&dup_local, store_test_secrets(&["enc_a", "enc_b"])?)
-                .err()
-                .is_some_and(|e| e.to_string().contains("duplicate encryption.store_id"))
-        );
-
-        // 3. Lexical normalization: equal, trailing slash, .., and nested paths rejected; sibling allowed
-        [
-            ("/tmp/lc-ov-same", "/tmp/lc-ov-same/", false),
-            ("/tmp/lc-ov-dot/./x/../y", "/tmp/lc-ov-dot/y", false),
-            ("/tmp/lc-ov-parent", "/tmp/lc-ov-parent/child", false),
-            ("/tmp/lc-ov-parent/child", "/tmp/lc-ov-parent", false),
-            ("/tmp/lc-ov-sib", "/tmp/lc-ov-sib2", true),
-        ]
-        .into_iter()
-        .try_for_each(|(dir_a, dir_b, allowed)| {
-            let toml = two_local_toml(dir_a, &id_a, dir_b, &id_b);
-            let res =
-                Config::from_toml_and_secrets(&toml, store_test_secrets(&["enc_a", "enc_b"])?);
-            assert_eq!(
-                res.is_ok(),
-                allowed,
-                "unexpected overlap result for ({dir_a}, {dir_b}): {res:?}"
-            );
-            anyhow::Ok(())
-        })?;
-
-        let same = two_local_toml("/tmp/DEMO", &id_a, "/tmp/DEMO/child", &id_b);
-        let same = Config::from_toml_and_secrets(&same, store_test_secrets(&["enc_a", "enc_b"])?);
-        refused_without_the_secret(same, "equal or nested blob_dir")?;
-
-        // 4. LocalPlaintext + LocalEncrypted overlap rejected (equal & nested)
-        let cas_overlap = wrap_files_toml(&format!(
-            "[files]\ndefault_store = \"local_enc\"\n\
-         [files.stores.local]\ntype = \"local\"\nblob_dir = \"/tmp/lc-cas-root\"\n{}",
-            local_enc_store_block(
-                "local_enc",
-                "/tmp/lc-cas-root/encrypted",
-                &id_a,
-                &pq,
-                "pq-required"
-            ),
-        ));
-        assert!(
-            Config::from_toml_and_secrets(&cas_overlap, store_test_secrets(&["local_enc"])?)
-                .err()
-                .is_some_and(|e| e.to_string().contains("equal or nested blob_dir"))
-        );
-
-        // 5. Deepest-existing-ancestor canonicalization through a symlinked parent detects overlap
-        //    even when the leaf store directories do NOT exist yet (pre-`keys init`).
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            let base = tempfile::Builder::new()
-                .prefix("lc-stage1-sym-")
-                .tempdir()?;
-            let real_parent = base.path().join("real");
-            let link_parent = base.path().join("link");
-            fs::create_dir_all(&real_parent)?;
-            symlink(&real_parent, &link_parent)?;
-
-            let path_a = real_parent.join("not-created-yet");
-            let path_b = link_parent.join("not-created-yet").join("nested");
-            let toml = two_local_toml(
-                &path_a.display().to_string(),
-                &id_a,
-                &path_b.display().to_string(),
-                &id_b,
-            );
-            let res =
-                Config::from_toml_and_secrets(&toml, store_test_secrets(&["enc_a", "enc_b"])?);
-            assert!(
-                res.err()
-                    .is_some_and(|e| e.to_string().contains("equal or nested blob_dir")),
-                "symlinked ancestor overlap must be caught pre-init"
-            );
-        }
-
-        // 6. Case sensitivity helper check
-        assert!(local_paths_overlap_with_case(
-            Path::new("/Var/Lib/Blobs"),
-            Path::new("/var/lib/blobs/sub"),
-            true
-        ));
-        assert!(!local_paths_overlap_with_case(
-            Path::new("/Var/Lib/Blobs"),
-            Path::new("/var/lib/blobs/sub"),
-            false
-        ));
-
         Ok(())
     }
 

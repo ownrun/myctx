@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::ClassicalKeys;
+use myctx_blobs::options::{RecipientPolicy, S3SseMode};
 use myctx_config::{Config, RuntimeSecrets, StoreConfig};
 use myctx_types::{StoreId, StoreName};
 use rstest::rstest;
@@ -339,6 +340,21 @@ default_store = "store_a"
             "{shown}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_store_defaults_to_pq_recipients_without_s3_encryption_headers() -> Result<()> {
+    let config = s3_store_changed("recipient_policy = \"pq-required\"", "")?;
+    let store = config
+        .files
+        .s3_store(&StoreName::try_new("myb2")?)
+        .context("no store")?;
+    assert_eq!(
+        store.encryption.recipient_policy,
+        RecipientPolicy::PqRequired
+    );
+    assert_eq!(store.sse, S3SseMode::None);
     Ok(())
 }
 

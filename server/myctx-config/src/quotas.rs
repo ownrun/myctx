@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
+use myctx_types::Username;
 use serde::{Deserialize, Deserializer, Serialize};
-
-use crate::Username;
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -14,7 +13,7 @@ pub enum QuotaPeriod {
 }
 
 /// None inherits the per-user default for an override, otherwise it means unlimited.
-/// Zero prohibits growth. TOML integers are bounded by PostgreSQL BIGINT.
+/// Zero prohibits growth. TOML integers are signed 64-bit numbers.
 #[derive(Debug, Default, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct QuotaLimits {

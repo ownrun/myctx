@@ -9,15 +9,15 @@ use anyhow::{Context as _, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_blobs::options::{
     EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
-    MaintenanceOptions, RecipientPolicy, S3Connection, S3Limits, S3Location, S3SseMode,
-    S3StoreOptions, StoreOptions,
+    MaintenanceOptions, S3Connection, S3Limits, S3Location, S3StoreOptions, StoreOptions,
 };
 use myctx_blobs::{EncryptedStore, StoreRegistry};
 use myctx_types::StoreName;
 
+use crate::files::LocalEncryptedConfig;
 use crate::{
     Config, EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget,
-    FilesConfig, LocalEncryptedConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
+    FilesConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
 };
 
 /// Open all stores of the settings.
@@ -114,7 +114,7 @@ pub fn key_setup(bundle: &EncryptedStoreBootstrapConfig) -> KeySetupOptions {
                 credentials: store.credentials.clone(),
             },
         },
-        recipient_policy: recipient_policy(encryption.recipient_policy),
+        recipient_policy: encryption.recipient_policy,
         recipients: encryption.recipients.clone(),
         local_roots: bundle
             .files
@@ -164,10 +164,7 @@ pub fn s3_location(store: &S3StoreConfig) -> S3Location {
             region: store.region.clone(),
             bucket: store.bucket.clone(),
             path_style: store.path_style,
-            sse: match store.sse {
-                crate::S3SseMode::None => S3SseMode::None,
-                crate::S3SseMode::Aes256 => S3SseMode::Aes256,
-            },
+            sse: store.sse,
             request_timeout: store.request_timeout.into_inner(),
             connect_timeout: store.connect_timeout.into_inner(),
             limits: S3Limits {
@@ -184,19 +181,12 @@ pub fn s3_location(store: &S3StoreConfig) -> S3Location {
 pub fn encryption(encryption: &StoreEncryptionConfig) -> Result<EncryptionOptions> {
     Ok(EncryptionOptions {
         store_id: encryption.require_store_id()?,
-        recipient_policy: recipient_policy(encryption.recipient_policy),
+        recipient_policy: encryption.recipient_policy,
         active_gen: encryption.require_active_gen()?,
         min_next_gen: encryption.require_min_next_gen()?,
         generations: encryption.generations.clone(),
         recipients: encryption.recipients.clone(),
     })
-}
-
-fn recipient_policy(policy: crate::RecipientPolicy) -> RecipientPolicy {
-    match policy {
-        crate::RecipientPolicy::PqRequired => RecipientPolicy::PqRequired,
-        crate::RecipientPolicy::LegacyReadOnly => RecipientPolicy::LegacyReadOnly,
-    }
 }
 
 #[cfg(test)]
@@ -206,7 +196,7 @@ mod tests {
     use std::time::Duration;
 
     use myctx_age_keys::{AgeIdentities, AgeRecipient};
-    use myctx_blobs::options::PinnedGeneration;
+    use myctx_blobs::options::{PinnedGeneration, RecipientPolicy, S3SseMode};
     use myctx_test_basics::test_pq_age_recipient;
     use myctx_types::{GenerationCommitment, GenerationId, StoreId};
 
