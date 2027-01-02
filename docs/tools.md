@@ -292,7 +292,11 @@ A credit card has several secrets, and each needs this. If the password manager 
 **`delete` first answers `PERSON_REQUIRED`** with `approval_url`, `request_id` and `ends_at`. The person [sees the list there](sharing.md#mail-trash), can take mails out and clicks **Move to trash**. The same call with
 `request_id` then gets the results, until a day after the click. If the person denies it, the answer is `REQUEST_DENIED`, and for a day the assistant cannot ask about any mail of this mailbox.
 
-If one mail of a `delete` is not found or is in the trash of the mailbox already, nothing asks. If a chosen mail or the trash folder changed before the click, nothing moves, and the assistant has to ask again.
+While the mailbox is moving the chosen mails, the answer is `UNAVAILABLE`. Check later with the same `request_id`. Do not start a new move.
+
+In Gmail a mail can have several labels. Include it only once. The move affects all its labels. myctx refuses Gmail drafts, even under another label, and mails whose draft status Gmail does not report.
+
+If one mail of a `delete` is not found or is in the trash of the mailbox already, nothing asks. If a chosen mail changed or disappeared before the click, nothing moves. The person can leave that mail out and click again. If the trash folder changed, the assistant has to ask again.
 
 If the mail server does not say which folder is the archive, nothing moves, and the answer says why. For `delete` it has to name exactly one trash folder and support the IMAP command `MOVE`. If not, nothing asks. The answer is `CONNECTED_ACCOUNT_FAILED` and has the folder, sender, subject and date of
 each mail, so that the person can delete it by hand.

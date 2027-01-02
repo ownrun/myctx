@@ -125,7 +125,7 @@ pub(super) fn MailDeleteForm(
                 </div>
                 <h2><bdi>{question.agent_name.clone()}</bdi>" asks to move mail to the trash"</h2>
                 <p>"This changes the mailbox "<bdi>{account.clone()}</bdi>". Copies saved in myctx stay as they are."</p>
-                <p class="question-lasting">"Uncheck any mail you want to keep. Your mailbox may empty its trash automatically."</p>
+                <p class="question-lasting">"Uncheck any mail you want to keep. In Gmail the move affects all labels. Gmail drafts cannot be moved here. Your mailbox may empty its trash automatically."</p>
                 <div class="question-records">
                     {rows.get_value().into_iter().enumerate().map(|(index, (mail, on))| mail_row(index + 1, mail, on, busy)).collect_view()}
                 </div>

@@ -298,10 +298,10 @@ pub async fn a_move_ends_without_its_caller(env: &TestServer) -> Result<()> {
     alice
         .post_json(&button, select, StatusCode::NOT_FOUND)
         .await?;
-    assert_eq!(
-        results(&env.tool_ok(&jwt, TOOL, call.clone()).await?)?,
-        ["unknown"]
-    );
+    let running = env
+        .tool_err(&jwt, TOOL, call.clone(), "UNAVAILABLE")
+        .await?;
+    assert!(json_str(&running["error"], "message")?.contains("still moving"));
     WAITING_MOVE.1.notify_one();
     done(3).await?;
     assert_eq!(results(&env.tool_ok(&jwt, TOOL, call).await?)?, ["done"]);
@@ -551,13 +551,14 @@ pub async fn only_the_selected_mails_move_once(env: &TestServer) -> Result<()> {
         .await?;
     // One mail disappeared. It blocks the click only while it is selected.
     MAIL_GONE.store(true, Ordering::Relaxed);
-    alice
+    let stale = alice
         .post_json(
             &button,
             json!({"selected":[0,1], "seen":seen}),
             StatusCode::CONFLICT,
         )
         .await?;
+    assert!(json_str(&stale["error"], "message")?.contains("Mail 2"));
     assert!(moved_to_trash(CHANGING_MAIL_SERVER).await.is_empty());
     assert!(entries(&alice).await?.is_empty());
 
