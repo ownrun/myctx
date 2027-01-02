@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use myctx_blobs::multipart_uploads::FinishUploadOutcome;
 use myctx_database::ServiceError;
+use myctx_database::maintenance::{self, Operation};
 use myctx_database::transfers::multipart::complete::{Settled, Unpublished, settle_session};
 use myctx_database::transfers::multipart::sweep::{
     abort_stale_reservations, claim_stale_completing, expire_completing_session,
@@ -15,6 +16,7 @@ use myctx_database::transfers::multipart::{
     UploadSession, load_session_parts, note_session_aborted,
 };
 use myctx_types::{MultipartUploadStatus, UploadUuid};
+use tokio::sync::watch;
 
 use crate::FileTransfers;
 use crate::error::{TransferError, UploadError};
@@ -49,54 +51,68 @@ fn count_or_warn(upload_id: UploadUuid, saved: Result<bool, ServiceError>) -> u6
     }
 }
 
+fn stopping(stop: Option<&watch::Receiver<bool>>) -> bool {
+    stop.is_some_and(|rx| *rx.borrow() || rx.has_changed().is_err())
+}
+
 impl FileTransfers {
     /// Looks once at the uploads that nobody works on any more, and finishes them or cleans them up. One pass takes only
     /// some of those that need S3, and the next pass takes more.
     pub async fn run_sweeper_once(&self) -> anyhow::Result<MultipartSweepStats> {
+        self.sweep(None).await
+    }
+
+    async fn sweep(
+        &self,
+        stop: Option<&watch::Receiver<bool>>,
+    ) -> anyhow::Result<MultipartSweepStats> {
+        let pass = self.sweep_claimed(stop);
         Ok(self
             .pools
             .maintenance()
-            .try_run(myctx_database::maintenance::Operation::Expiry, async {
-                Ok(Box::pin(self.sweep_claimed()).await?)
-            })
+            .try_run(Operation::Expiry, Box::pin(pass))
             .await?
             .unwrap_or_default())
     }
 
-    async fn sweep_claimed(&self) -> Result<MultipartSweepStats, ServiceError> {
-        let mut stats = MultipartSweepStats {
-            // 1. Stale `initializing` (> 15m): no s3_upload_id stored -> `aborted`, clear encrypted_dek.
-            initializing_aborted: abort_stale_reservations(&self.pools).await?,
-            // 2. Expired `open` (`expires_at < now()`): `open -> abort_requested`, clearing nullable lease columns.
-            open_expired: expire_open_sessions(&self.pools).await?,
-            ..Default::default()
-        };
-
-        // 3. Stalled `completing` (> 15m): reconcile via CompleteMultipartUpload + authenticated 160B footer.
-        //    One that is still uncertain and has expired -> `abort_requested`.
-        self.sweep_stale_completing_sessions(&mut stats).await?;
-
-        // 4. `object_committed` (stalled > 15m OR expired): reconcile under shared advisory lock.
-        self.sweep_object_committed_sessions(&mut stats).await?;
-
-        // 5. `abort_requested`: abort S3 MPU, verify `check_file_published == false` under
-        //    advisory lock before deleting any possibly-assembled S3 object, preserve
-        //    `abort_requested` on transient failure, and only then mark `aborted` (DEK = NULL).
-        self.sweep_abort_requested_sessions(&mut stats).await?;
-
-        // 6. Terminal pruning: delete `published` and `aborted` rows older than 7 days.
-        stats.terminal_pruned = prune_ended_sessions(&self.pools).await?;
-
+    async fn sweep_claimed(
+        &self,
+        stop: Option<&watch::Receiver<bool>>,
+    ) -> anyhow::Result<MultipartSweepStats> {
+        let mut stats = MultipartSweepStats::default();
+        // Let each started transaction or store request settle before releasing the claim.
+        if !stopping(stop) {
+            stats.initializing_aborted = abort_stale_reservations(&self.pools).await?;
+        }
+        if !stopping(stop) {
+            stats.open_expired = expire_open_sessions(&self.pools).await?;
+        }
+        if !stopping(stop) {
+            self.sweep_stale_completing_sessions(&mut stats, stop).await?;
+        }
+        if !stopping(stop) {
+            self.sweep_object_committed_sessions(&mut stats, stop).await?;
+        }
+        if !stopping(stop) {
+            self.sweep_abort_requested_sessions(&mut stats, stop).await?;
+        }
+        if !stopping(stop) {
+            stats.terminal_pruned = prune_ended_sessions(&self.pools).await?;
+        }
         Ok(stats)
     }
 
     async fn sweep_stale_completing_sessions(
         &self,
         stats: &mut MultipartSweepStats,
+        stop: Option<&watch::Receiver<bool>>,
     ) -> Result<(), ServiceError> {
         let sessions = find_stale_completing(&self.pools, SWEEPER_BATCH_LIMIT).await?;
 
         for session in sessions {
+            if stopping(stop) {
+                break;
+            }
             self.reconcile_single_completing_session(&session, stats)
                 .await;
         }
@@ -186,10 +202,14 @@ impl FileTransfers {
     async fn sweep_object_committed_sessions(
         &self,
         stats: &mut MultipartSweepStats,
+        stop: Option<&watch::Receiver<bool>>,
     ) -> Result<(), ServiceError> {
         let sessions = find_stale_committed(&self.pools, SWEEPER_BATCH_LIMIT).await?;
 
         for session in sessions {
+            if stopping(stop) {
+                break;
+            }
             // `abort_requested` is durable BEFORE any destructive S3 `DeleteObject`, fencing out late
             // publishers. An active one stays for a retry of the client.
             match settle_session(&self.pools, &session, Unpublished::RequestAbortIfExpired).await {
@@ -218,12 +238,17 @@ impl FileTransfers {
     async fn sweep_abort_requested_sessions(
         &self,
         stats: &mut MultipartSweepStats,
-    ) -> Result<(), ServiceError> {
+        stop: Option<&watch::Receiver<bool>>,
+    ) -> anyhow::Result<()> {
         let sessions = find_abort_requested(&self.pools, SWEEPER_BATCH_LIMIT).await?;
 
         for session in sessions {
+            if stopping(stop) {
+                break;
+            }
             // One that cannot be cleaned up now goes to the end of the line.
             if let Err(err) = postpone_abort(&self.pools, session.id).await {
+                maintenance::check().await?;
                 tracing::warn!(
                     upload_id = %session.id,
                     error = %format!("{:#}", anyhow::Error::from(err)),
@@ -232,8 +257,8 @@ impl FileTransfers {
                 stats.abort_requested_deferred += 1;
                 continue;
             }
-            self.cleanup_single_abort_requested_session(&session, stats)
-                .await;
+            self.cleanup_single_abort_requested_session(&session, stats, stop)
+                .await?;
         }
         Ok(())
     }
@@ -242,7 +267,8 @@ impl FileTransfers {
         &self,
         session: &UploadSession,
         stats: &mut MultipartSweepStats,
-    ) {
+        stop: Option<&watch::Receiver<bool>>,
+    ) -> anyhow::Result<()> {
         let Some(upload_store) = self.multipart_upload_store(&session.store_name) else {
             tracing::warn!(
                 upload_id = %session.id,
@@ -250,7 +276,7 @@ impl FileTransfers {
                 "sweeper deferring abort_requested session because store is not configured"
             );
             stats.abort_requested_deferred += 1;
-            return;
+            return Ok(());
         };
 
         match settle_session(&self.pools, session, Unpublished::Keep).await {
@@ -263,17 +289,20 @@ impl FileTransfers {
                 ..
             })) => {
                 stats.object_committed_published += 1;
-                return;
+                return Ok(());
             }
             _ => {
                 stats.abort_requested_deferred += 1;
-                return;
+                return Ok(());
             }
         }
-        if let Err(err) = crate::gc::recorded(
+        if stopping(stop) {
+            return Ok(());
+        }
+        crate::gc::recorded(
             &session.store_name,
             Some(session.upload.store_id),
-            None,
+            stop,
             async {
                 // Step 5a: Abort multipart upload if an s3_upload_id exists (tolerates NoSuchUpload).
                 if let Some(ref s3_upload_id) = session.upload.s3_upload_id
@@ -287,12 +316,16 @@ impl FileTransfers {
                         "sweeper AbortMultipartUpload failed; preserving abort_requested"
                     );
                     stats.abort_requested_deferred += 1;
-                    return;
+                    // Only a definite refusal lets this pass proceed to the next upload.
+                    return maintenance::check().await;
                 }
 
                 // Step 5b: If all parts were sent, S3 may have joined them. So check under the lock of the upload that it is still
                 // `abort_requested` and that nobody published the file, BEFORE the object is deleted.
                 if session.all_parts_sent() {
+                    if stopping(stop) {
+                        return Ok(());
+                    }
                     let settled = settle_session(&self.pools, session, Unpublished::Keep).await;
                     match settled {
                         Ok(Some(Settled {
@@ -310,7 +343,7 @@ impl FileTransfers {
                                     "sweeper DeleteObject failed; preserving abort_requested"
                                 );
                                 stats.abort_requested_deferred += 1;
-                                return;
+                                return maintenance::check().await;
                             }
                         }
                         Ok(Some(Settled {
@@ -319,9 +352,9 @@ impl FileTransfers {
                         })) => {
                             // The file is published, so its object in S3 must stay.
                             stats.object_committed_published += 1;
-                            return;
+                            return Ok(());
                         }
-                        Ok(_) => return,
+                        Ok(_) => return Ok(()),
                         Err(err) => {
                             tracing::warn!(
                                 upload_id = %session.id,
@@ -329,7 +362,7 @@ impl FileTransfers {
                                 "sweeper check_file_published failed; preserving abort_requested"
                             );
                             stats.abort_requested_deferred += 1;
-                            return;
+                            return Ok(());
                         }
                     }
                 }
@@ -346,27 +379,24 @@ impl FileTransfers {
                         stats.abort_requested_deferred += 1;
                     }
                 }
+                Ok(())
             },
         )
-        .await
-        {
-            tracing::error!(error=%err,"could not record upload cleanup");
-        }
+        .await?
     }
 
-    /// Call `run_sweeper_once` on `interval`
-    /// until `shutdown_rx` signals `true`).
+    /// Finish the current request on shutdown, without starting another upload.
     pub async fn run_background_sweeper(
         self: Arc<Self>,
         interval: Duration,
-        mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+        mut shutdown_rx: watch::Receiver<bool>,
     ) {
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
+        while !stopping(Some(&shutdown_rx)) {
             tokio::select! {
                 _ = ticker.tick() => {
-                    match self.run_sweeper_once().await {
+                    match self.sweep(Some(&shutdown_rx)).await {
                         Ok(stats) if stats != MultipartSweepStats::default() => {
                             tracing::info!(?stats, "multipart upload sweeper pass completed");
                         }

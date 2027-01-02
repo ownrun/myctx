@@ -40,6 +40,7 @@ use serde_json::{Value, json};
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::instrument::WithSubscriber as _;
 use tracing::subscriber::NoSubscriber;
@@ -472,6 +473,8 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::link_expiry(link_expiry)]
 #[case::lease_recovery(lease_recovery)]
 #[case::cleanup_keeps_published_contents(cleanup_keeps_published_contents)]
+#[case::shutdown_during_an_abort(shutdown_during_an_abort)]
+#[case::one_lost_answer_stops_the_sweep(one_lost_answer_stops_the_sweep)]
 #[case::unreadable_uploads_do_not_stop_the_sweeper(unreadable_uploads_do_not_stop_the_sweeper)]
 #[case::approved_replacement(approved_replacement)]
 #[case::limits_of_a_person(limits_of_a_person)]
@@ -2987,6 +2990,86 @@ async fn cleanup_keeps_published_contents(env: &TestServer, fixture: UploadFixtu
         assert!(!object(late).await?);
     }
     owner.close().await;
+    Ok(())
+}
+
+/// Each upload sent its last part, so cleaning it up can require two requests.
+async fn prepare_aborts(env: &TestServer, fixture: &UploadFixture) -> Result<()> {
+    let alice = Console {
+        env,
+        base_url: &fixture.srv.base_url,
+        cookie: &fixture.alice_cookie,
+        csrf: &fixture.alice_csrf,
+    };
+    for seed in 0..2 {
+        let contents = make_pdf_payload(MIB, seed);
+        let id = alice.send_parts(json!({}), &contents).await?;
+        sqlx::query("UPDATE mcp.blob_uploads SET status = 'abort_requested' WHERE id = $1")
+            .bind(id)
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+    }
+    fixture.mock_s3.reset_request_count();
+    Ok(())
+}
+
+async fn shutdown_during_an_abort(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    prepare_aborts(env, &fixture).await?;
+    let (stop, receiver) = watch::channel(false);
+    let signal = stop.clone();
+    fixture.mock_s3.before_next_answer(move || {
+        signal.send_replace(true);
+    });
+    let transfers = &fixture.srv.transfers;
+    let worker = transfers
+        .clone()
+        .run_background_sweeper(Duration::from_secs(3600), receiver);
+    tokio::time::timeout(Duration::from_secs(30), worker).await?;
+    assert!(*stop.borrow());
+    assert_eq!(fixture.mock_s3.request_count(), 1);
+    // The first request was acknowledged, but neither its follow-up deletion nor the next abort ran.
+    let released: bool = sqlx::query_scalar(
+        "SELECT ticket IS NULL AND request_id IS NULL FROM mcp.maintenance",
+    )
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert!(released);
+    let next = transfers.run_sweeper_once().await?;
+    assert_eq!(next.abort_requested_finalized, 2);
+    Ok(())
+}
+
+async fn one_lost_answer_stops_the_sweep(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    prepare_aborts(env, &fixture).await?;
+    fixture.mock_s3.inject_next_error(
+        StatusCode::BAD_GATEWAY,
+        "",
+        "the proxy lost the answer",
+    );
+    let _second = tracing::Dispatch::new(NoSubscriber::new());
+    let (logs, writer) = std::io::pipe()?;
+    let logged = tokio::task::spawn_blocking(move || std::io::read_to_string(logs));
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Arc::new(writer))
+        .finish();
+    let result = fixture
+        .srv
+        .transfers
+        .run_sweeper_once()
+        .with_subscriber(subscriber)
+        .await;
+    let logged = logged.await??;
+    assert!(result.is_err(), "{result:?}");
+    assert!(logged.contains("sweeper AbortMultipartUpload failed"), "{logged}");
+    assert!(!logged.contains("sweeper could not postpone"), "{logged}");
+    assert_eq!(fixture.mock_s3.request_count(), 1);
+    let pending: bool = sqlx::query_scalar(
+        "SELECT request_id IS NOT NULL AND targets IS NOT NULL FROM mcp.maintenance",
+    )
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert!(pending);
     Ok(())
 }
 
