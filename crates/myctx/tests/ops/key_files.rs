@@ -82,9 +82,9 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
         &before,
         &[],
         &[&init[..], &["--identity", &old]].concat(),
-        ["--identity", &old],
+        ["--identity", "0644"],
     )?;
-    assert!(said.contains("0644") && said.contains("0600"), "{said}");
+    assert!(!said.contains(&old) && said.contains("0600"), "{said}");
     let said = refused(&before, &[(STORE_KEYS, &old)], &init, [STORE_KEYS, "0644"])?;
     assert!(!said.contains(&old), "{said}");
     // An invalid key names the variable that was used, and its file, but no other variable.
@@ -162,13 +162,13 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
         &config,
         &lost,
         &rewrap(missing, &new),
-        ["--identity", missing],
+        ["--identity", "No such file"],
     )?;
     refused(
         &config,
         &lost,
         &rewrap(&old, missing),
-        ["--verify-identity", missing],
+        ["--verify-identity", "No such file"],
     )?;
     let said = myctx(false, &config, &lost, &rewrap(&old, &old))?;
     assert!(said.contains("--verify-identity check failed"), "{said}");
@@ -202,7 +202,7 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
         &config,
         &[],
         &recover_with(invalid),
-        ["--identity", invalid],
+        ["--identity", "is not a private age key"],
     )?;
     assert!(!said.contains("DEMO"), "{said}");
     refused(&config, &[], &recover, [STORE_KEYS, "--identity"])?;
@@ -246,6 +246,11 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
         &offline_with(&other_key),
         ["commitment mismatch", "gen-1.age"],
     )?;
+    let mut pasted = offline_with(commitment);
+    pasted[2] = "DEMO-key";
+    let why = ["generation key file", "No such file"];
+    let said = refused("", &[], &pasted, why)?;
+    assert!(!said.contains("DEMO"), "{said}");
     assert!(!output.exists());
     done("", &[], &offline_with(commitment))?;
     assert_eq!(fs::read(&output)?, b"DEMO");
