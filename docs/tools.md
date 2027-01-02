@@ -210,6 +210,7 @@ All pieces refer to the text before the save. They cannot overlap. Copy the spac
 The server also recognizes special spaces as spaces, separate accents as part of a letter, and pieces copied without soft hyphens or zero-width spaces.
 A missing or ambiguous piece gives `INVALID_INPUT`. Send a longer piece if it occurs twice. On `VERSION_CONFLICT`, read the record again.
 As in every save, invisible characters without a use are taken out of the whole text.
+Those with a use stay next to a replaced piece, such as a word break in Thai.
 A change makes one version. A refusal saves none of the changes, including other fields. An approved read [still counts](permissions.md#audit-logs).
 
 **Rights:** `context:write`. For a file, `vault:write` is enough.

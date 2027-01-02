@@ -1,4 +1,5 @@
 //! Replace pieces of a text that an assistant has copied from it.
+use std::iter;
 use std::ops::Range;
 
 use myctx_types::{RecordText, RecordTextError};
@@ -10,6 +11,9 @@ use crate::{ErrorCode, ServiceError};
 
 /// The most in one call, because each one searches the whole text while the record is locked.
 const MAX_TEXT_REPLACEMENTS: usize = 50;
+
+/// More places than this are refused as not unique, because a long piece that overlaps itself could take minutes.
+const MAX_PLACES: usize = 100;
 
 /// `old` must occur exactly once in the current text.
 #[derive(Debug)]
@@ -166,32 +170,49 @@ fn find_once<'a>(
     };
     let (old, new) = (old.as_ref().expose(), new.as_ref().expose());
     let piece = Readable::new(old);
-    let start = readable
-        .text
-        .find(piece.text.as_str())
-        .ok_or_else(missing)?;
+    let next_from = |from: usize| {
+        let at = readable.text[from..].find(piece.text.as_str())?;
+        Some(from + at)
+    };
     // From the next character on, so that an overlapping match counts too.
     let first = piece.text.chars().next().map_or(0, char::len_utf8);
-    if readable.text[start + first..].contains(piece.text.as_str()) {
-        return Err(refuse(
-            "is in the current text more than once. Send a longer piece that is there only once.",
-        ));
-    }
+    let mut places = iter::successors(next_from(0), |at| next_from(at + first));
+    // A place that splits a letter is none, such as an `e` in front of a separate accent.
+    let whole: Vec<usize> = places
+        .by_ref()
+        .take(MAX_PLACES)
+        .filter(|&start| {
+            !(start > 0 && piece.text.starts_with(continues_letter)
+                || readable.text[start + piece.text.len()..].starts_with(continues_letter))
+        })
+        .take(2)
+        .collect();
+    let start = match (whole.as_slice(), places.next()) {
+        ([], None) => return Err(missing()),
+        (&[start], None) => start,
+        _ => {
+            return Err(refuse(
+                "is in the current text more than once. Send a longer piece that is there only once.",
+            ));
+        }
+    };
     let found = start..start + piece.text.len();
-    // Do not split a letter at either end, even if it was already normalized and has no entry in `changed`.
-    if (start > 0 && piece.text.starts_with(continues_letter))
-        || readable.text[found.end..].starts_with(continues_letter)
-    {
-        return Err(missing());
-    }
     let (differs, new) = without_common_ends(old, new);
     let found_at = |at: usize| start + Readable::new(&old[..at]).text.len();
     let mut place = readable
         .original(found_at(differs.start)..found_at(differs.end))
         .ok_or_else(missing)?;
     // What the assistant did not send after its last letter stays there, such as the end of a Thai word.
-    if differs.end > 0 && !old[..differs.end].ends_with(is_left_out) {
-        place.end = original[..place.end].trim_end_matches(is_left_out).len();
+    if differs.end > 0 {
+        let after = |text: &str| text.trim_end_matches(is_left_out).len();
+        let (sent, there) = (&old[..differs.end], &original[..place.end]);
+        let (sent, there) = (&sent[after(sent)..], after(there)..place.end);
+        let taken = if original[there.clone()].starts_with(sent) {
+            sent.len()
+        } else {
+            0
+        };
+        place.end = there.start + taken;
         place.start = place.start.min(place.end);
     }
     Ok(Edit {
@@ -436,6 +457,26 @@ mod tests {
         "\u{e01}\u{e04}",
         "\u{e01}\u{e04}\u{200b}\u{e02}"
     )]
+    #[case::only_the_first_of_two_sent(
+        "\u{e01}\u{ad}\u{200b}\u{e02}",
+        "\u{e01}\u{ad}",
+        "\u{e04}",
+        "\u{e04}\u{200b}\u{e02}"
+    )]
+    #[case::both_sent(
+        "\u{e01}\u{ad}\u{200b}\u{e02}",
+        "\u{e01}\u{ad}\u{200b}",
+        "\u{e04}",
+        "\u{e04}\u{e02}"
+    )]
+    #[case::another_one_sent(
+        "\u{e01}\u{200b}\u{e02}",
+        "\u{e01}\u{ad}",
+        "\u{e04}",
+        "\u{e04}\u{200b}\u{e02}"
+    )]
+    #[case::not_a_letter_with_an_accent("q\u{301} q", "q", "r", "q\u{301} r")]
+    #[case::not_the_accented_one_after_it("q q\u{301}", "q", "r", "r q\u{301}")]
     #[case::before_a_thai_word(
         "\u{e01}\u{200b}\u{e02}",
         "\u{e02}",
@@ -556,6 +597,35 @@ mod tests {
         Ok(())
     }
 
+    #[rstest]
+    #[case::short("q".to_owned())]
+    #[case::overlapping(format!("{}q", "q\u{301}".repeat(100_000)))]
+    fn too_many_places_are_refused_soon(#[case] old: String) {
+        // Each place splits a letter, except the last one.
+        let text = format!("{}q", "q\u{301}".repeat(200_000));
+        let refused =
+            replace(&text, &[(&old, "r")]).map_err(|err| err.public_message().into_owned());
+        assert!(refused.is_err_and(|message| message.contains("more than once")));
+    }
+
+    #[test]
+    fn a_long_text_is_cleaned_after_an_edit() -> anyhow::Result<()> {
+        const LINES: usize = 200_000;
+        let text = format!(
+            "{}| Tea | 2 |\n",
+            "| Bro\u{ad}t | \u{a0}3 |\n".repeat(LINES)
+        );
+        let clean = "| Brot | \u{a0}3 |\n".repeat(LINES);
+        let changed = replace_pieces(&text.parse()?, &pieces(&[("| Tea | 2 |", "| Tea | 4 |")])?)?;
+        assert!(changed.as_ref().expose() == format!("{clean}| Tea | 4 |\n"));
+        let hidden = replace_pieces(
+            &text.parse()?,
+            &pieces(&[("| Tea | 2 |", "| Tea\u{202e} |")])?,
+        );
+        assert!(hidden.is_err_and(|err| err.public_message().contains("`new_text` of edit 1")));
+        Ok(())
+    }
+
     #[test]
     fn edits_next_to_each_other_stay_apart() -> anyhow::Result<()> {
         let edits = [("a b", "a b!"), ("c", "C")];
@@ -603,7 +673,6 @@ mod tests {
         let replaced = texts
             .map(|text| {
                 let readable = Readable::new(&text);
-                // Also inside a letter, before its accent.
                 let ends = || {
                     let characters = readable.text.char_indices();
                     characters.map(|(at, character)| at + character.len_utf8())
@@ -614,6 +683,12 @@ mod tests {
                         .map(move |end| start..end)
                 });
                 pieces
+                    // A part of a letter is no place of its own, so the same piece can be found elsewhere.
+                    .filter(|piece| {
+                        !(piece.start > 0
+                            && readable.text[piece.start..].starts_with(continues_letter)
+                            || readable.text[piece.end..].starts_with(continues_letter))
+                    })
                     .filter(|piece| {
                         let old = &readable.text[piece.clone()];
                         ["", "x", "a", "a \u{e9}", " 家a", "[a]"].iter().all(|new| {
