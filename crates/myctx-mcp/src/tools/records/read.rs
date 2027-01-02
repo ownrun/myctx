@@ -1,13 +1,12 @@
 use myctx_database::access::MemberOrder;
-use myctx_database::records::approved::open_approved;
 use myctx_database::records::documents as documents_domain;
 use myctx_database::records::documents::links::DocumentLinkDetailRow;
 use myctx_database::records::documents::{
-    DocumentLookup, GetDocumentParams, VersionOrigin, history,
+    DocumentLookup, FoundRecord, GetDocumentParams, VersionOrigin, history,
 };
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use myctx_transfers::text::{NoText, OfLargeText, TextToShow, text_to_show};
-use myctx_types::{AuthScope, ExternalKey, FileStorageKind, RecordKind, SpaceName, TextOf};
+use myctx_types::{AuthScope, ExternalKey, FileStorageKind, SpaceName, TextOf};
 use rmcp::model::CallToolResult;
 
 use crate::schema::parse_opt_uuid;
@@ -87,7 +86,7 @@ pub(crate) async fn get_record(
 
     let caller = &auth.caller;
 
-    let mut rec = documents_domain::get_document_detail(
+    let found = documents_domain::open_for_assistant(
         &deps.database,
         caller,
         GetDocumentParams {
@@ -98,29 +97,26 @@ pub(crate) async fn get_record(
             member_order: MemberOrder::UsernameAsc,
             include_links: sees_context,
         },
+        input.file_as.is_some(),
     )
     .await?;
-    if input.file_as.is_some() && rec.kind == RecordKind::Document {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "`file_as` is only for a file, and this is a document. Omit it.",
-        ));
-    }
-    if rec.text.is_none() {
-        let caller = auth.caller.with_reason("Read an approved record");
-        let approved = open_approved(&deps.database, &caller, rec.id, requested_version).await?;
-        if let Some(approved) = approved {
-            rec.show_approved(approved, page.clone(), requested_version.is_some());
+    let (mut rec, mut shown_text) = match found {
+        FoundRecord::Open { record, text } => (record, Some(text)),
+        FoundRecord::NeedsApproval(record) => (record, None),
+        FoundRecord::IsDocument => {
+            return Err(ServiceError::tool(
+                ErrorCode::InvalidInput,
+                "`file_as` is only for a file, and this is a document. Omit it.",
+            ));
         }
-    }
+    };
 
-    // Without an approval, both the contents and the text are missing.
     let file = rec.file.take().and_then(|file| file.contents);
     let mut text_of = None;
     let mut text_skipped_reason = None;
     let mut next_step = None;
     let (mut download, mut picture) = (None, None);
-    if let (Some(file), Some(text)) = (&file, &mut rec.text) {
+    if let (Some(file), Some(text)) = (&file, &mut shown_text) {
         let shown = text_to_show(
             &deps.transfers,
             caller,
@@ -200,8 +196,7 @@ pub(crate) async fn get_record(
         })
         .collect();
 
-    let (version, text) = rec
-        .text
+    let (version, text) = shown_text
         .map(|text| {
             // A file without `text_of` shows nothing. A document has only one text, and no reason.
             let missing = text_of.is_none() && text_skipped_reason.is_some();
