@@ -312,14 +312,9 @@ async fn post_api_archive_circle(
     let reason = parse_optional_reason_body(&body, "Archived circle from web console")?;
     let name = normalize_circle_name(&raw_name)?;
     let caller = session.caller().with_reason(reason);
-    let circle = circles_domain::set_circle_archived(
-        &state.database,
-        &caller,
-        name,
-        true,
-        CONSOLE_CIRCLE_DETAIL,
-    )
-    .await?;
+    let circle =
+        circles_domain::archive_circle(&state.database, &caller, name, CONSOLE_CIRCLE_DETAIL)
+            .await?;
     Ok(api_json(
         StatusCode::OK,
         &CircleEnvelope {
