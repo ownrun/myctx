@@ -7,10 +7,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateApprovalLinkInput {
-    /// 1..=20 together with `edit_ids`.
     pub read_ids: Option<Vec<String>>,
     pub edit_ids: Option<Vec<String>>,
-    /// Why, shown to the person.
+    /// Shown to the person.
     pub reason: String,
 }
 

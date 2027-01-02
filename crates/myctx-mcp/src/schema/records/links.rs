@@ -26,9 +26,9 @@ pub(crate) struct ManageRecordLinksInput {
     pub action: ManageRecordLinksAction,
     pub from_id: String,
     pub to_id: String,
-    /// `attachment` (from a document to a file), `part_of`, `evidence_for`, `supersedes`, `related_to`.
+    /// attachment (document to file), part_of, evidence_for, supersedes, related_to.
     pub relation: String,
-    /// Readable by all who see the link.
+    /// Visible with the link.
     pub note: Option<String>,
     pub reason: String,
 }

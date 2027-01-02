@@ -37,15 +37,15 @@ impl SearchPlace {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SearchInput {
-    /// Omit for the newest.
+    /// Omit for newest.
     pub query: Option<String>,
     #[serde(rename = "in")]
     pub places: Option<Vec<SearchPlace>>,
-    /// Only this connected account, without `in`.
+    /// One account. Omit `in`.
     pub account_id: Option<String>,
     /// One group's `next_cursor`. Keep inputs.
     pub cursor: Option<String>,
-    /// For `myctx` and for each account, 1..=30 (default 10).
+    /// 1..=30 per account and myctx. Default 10.
     pub limit: Option<u32>,
     pub from: Option<String>,
     /// `YYYY-MM-DD`, inclusive.
@@ -53,25 +53,25 @@ pub(crate) struct SearchInput {
     /// Exclusive.
     pub before: Option<String>,
     pub folder: Option<String>,
-    /// Of the copy in myctx.
+    /// Copy in myctx.
     pub status: Option<ConnectedAccountStatusFilter>,
     pub kind: Option<RecordKind>,
     pub space: Option<String>,
     /// This prefix and below.
     pub prefix: Option<String>,
-    /// All of them.
+    /// Match all.
     pub tags: Option<Vec<String>>,
     /// Default exclude.
     pub archived: Option<ArchivedFilter>,
-    /// 1..=3650. Also what has ended, except travel.
+    /// 1..=3650. Includes overdue except travel.
     pub expiring_within_days: Option<i32>,
-    /// Leaves out files that need approval.
+    /// Excludes files needing approval.
     pub file_type: Option<FileKind>,
     /// Files on this document.
     pub document_id: Option<String>,
-    /// Files on any document (true) or on none that you can find.
+    /// True on a visible document, false on none.
     pub attached: Option<bool>,
-    /// Person or circle: what they can open. Your own name: what others share with you. Only in `myctx`, with `limit`, `cursor`, `archived`.
+    /// What a person or circle can open. Your name finds shares to you. Only myctx with limit, cursor, archived.
     pub shared_with: Option<String>,
 }
 

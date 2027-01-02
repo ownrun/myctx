@@ -18,7 +18,7 @@ pub(crate) const MAX_GET_TEXT_CHARS: u32 = 40_000;
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GetRecordInput {
-    /// Pass `id`, or `space` + `external_key`.
+    /// Or `space` + `external_key`.
     pub id: Option<String>,
     pub space: Option<String>,
     pub external_key: Option<String>,
@@ -28,7 +28,7 @@ pub(crate) struct GetRecordInput {
     pub text_offset: Option<u32>,
     /// 200..=40000 (default 12000).
     pub max_text_chars: Option<u32>,
-    /// `image`: see a JPEG, PNG, GIF or WebP file. `download`: get links to a file.
+    /// View JPEG, PNG, GIF or WebP, or get download links.
     pub file_as: Option<FileAs>,
     pub include_versions: Option<bool>,
 }
