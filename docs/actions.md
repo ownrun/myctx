@@ -70,7 +70,7 @@ What confirms an action depends on what can go wrong:
 
 | Action | Console | Assistant: ordinary | Assistant: sensitive | MCP | Server |
 | --- | --- | --- | --- | --- | --- |
-| Create a document | [New](using.md#save-a-note) in All records | At once | At once | `save_record` | `POST /api/content/records` |
+| Create a document | [New](using.md#write-in-console) in All records | At once | At once | `save_record` | `POST /api/content/records` |
 | Change text, title, tags, dates, prefix, `external_key`, or search aliases, which only ordinary records have | At once | At once | Approval | `save_record` | `PATCH /api/content/records/{id}` |
 | Upload or replace a file | At once. Dialog to replace one | At once. With a link, the person chooses the file | Approval to replace one, or to add one to a sensitive document | `upload_file` | `POST /api/content/files`, `POST /api/content/files/multipart/init`, `PUT /api/content/files/multipart/{upload_id}/parts/{part_number}`, `GET /api/content/files/multipart/{upload_id}/status`, `POST /api/content/files/multipart/{upload_id}/complete`, `DELETE /api/content/files/multipart/{upload_id}` |
 | Link two documents, or attach a file | At once | At once | Approval | `manage_record_links: link` | `POST /api/content/records/{id}/links` |
