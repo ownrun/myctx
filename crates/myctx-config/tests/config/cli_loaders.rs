@@ -1,13 +1,12 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::Context;
-use myctx_age_keys::new_identity;
+use myctx_age_keys::{AgeIdentities, AgeRecipient, new_identity};
 use myctx_config::{Config, EncryptedStoreCliTarget, RuntimeSecrets};
 use myctx_types::{StoreId, StoreName};
 
 use crate::fixtures::{
-    base_toml, local_enc_store_block, public_keys, s3_store_block, secret_file, store_test_secrets,
+    base_toml, local_enc_store_block, s3_store_block, secret_file, store_test_secrets,
     wrap_files_toml,
 };
 
@@ -63,10 +62,7 @@ recipients = ["{pq}"]
     assert!(boot.target.encryption().store_id.is_none());
 
     // Strict CLI loader rejects pre-init config
-    assert!(
-        Config::from_toml_for_encrypted_cli_with_env(&pre_init_toml, &store_name, true, |_| None)
-            .is_err()
-    );
+    assert!(Config::from_toml_for_encrypted_cli(&pre_init_toml, &store_name, true).is_err());
     Ok(())
 }
 
@@ -108,16 +104,20 @@ fn blob_commands_check_the_whole_config_but_files_only_commands_do_not() -> anyh
     [false, true]
         .into_iter()
         .try_for_each(|require_identities| {
-            let error =
-                Config::from_toml_for_blobs_cli_with_env(&toml, require_identities, |_| None)
-                    .err()
-                    .context("the command accepted an upload larger than a request")?;
+            let error = Config::from_toml_for_blobs_cli(&toml, require_identities)
+                .err()
+                .context("the command accepted an upload larger than a request")?;
             assert_eq!(format!("{error:#}"), reason);
             anyhow::Ok(())
         })?;
     let files = Config::from_toml_files_only(&toml)?;
     assert_eq!(files.max_direct_upload_bytes.into_inner(), 3_000_000);
     Ok(())
+}
+
+/// The public keys tell which private ones were loaded.
+fn public_keys(identities: Option<&AgeIdentities>) -> anyhow::Result<Vec<AgeRecipient>> {
+    Ok(identities.context("no private keys")?.recipients()?)
 }
 
 #[test]
@@ -135,50 +135,41 @@ fn each_command_loads_only_the_private_keys_that_it_needs() -> anyhow::Result<()
     let shared_id = secret_file(&dir, "shared_id", shared_private.as_ref().expose())?;
     let missing_id = dir.path().join("missing_id");
     let missing_id = missing_id.to_str().context("path")?;
-    let env_map: HashMap<&str, &str> = HashMap::from([
-        // Per-store identity for local_enc overrides shared MYCTX_BLOBS_IDENTITIES
-        ("MYCTX_STORE_LOCAL_ENC_IDENTITIES_FILE", local_id.as_str()),
-        ("MYCTX_BLOBS_IDENTITIES_FILE", shared_id.as_str()),
-    ]);
-    let lookup = |k: &str| env_map.get(k).map(|v| (*v).to_string());
 
-    // Full TOML with 1 LocalEncrypted + 1 S3Encrypted
-    let strict_toml = wrap_files_toml(&format!(
-        "[files]\ndefault_store = \"local_enc\"\n{}\n{}",
-        local_enc_store_block(
-            "local_enc",
-            "/tmp/lc-cli-enc",
-            &id_local,
-            &pq,
-            "pq-required"
-        ),
-        s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id_s3, &pq),
-    ));
-
-    // Every read of a file with identities fails.
-    let missing = |k: &str| match k {
-        "MYCTX_STORE_LOCAL_ENC_IDENTITIES_FILE" | "MYCTX_BLOBS_IDENTITIES_FILE" => {
-            Some(missing_id.to_owned())
-        }
-        _ => lookup(k),
+    let local = local_enc_store_block(
+        "local_enc",
+        "/tmp/lc-cli-enc",
+        &id_local,
+        local_public.as_str(),
+        "pq-required",
+    );
+    let remote = s3_store_block(
+        "myb2",
+        "https://s3.example.com",
+        "bkt",
+        "prod",
+        &id_s3,
+        shared_public.as_str(),
+    );
+    let settings = |local_key: &str, remote_key: &str| {
+        wrap_files_toml(&format!(
+            "[files]\ndefault_store = 'local_enc'\n{local}\n{local_key}\n{remote}\n{remote_key}"
+        ))
     };
-
-    // blobs CLI with require_identities=false (gc-blobs) succeeds without reading any identity files
-    let gc_cfg = Config::from_toml_for_blobs_cli_with_env(&strict_toml, false, missing)?;
+    let file = |path: &str| format!("store_key = {{ file = '{path}' }}");
+    let strict_toml = settings(&file(&local_id), &file(&shared_id));
+    let missing = settings(&file(missing_id), &file(&shared_id));
+    let gc_cfg = Config::from_toml_for_blobs_cli(&missing, false)?;
     assert!(gc_cfg.secrets.store_identities(&local_enc).is_none());
     assert!(gc_cfg.secrets.store_identities(&myb2).is_none());
 
-    let missing_keys = Config::from_toml_for_blobs_cli_with_env(&strict_toml, true, |_| None)
+    let unset = settings("", &file(&shared_id));
+    let error = Config::from_toml_for_blobs_cli(&unset, true)
         .err()
         .context("verification accepted a missing identity")?;
-    let reason = format!("{missing_keys:#}");
-    assert!(
-        reason.contains("MYCTX_STORE_LOCAL_ENC_IDENTITIES_FILE"),
-        "{reason}"
-    );
+    assert!(format!("{error:#}").contains("files.stores.local_enc.encryption.store_key"));
 
-    // blobs CLI with require_identities=true loads identities for BOTH local_enc and myb2
-    let verify_cfg = Config::from_toml_for_blobs_cli_with_env(&strict_toml, true, lookup)?;
+    let verify_cfg = Config::from_toml_for_blobs_cli(&strict_toml, true)?;
     assert_eq!(
         public_keys(verify_cfg.secrets.store_identities(&local_enc))?,
         std::slice::from_ref(&local_public)
@@ -187,61 +178,36 @@ fn each_command_loads_only_the_private_keys_that_it_needs() -> anyhow::Result<()
         public_keys(verify_cfg.secrets.store_identities(&myb2))?,
         std::slice::from_ref(&shared_public)
     );
+    let shown = format!("{verify_cfg:?}");
+    assert!(!shown.contains(local_private.as_ref().expose()));
+    assert!(!shown.contains(shared_private.as_ref().expose()));
 
-    // Unified strict CLI loader for LocalEncrypted
-    let local_cli =
-        Config::from_toml_for_encrypted_cli_with_env(&strict_toml, &local_enc, true, lookup)?;
+    // An existing shared key can still be named explicitly for both stores.
+    let shared = settings(&file(&shared_id), &file(&shared_id));
+    let config = Config::from_toml_and_secrets(&shared, RuntimeSecrets::default())?;
+    assert_eq!(
+        public_keys(config.secrets.store_identities(&local_enc))?,
+        public_keys(config.secrets.store_identities(&myb2))?
+    );
+
+    let local_cli = Config::from_toml_for_encrypted_cli(&strict_toml, &local_enc, true)?;
     assert!(matches!(
         local_cli.target,
         EncryptedStoreCliTarget::Local(_)
     ));
-    assert_eq!(
-        public_keys(local_cli.identities.as_ref())?,
-        std::slice::from_ref(&local_public)
-    );
+    assert_eq!(public_keys(local_cli.identities.as_ref())?, [local_public]);
 
-    // Unified strict CLI loader with load_identities=false never touches identity files
-    let local_cli_no_id =
-        Config::from_toml_for_encrypted_cli_with_env(&strict_toml, &local_enc, false, missing)?;
-    assert!(local_cli_no_id.identities.is_none());
-    assert!(
-        Config::from_toml_for_encrypted_cli_with_env(&strict_toml, &local_enc, true, missing,)
-            .is_err(),
-        "a missing identity file must fail when a command needs the identities"
-    );
-
-    // Only the shared identity file is set, and it is missing
-    let lookups = std::cell::Cell::new(0);
-    let shared_only = |k: &str| {
-        (k == "MYCTX_BLOBS_IDENTITIES_FILE").then(|| {
-            lookups.set(lookups.get() + 1);
-            missing_id.to_owned()
-        })
-    };
-    let load_shared_only = |load_identities| {
-        Config::from_toml_for_encrypted_cli_with_env(
-            &strict_toml,
-            &local_enc,
-            load_identities,
-            shared_only,
-        )
-    };
-    assert!(load_shared_only(false)?.identities.is_none());
-    assert_eq!(
-        lookups.get(),
-        0,
-        "no command looks for keys that it does not need"
-    );
-    let err = load_shared_only(true)
+    let no_key = Config::from_toml_for_encrypted_cli(&missing, &local_enc, false)?;
+    assert!(no_key.identities.is_none());
+    let error = Config::from_toml_for_encrypted_cli(&missing, &local_enc, true)
         .err()
-        .context("a missing shared identity file must fail")?;
-    let err = format!("{err:#}");
-    assert!(err.contains("MYCTX_BLOBS_IDENTITIES_FILE names"), "{err}");
-    assert!(!err.contains(missing_id), "{err}");
-    assert_eq!(lookups.get(), 1);
-
-    let s3_cli = Config::from_toml_for_encrypted_cli_with_env(&strict_toml, &myb2, true, lookup)?;
+        .context("a missing key file was accepted")?;
+    let shown = format!("{error:#}");
+    assert!(shown.contains("files.stores.local_enc.encryption.store_key"));
+    assert!(!shown.contains(missing_id));
+    let s3_cli = Config::from_toml_for_encrypted_cli(&missing, &myb2, true)?;
     assert!(matches!(s3_cli.target, EncryptedStoreCliTarget::S3(_)));
+    assert_eq!(public_keys(s3_cli.identities.as_ref())?, [shared_public]);
 
     // Pre-init LocalEncrypted bootstrap loader for `keys init` and `local-qualify`
     let pre_init_toml = format!(
@@ -265,8 +231,45 @@ fn each_command_loads_only_the_private_keys_that_it_needs() -> anyhow::Result<()
     assert!(Config::from_toml_for_local_qualify(&strict_toml, &myb2).is_err());
 
     // files-only strict loader works without any variable
-    let files_only = Config::from_toml_files_only(&strict_toml)?;
+    let files_only = Config::from_toml_files_only(&missing)?;
     assert_eq!(files_only.encrypted_stores().len(), 2);
 
     Ok(())
+}
+
+#[test]
+fn store_keys_follow_the_recipient_policy_without_showing_the_key() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let public = myctx_test_basics::test_pq_age_recipient(81)?;
+    let old = myctx_test_basics::test_encode_bech32("age-secret-key-", &[7; 32])?.to_uppercase();
+    let id = StoreId::now_v7().to_string();
+    let name = StoreName::try_new("archive")?;
+    let key_file = secret_file(&dir, "old", &old)?;
+    let invalid_file = secret_file(&dir, "wrong", "DEMO-not-a-key")?;
+    ["legacy-read-only", "pq-required"].into_iter().try_for_each(|policy| {
+        let block = local_enc_store_block("archive", "/tmp/lc-keys", &id, &public, policy);
+        let settings = wrap_files_toml(&format!(
+            "[files]\ndefault_store = 'local'\n[files.stores.local]\ntype = 'local'\nblob_dir = '/tmp/lc-plain'\n{block}"
+        ));
+        [
+            (format!("'{old}'"), true),
+            (format!("{{ file = '{key_file}' }}"), true),
+            ("'DEMO-not-a-key'".to_owned(), false),
+            (format!("{{ file = '{invalid_file}' }}"), false),
+        ].into_iter().try_for_each(|(key, classical)| {
+            let toml = format!("{settings}\nstore_key = {key}");
+            let full = Config::from_toml_and_secrets(&toml, RuntimeSecrets::default()).map(drop);
+            let single = Config::from_toml_for_encrypted_cli(&toml, &name, true).map(drop);
+            [full, single].into_iter().try_for_each(|result| {
+                if classical && policy == "legacy-read-only" {
+                    return result;
+                }
+                let error = result.err().context("invalid key accepted")?;
+                let shown = format!("{error:#}");
+                assert!(shown.contains("files.stores.archive.encryption.store_key"));
+                assert!(!shown.contains("DEMO") && !shown.contains(&old));
+                anyhow::Ok(())
+            })
+        })
+    })
 }

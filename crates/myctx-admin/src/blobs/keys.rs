@@ -9,8 +9,7 @@ use myctx_age_keys::ClassicalKeys;
 use myctx_blobs::maintenance::{
     NewKeyCheck, add_generation, finish_init, init_keys, inspect_key, rewrap_keys,
 };
-use myctx_config::stores;
-use myctx_config::{Config, load_store_identities};
+use myctx_config::{Config, stores};
 use myctx_types::{GenerationId, StoreName};
 
 use crate::blobs::drain::run_keys_drain_uploads;
@@ -116,7 +115,7 @@ struct KeysDrainUploadsTarget {
 struct KeysRewrapArgs {
     #[command(flatten)]
     target: KeysRewrapTarget,
-    /// Override age private identity file only for opening the present key files (owner-only; ignores env identities)
+    /// Override age private identity file only for opening the present key files (owner-only; ignores store_key)
     #[arg(long)]
     identity: Option<PathBuf>,
     /// Check that this age identity file (owner-only) alone opens the new key file, before it replaces the old one
@@ -180,7 +179,8 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 return Ok(());
             }
 
-            let bundle = Config::load_encrypted_store_for_keys_init(&store_name)?;
+            let (bundle, configured) =
+                Config::load_encrypted_store_for_keys_init(&store_name, identity.is_none())?;
             let encryption = bundle.target.encryption();
             if !force && (encryption.store_id.is_some() || !encryption.generations.is_empty()) {
                 anyhow::bail!(
@@ -189,7 +189,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             }
             let verify_identities = match &identity {
                 Some(path) => Some(read_identities("--identity", path, ClassicalKeys::Refused)?),
-                None => load_store_identities(&store_name)?,
+                None => configured,
             };
             let outcome =
                 init_keys(&stores::key_setup(&bundle), verify_identities.as_ref()).await?;
@@ -329,9 +329,8 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
 
             let identities = bundle.identities.take().with_context(|| {
                 format!(
-                    "missing age private identities for store {:?} (set MYCTX_STORE_{}_IDENTITIES_FILE or MYCTX_BLOBS_IDENTITIES_FILE)",
-                    bundle.store_name,
-                    bundle.store_name.env_suffix()
+                    "missing files.stores.{}.encryption.store_key",
+                    bundle.store_name
                 )
             })?;
             let opened = stores::open_encrypted_store(&bundle, &identities).await?;

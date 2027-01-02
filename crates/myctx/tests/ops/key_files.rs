@@ -11,7 +11,7 @@ use myctx_config::{Config, stores};
 use myctx_test_basics::TestTempDir;
 use myctx_types::{BlobRef, StoreName};
 
-const STORE_KEYS: &str = "MYCTX_STORE_LOCAL_ENC_IDENTITIES_FILE";
+const STORE_KEY: &str = "files.stores.local_enc.encryption.store_key";
 
 /// What the command printed to stdout. If it must fail, also what it said about the error.
 fn myctx(works: bool, config: &str, settings: &[(&str, &str)], args: &[&str]) -> Result<String> {
@@ -46,6 +46,7 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
         Ok((file.to_str().context("path")?.to_owned(), public, text))
     };
     let (old, old_public, old_text) = make_key("old")?;
+    let (restore, restore_public, _) = make_key("restore")?;
     let (new, new_public, new_text) = make_key("new")?;
     let old_private = old_text.lines().last().context("private key")?;
     let new_private = new_text.lines().last().context("private key")?;
@@ -71,10 +72,44 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
         dir.join("store").display()
     );
     let before = format!(
-        "{store}[files.stores.local_enc.encryption]\nmode = \"encrypted\"\nrecipient_policy = \"pq-required\"\nrecipients = [\"{old_public}\"]\n"
+        "{store}[files.stores.local_enc.encryption]\nmode = \"encrypted\"\nrecipient_policy = \"pq-required\"\nrecipients = [\"{old_public}\", \"{restore_public}\"]\n"
     );
     let keys = ["keys", "--store", "local_enc"];
     let init = [&keys[..], &["init"]].concat();
+
+    let with_file = |text: &str, path: &str| format!("{text}\nstore_key = {{ file = '{path}' }}");
+    let configured = with_file(&before, &old);
+    // Even a leftover variable for a store no longer configured must be refused.
+    [
+        "MYCTX_STORE_OTHER_IDENTITIES",
+        "MYCTX_STORE_LOCAL_ENC_IDENTITIES_FILE",
+        "MYCTX_BLOBS_IDENTITIES",
+        "MYCTX_BLOBS_IDENTITIES_FILE",
+    ]
+    .into_iter()
+    .try_for_each(|name| {
+        refused(
+            &configured,
+            &[(name, old_private)],
+            &init,
+            [name, "store_key"],
+        )
+        .map(drop)
+    })?;
+
+    // Even a private config file can be backed up along with the store.
+    let disk = dir.join("config.toml");
+    fs::write(&disk, format!("{before}\nstore_key = '{old_private}'"))?;
+    fs::set_permissions(&disk, Permissions::from_mode(0o600))?;
+    let result = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env("MYCTX_CONFIG", &disk)
+        .args(&init)
+        .output()?;
+    assert!(!result.status.success());
+    let error = String::from_utf8(result.stderr)?;
+    assert!(error.contains("store_key") && !error.contains(old_private));
+    assert!(result.stdout.is_empty());
 
     // A file that others can read is refused, before anything is written.
     set_mode(&old, 0o644)?;
@@ -85,28 +120,23 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
         ["--identity", "0644"],
     )?;
     assert!(!said.contains(&old) && said.contains("0600"), "{said}");
-    let said = refused(&before, &[(STORE_KEYS, &old)], &init, [STORE_KEYS, "0644"])?;
+    let said = refused(&configured, &[], &init, [STORE_KEY, "0644"])?;
     assert!(!said.contains(&old), "{said}");
-    // An invalid key names the variable that was used, and its file, but no other variable.
+    // An invalid key names the setting without printing the path or its contents.
     let invalid = dir.join("invalid");
     fs::write(&invalid, "DEMO-not-a-key")?;
     let invalid = invalid.to_str().context("path")?;
     set_mode(invalid, 0o600)?;
-    let shared = "MYCTX_BLOBS_IDENTITIES_FILE";
-    [(shared, STORE_KEYS), (STORE_KEYS, shared)]
-        .into_iter()
-        .try_for_each(|(used, other)| {
-            let said = refused(&before, &[(used, invalid)], &init, [used, invalid])?;
-            assert!(!said.contains(other) && !said.contains("DEMO"), "{said}");
-            anyhow::Ok(())
-        })?;
+    let said = refused(&with_file(&before, invalid), &[], &init, [STORE_KEY, "age"])?;
+    assert!(!said.contains(invalid) && !said.contains("DEMO"));
     assert!(!dir.join("store").exists());
     set_mode(&old, 0o400)?;
 
-    let printed = done(&before, &[(STORE_KEYS, &old)], &init)?;
+    let printed = done(&configured, &[], &init)?;
+    assert!(!printed.contains(old_private) && !printed.contains(&old));
     let config = format!("{store}{printed}");
     // `--identity` is enough. The lost key of the server is not read.
-    let lost = [(STORE_KEYS, missing)];
+    let lost = with_file(&config, missing);
     // A second store ID in the same settings would make all files useless. Even `--force` replaces no key.
     let without_id: String = config
         .split_inclusive('\n')
@@ -115,21 +145,21 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
     assert_ne!(without_id, config);
     [&config, &without_id].into_iter().try_for_each(|config| {
         let why = ["already configures `store_id` or `generations`", "--force"];
-        refused(config, &lost, &init, why).map(drop)
+        refused(config, &[], &init, why).map(drop)
     })?;
     let forced = [&init[..], &["--force"]].concat();
     let why = ["is already initialized", "local_enc"];
-    refused(&config, &[(STORE_KEYS, &old)], &forced, why)?;
+    refused(&with_file(&config, &old), &[], &forced, why)?;
     let inspect = |file| [&keys[..], &["inspect", "--identity", file]].concat();
-    done(&config, &lost, &inspect(&old))?;
+    done(&lost, &[], &inspect(&old))?;
     done(
-        &config,
         &lost,
+        &[],
         &[&init[..], &["--recover-existing", "--identity", &old]].concat(),
     )?;
 
     let name = StoreName::parse_strict("local_enc")?;
-    let loaded = Config::from_toml_for_encrypted_cli_with_env(&config, &name, false, |_| None)?;
+    let loaded = Config::from_toml_for_encrypted_cli(&config, &name, false)?;
     let opened = stores::open_encrypted_store(
         &loaded,
         &AgeIdentities::parse(&old_text.as_str().into(), ClassicalKeys::Refused)?,
@@ -143,7 +173,18 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
     };
 
     // The new key replaces the old one. Each option keeps its own file.
-    let config = config.replace(&old_public, &new_public);
+    let id = blob_id.to_string();
+    let (hh, jj) = blob_id.shard_components();
+    let key_file = dir.join("store/keys/gen-1.age");
+    let input = dir.join("store/blobs").join(hh).join(jj).join(&id);
+    let envelope = fs::read(&key_file)?;
+    let stored = fs::read(&input)?;
+    let inspect_old = inspect(&restore);
+    done(&config, &[], &inspect_old)?;
+    let config = config
+        .replace(&old_public, &new_public)
+        .replace(&format!("  \"{restore_public}\",\n"), "");
+    let lost = with_file(&config, missing);
     let rewrap = |old, new| {
         [
             &keys[..],
@@ -159,33 +200,48 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
         .concat()
     };
     refused(
-        &config,
         &lost,
+        &[],
         &rewrap(missing, &new),
         ["--identity", "No such file"],
     )?;
     refused(
-        &config,
         &lost,
+        &[],
         &rewrap(&old, missing),
         ["--verify-identity", "No such file"],
     )?;
-    let said = myctx(false, &config, &lost, &rewrap(&old, &old))?;
+    let said = myctx(false, &lost, &[], &rewrap(&old, &old))?;
     assert!(said.contains("--verify-identity check failed"), "{said}");
     // Without `--verify-identity`, the key that opened the old file must open the new one.
     let said = myctx(
         false,
-        &config,
         &lost,
+        &[],
         &[&keys[..], &["rewrap", "--all", "--identity", &old]].concat(),
     )?;
     assert!(said.contains("round-trip verification failed"), "{said}");
-    done(&config, &lost, &inspect(&old))?;
-    done(&config, &lost, &rewrap(&old, &new))?;
+    done(&lost, &[], &inspect(&old))?;
+    assert_eq!(fs::read(&key_file)?, envelope);
+
+    // Keep both keys until all generations are resealed, including after an interrupted run.
+    let both = format!("{config}\nstore_key = \"\"\"{old_private}\n{new_private}\"\"\"");
+    let all = [&keys[..], &["rewrap", "--all"]].concat();
+    let legacy = both.replace("pq-required", "legacy-read-only").replace(
+        "default_store = \"local_enc\"",
+        "default_store = 'local'\n[files.stores.local]\ntype = 'local'\nblob_dir = '/tmp/other-store'",
+    );
+    refused(&legacy, &[], &all, ["legacy-read-only", "migrate-blobs"])?;
+    assert_eq!(fs::read(&key_file)?, envelope);
+    done(&both, &[], &all)?;
+    assert_ne!(fs::read(&key_file)?, envelope);
+    done(&both, &[], &all)?;
+    assert_eq!(fs::read(&input)?, stored);
+    myctx(false, &config, &[], &inspect_old)?;
+    done(&lost, &[], &rewrap(&new, &new))?;
     done(&config, &[], &inspect(&new))?;
     myctx(false, &config, &[], &inspect(&old))?;
 
-    let id = blob_id.to_string();
     let output = dir.join("recovered");
     let to = output.to_str().context("path")?;
     let recover = [
@@ -205,11 +261,11 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
         ["--identity", "is not a private age key"],
     )?;
     assert!(!said.contains("DEMO"), "{said}");
-    refused(&config, &[], &recover, [STORE_KEYS, "--identity"])?;
+    refused(&config, &[], &recover, [STORE_KEY, "--identity"])?;
     done(&config, &[], &recover_with(&new))?;
     assert_eq!(fs::read(&output)?, b"DEMO");
     fs::remove_file(&output)?;
-    done(&config, &[(STORE_KEYS, &new)], &recover)?;
+    done(&with_file(&config, &new), &[], &recover)?;
     assert_eq!(fs::read(&output)?, b"DEMO");
     fs::remove_file(&output)?;
 
@@ -220,9 +276,6 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
     };
     let store_id = setting("store_id").context("store_id")?;
     let commitment = setting("commitment").context("commitment")?;
-    let (hh, jj) = blob_id.shard_components();
-    let key_file = dir.join("store/keys/gen-1.age");
-    let input = dir.join("store/blobs").join(hh).join(jj).join(&id);
     let offline = [
         "recover-blob",
         "--gen-file",

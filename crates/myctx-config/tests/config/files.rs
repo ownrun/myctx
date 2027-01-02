@@ -9,7 +9,7 @@ use myctx_types::{StoreId, StoreName};
 use rstest::rstest;
 
 use crate::fixtures::{
-    base_toml, encrypted_stores, local_enc_store_block, refused_without_the_secret, s3_store_block,
+    base_toml, local_enc_store_block, refused_without_the_secret, s3_store_block,
     store_test_secrets, test_config, wrap_files_toml,
 };
 
@@ -552,7 +552,7 @@ client_id = "lc"
     assert!(fresh_cfg.files.s3_store(&local_name).is_none());
     assert_eq!(
         fresh_cfg.files.encrypted_stores(),
-        encrypted_stores(&[&local_name])
+        std::collections::BTreeMap::from([(local_name, ClassicalKeys::Refused)])
     );
 
     // 2. Mixed deployment: 1 LocalPlaintext + 2 LocalEncrypted (1 writable + 1 legacy-read-only) + 1 S3Encrypted
@@ -753,7 +753,7 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
             "missing age identities in strict mode",
             local_enc_toml("local_enc", "/tmp/lc-missing-id", &sid, &pq, "pq-required"),
             RuntimeSecrets::default(),
-            Some("missing age private identities"),
+            Some("encryption.store_key"),
         ),
     ];
 

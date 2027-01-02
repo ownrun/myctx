@@ -97,15 +97,22 @@ struct Database {
 #[serde(default)]
 struct Sources {
     server: Database,
+    files: crate::files::RawFilesConfig,
     secrets: Envelope,
 }
 
 impl Sources {
-    fn check_disk(&self) -> Result<Vec<PathBuf>> {
+    fn check_disk(&mut self) -> Result<Vec<PathBuf>> {
         let mut paths = self.secrets.key_files();
         if let Some(key) = &self.server.database_key {
             key.check_disk("server.database_key", &mut paths)?;
         }
+        self.files.store_keys_mut().try_for_each(|(name, key)| {
+            key.check_disk(
+                &format!("files.stores.{name}.encryption.store_key"),
+                &mut paths,
+            )
+        })?;
         Ok(paths)
     }
 }
@@ -157,7 +164,7 @@ impl Config {
             }
             read => read?,
         };
-        let sources: Sources =
+        let mut sources: Sources =
             parse_toml(&config.contents).context("reading the database key settings")?;
         if !config.inline {
             sources.check_disk()?;
@@ -173,6 +180,27 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn even_partial_readers_exclude_private_store_keys_from_backups() -> Result<()> {
+        let tables = "[files.stores.vault]\ntype = 'local'\n[files.stores.vault.encryption]\nmode = 'encrypted'";
+        let text = format!("{tables}\nstore_key = 'DEMO-private'");
+        let error = key_files(&text).err().context("accepted a private key")?;
+        assert!(
+            error
+                .to_string()
+                .contains("files.stores.vault.encryption.store_key")
+        );
+        assert!(!format!("{error:#}").contains("DEMO-private"));
+        assert!(Config::from_toml_files_only(&text).is_err());
+        assert_eq!(
+            key_files(&format!(
+                "{tables}\nstore_key = {{ file = '/private/vault' }}"
+            ))?,
+            [PathBuf::from("/private/vault")]
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_config_file_never_holds_a_plain_database_key() -> Result<()> {

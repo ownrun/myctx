@@ -230,11 +230,10 @@ recipients = ["{pub1}"]
         &[(1, enc_g1.commitment.as_str())],
         &[pub1],
     );
-    let enc_g1_cli = Config::from_toml_for_encrypted_cli_with_env(
+    let enc_g1_cli = Config::from_toml_for_encrypted_cli(
         &format!("[files]\ndefault_store = \"local_enc\"\n{enc_g1_toml}"),
         local_enc_name,
         false,
-        |_| None,
     )?;
     let enc_g2 = Box::pin(add_generation(
         &stores::maintenance(&enc_g1_cli)?,
@@ -535,7 +534,7 @@ async fn phase_migrate_local_to_enc_and_recover(
         .parent()
         .context("parent")?
         .join(format!("e2e-rec-{}.pdf", Uuid::now_v7()));
-    let enc_g2_cli = Config::from_toml_for_encrypted_cli_with_env(
+    let enc_g2_cli = Config::from_toml_for_encrypted_cli(
         &format!(
             "[files]\ndefault_store = \"local_enc\"\n{}",
             build_local_enc_toml(
@@ -552,11 +551,7 @@ async fn phase_migrate_local_to_enc_and_recover(
             )
         ),
         &ctx.local_enc_name,
-        true,
-        |v| match v {
-            "MYCTX_STORE_LOCAL_ENC_IDENTITIES" => Some(ctx.id1_str.clone()),
-            _ => None,
-        },
+        false,
     )?;
     let rec_info = Box::pin(recover_blob_from_store(
         &stores::maintenance(&enc_g2_cli)?,
@@ -670,7 +665,7 @@ async fn phase_identity_free_gc_local_enc(
 
     // Construct an identity-free blobs-CLI config (ZERO age identities).
     let gc_toml = build_full_toml(env, "local_enc", &ctx.stores_toml);
-    let gc_cfg = Config::from_toml_for_blobs_cli_with_env(&gc_toml, false, |_| None)?;
+    let gc_cfg = Config::from_toml_for_blobs_cli(&gc_toml, false)?;
     let gc_report = Box::pin(run_gc_blobs_with_options(
         &gc_cfg,
         &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
@@ -735,11 +730,8 @@ async fn phase_gc_goes_on_after_a_store_that_fails(
             &[ctx.pub1.as_str()],
         ),
     );
-    let config = Config::from_toml_for_blobs_cli_with_env(
-        &build_full_toml(env, "local_enc", &stores_toml),
-        false,
-        |_| None,
-    )?;
+    let config =
+        Config::from_toml_for_blobs_cli(&build_full_toml(env, "local_enc", &stores_toml), false)?;
     let unused = ctx
         .registry
         .put_to_store(&ctx.s3_name, Box::pin(Cursor::new(b"unused")), 1024)
@@ -827,7 +819,7 @@ async fn phase_gc_marker_name_mismatch_guard(
         ),
     );
     let mismatch_toml = build_full_toml(env, "local_enc_renamed", &mismatch_stores_toml);
-    let mismatch_cfg = Config::from_toml_for_blobs_cli_with_env(&mismatch_toml, false, |_| None)?;
+    let mismatch_cfg = Config::from_toml_for_blobs_cli(&mismatch_toml, false)?;
     let Err(mismatch_err) = Box::pin(run_gc_blobs_with_options(
         &mismatch_cfg,
         &myctx_database::options::DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
@@ -947,7 +939,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                 .enable_all()
                 .build()?;
             rt.block_on(async {
-                let (pub1, id1_str, parsed_id1) = generate_pq_test_identity()?;
+                let (pub1, _, parsed_id1) = generate_pq_test_identity()?;
                 let root_dir = TestTempDir::uncreated("stack-probe");
                 let root = root_dir.path().to_path_buf();
                 let store_name = StoreName::parse_strict("local_enc")?;
@@ -969,14 +961,10 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     &[(1, g1.commitment.as_str())],
                     &[pub1.as_str()],
                 );
-                let g1_cli = Config::from_toml_for_encrypted_cli_with_env(
+                let g1_cli = Config::from_toml_for_encrypted_cli(
                     &format!("[files]\ndefault_store = \"local_enc\"\n{g1_toml}"),
                     &store_name,
-                    true,
-                    |v| match v {
-                        "MYCTX_STORE_LOCAL_ENC_IDENTITIES" => Some(id1_str.clone()),
-                        _ => None,
-                    },
+                    false,
                 )?;
                 let g2 = Box::pin(add_generation(
                     &stores::maintenance(&g1_cli)?,
@@ -992,14 +980,10 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     &[(1, g1.commitment.as_str()), (2, g2.commitment.as_str())],
                     &[pub1.as_str()],
                 );
-                let g2_cli = Config::from_toml_for_encrypted_cli_with_env(
+                let g2_cli = Config::from_toml_for_encrypted_cli(
                     &format!("[files]\ndefault_store = \"local_enc\"\n{g2_toml}"),
                     &store_name,
-                    true,
-                    |v| match v {
-                        "MYCTX_STORE_LOCAL_ENC_IDENTITIES" => Some(id1_str.clone()),
-                        _ => None,
-                    },
+                    false,
                 )?;
                 let store = stores::open_encrypted_store(&g2_cli, &parsed_id1).await?;
                 let put = store

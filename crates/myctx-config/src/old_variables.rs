@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-/// Until v0.2.0 these were variables. Ignoring one would leave a secret in a place that nobody looks at, or turn off the
+/// Earlier releases read these variables. Ignoring one would leave a secret in a place that nobody looks at, or turn off the
 /// search by meaning without a word.
 pub(crate) fn refuse_old_variables() -> Result<()> {
     refuse(std::env::vars_os().map(|(name, value)| {
@@ -16,11 +16,21 @@ fn refuse(variables: impl Iterator<Item = (String, bool)>) -> Result<()> {
     variables
         // Compose sets a variable without a value to an empty one.
         .filter(|(_, empty)| !empty)
-        .try_for_each(|(name, _)| match new_place(&name) {
-            Some(place) => anyhow::bail!(
-                "{name} is no longer read. Move {place} in config.toml and remove the variable, and the file if it names one. The changelog has an example"
-            ),
-            None => Ok(()),
+        .try_for_each(|(name, _)| {
+            let key = name.strip_suffix("_FILE").unwrap_or(&name);
+            if key == "MYCTX_BLOBS_IDENTITIES"
+                || key.strip_prefix("MYCTX_STORE_").and_then(|store| store.strip_suffix("_IDENTITIES")).is_some_and(|store| !store.is_empty())
+            {
+                anyhow::bail!(
+                    "{name} is no longer read. Set store_key in [files.stores.<name>.encryption] for each affected store using {{ file = \"...\" }} or {{ encrypted = true }}. Remove the variable and keep the old key for backups"
+                );
+            }
+            match new_place(&name) {
+                Some(place) => anyhow::bail!(
+                    "{name} is no longer read. Move {place} in config.toml and remove the variable, and the file if it names one. The changelog has an example"
+                ),
+                None => Ok(()),
+            }
         })
 }
 
@@ -75,7 +85,13 @@ mod tests {
     #[case("MYCTX_S3_SESSION_TOKEN_FILE", false, true)]
     #[case("MYCTX_STORE_MYB2_SECRET_ACCESS_KEY_FILE", false, true)]
     #[case("MYCTX_STORE_MYB2_ACCESS_KEY_ID", true, false)]
-    #[case("MYCTX_STORE_MYB2_IDENTITIES_FILE", false, false)]
+    #[case("MYCTX_STORE_MYB2_IDENTITIES_FILE", false, true)]
+    #[case("MYCTX_STORE_LOCAL_ENC_IDENTITIES", false, true)]
+    #[case("MYCTX_BLOBS_IDENTITIES", false, true)]
+    #[case("MYCTX_BLOBS_IDENTITIES_FILE", false, true)]
+    #[case("MYCTX_BLOBS_IDENTITIES_FILE", true, false)]
+    #[case("MYCTX_STORE_LOCAL_ENC_IDENTITIES_FILE", true, false)]
+    #[case("MYCTX_STORE_LOCAL_ENC_IDENTITIES_OTHER", false, false)]
     #[case("MYCTX_MAIN_KEY_FILE", false, false)]
     #[case("AWS_SECRET_ACCESS_KEY", false, false)]
     fn an_old_variable_is_refused(#[case] name: &str, #[case] empty: bool, #[case] refused: bool) {

@@ -47,11 +47,7 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
              [files.stores.local_enc]\ntype = \"local\"\nblob_dir = \"{}\"\n",
             dir.join("encrypted").display()
         );
-        let load = |toml: &str| {
-            let variable =
-                |v: &str| (v == "MYCTX_STORE_LOCAL_ENC_IDENTITIES").then(|| private.clone());
-            Config::from_toml_for_encrypted_cli_with_env(toml, &name, true, variable)
-        };
+        let load = |toml: &str| Config::from_toml_for_encrypted_cli(toml, &name, false);
         let new_store = format!(
             "{encrypted}\n[files.stores.local_enc.encryption]\nmode = \"encrypted\"\n\
              recipient_policy = \"pq-required\"\nrecipients = [\"{recipient}\"]\n"
@@ -159,10 +155,11 @@ prefix = "prod"
         let moved = run_keys_rotate_gen_reencrypt_encrypted(&store, &owner, options).await?;
         assert_eq!((moved.reencrypted, moved.failed), (2, 0));
         owner.close().await;
-        let settings = [
-            ("MYCTX_CONFIG_TOML", on_disk.as_str()),
-            ("MYCTX_STORE_LOCAL_ENC_IDENTITIES", private.as_str()),
-        ];
+        let inline = on_disk.replace(
+            "[files.stores.local_enc.encryption]",
+            &format!("[files.stores.local_enc.encryption]\nstore_key = '{private}'"),
+        );
+        let settings = [("MYCTX_CONFIG_TOML", inline.as_str())];
         let migrate = ["migrate-blobs", "--from", "local", "--to", "local_enc"];
         let report = cli_with(db, &settings, &migrate, None)?;
         assert!(report.contains("\"migrated\": 1"), "{report}");

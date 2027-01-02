@@ -138,10 +138,10 @@ async fn a_backup_and_copies_of_the_keys_are_enough_for_a_new_server() -> Result
 }
 
 fn settings(config: &str, keys: &str) -> Settings {
-    Settings::from([
-        ("MYCTX_CONFIG_TOML", config.to_owned()),
-        ("MYCTX_BLOBS_IDENTITIES", keys.to_owned()),
-    ])
+    Settings::from([(
+        "MYCTX_CONFIG_TOML",
+        format!("{config}\nstore_key = \"\"\"{keys}\"\"\"\n"),
+    )])
 }
 
 /// Save a sensitive note with a sensitive file, and the login of a mailbox. Returns both IDs.

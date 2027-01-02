@@ -395,15 +395,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             "[files]\ndefault_store = \"myb2\"\n{}",
             b2_store.toml(1, 2, &[(1, b2_gen1.commitment.to_string())], &recipients)
         );
-        let b2_cli_g1 = Config::from_toml_for_encrypted_cli_with_env(
-            &b2_toml_g1,
-            &myb2_name,
-            true,
-            |v| match v {
-                "MYCTX_STORE_MYB2_IDENTITIES" => Some(id_srv_str.clone()),
-                _ => None,
-            },
-        )?;
+        let b2_cli_g1 = Config::from_toml_for_encrypted_cli(&b2_toml_g1, &myb2_name, false)?;
         let b2_gen2 = add_generation(&stores::maintenance(&b2_cli_g1)?, Some(&parsed_srv)).await?;
         assert_eq!(b2_gen2.gen_id.get(), 2);
         Ok::<_, anyhow::Error>((b2_gen1, r2_gen1, b2_gen2, b2_store))
@@ -426,14 +418,10 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 &recipients
             )
         );
-        let b2_cli_g12_enc = Config::from_toml_for_encrypted_cli_with_env(
+        let b2_cli_g12_enc = Config::from_toml_for_encrypted_cli(
             &b2_toml_g12,
             &myb2_name,
-            true,
-            |v| match v {
-                "MYCTX_STORE_MYB2_IDENTITIES" => Some(id_srv_str.clone()),
-                _ => None,
-            },
+            false,
         )?;
         let b2_g12_store_cfg = b2_cli_g12_enc.target.clone().into_s3(&myb2_name)?;
         let b2_location = stores::s3_location(&b2_g12_store_cfg);
@@ -688,14 +676,10 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 &recipients
             )
         );
-        let b2_cli_g123 = Config::from_toml_for_encrypted_cli_with_env(
+        let b2_cli_g123 = Config::from_toml_for_encrypted_cli(
             &b2_toml_g123,
             &myb2_name,
-            true,
-            |v| match v {
-                "MYCTX_STORE_MYB2_IDENTITIES" => Some(id_srv_str.clone()),
-                _ => None,
-            },
+            false,
         )?;
         let b2_settings = b2_cli_g123.target.into_s3(&myb2_name)?;
         let s3_b2_g123 = S3EncryptedBlobStore::open(
@@ -954,14 +938,10 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 &recipients
             )
         );
-        let b2_cli_g23 = Config::from_toml_for_encrypted_cli_with_env(
+        let b2_cli_g23 = Config::from_toml_for_encrypted_cli(
             &b2_toml_g23,
             &myb2_name,
-            true,
-            |v| match v {
-                "MYCTX_STORE_MYB2_IDENTITIES" => Some(id_srv_str.clone()),
-                _ => None,
-            },
+            false,
         )?;
         let b2_g23_store_cfg = b2_cli_g23.target.clone().into_s3(&myb2_name)?;
         let s3_b2_g23 = S3EncryptedBlobStore::open(
@@ -1701,10 +1681,9 @@ default_store = "my_gc"
 "#,
             rauthy = env.rauthy.addr,
         );
-        let gc_missing_store_cfg = Config::from_toml_for_blobs_cli_with_env(
+        let gc_missing_store_cfg = Config::from_toml_for_blobs_cli(
             &gc_only_toml,
             false,
-            |_| None,
         )?;
         let uncfg_err = run_gc_blobs_with_options(
             &gc_missing_store_cfg,
@@ -1728,9 +1707,7 @@ default_store = "my_gc"
         );
         assert!(mock_gc.get_raw_object(&gc_expired_key).is_some());
 
-        // 3b. Build a truly identity-FREE Config with ALL stores declared (`myb2`, `my_r2`, `my_gc`)
-        //     AND deliberately point `*_IDENTITIES_FILE` at a nonexistent/unreadable path ->
-        //     proves `load_for_blobs_cli(false)` NEVER opens age identity files!
+        // All stores are configured, but GC must not read their private keys.
         let gc_full_cli_toml = format!(
             r#"
 [server]
@@ -1759,19 +1736,12 @@ blob_dir = "{local}"
             local = env.blob_dir.display(),
             rauthy = env.rauthy.addr,
         );
-        let gc_identity_free_cfg = Config::from_toml_for_blobs_cli_with_env(
-            &gc_full_cli_toml,
-            false,
-            |v| match v {
-                "MYCTX_STORE_MY_GC_IDENTITIES_FILE" => {
-                    Some("/nonexistent/unreadable-by-gc.key".to_string())
-                }
-                "MYCTX_BLOBS_IDENTITIES_FILE" => {
-                    Some("/nonexistent/shared-unreadable.key".to_string())
-                }
-                _ => None,
-            },
-        )?;
+        let gc_full_cli_toml = gc_full_cli_toml.replace(
+            "mode = \"encrypted\"",
+            "mode = \"encrypted\"\nstore_key = { file = '/nonexistent/unreadable-by-gc.key' }",
+        );
+        assert!(gc_full_cli_toml.contains("store_key"));
+        let gc_identity_free_cfg = Config::from_toml_for_blobs_cli(&gc_full_cli_toml, false)?;
         assert!(
             gc_identity_free_cfg
                 .secrets
@@ -2040,5 +2010,74 @@ blob_dir = "{local}"
     .await?;
 
     context_pool.close().await;
+    Ok(())
+}
+
+/// These files were saved by an earlier version. Only the generation envelope should change.
+#[tokio::test]
+async fn a_new_store_key_opens_an_older_file_after_rewrap() -> Result<()> {
+    use myctx_age_keys::new_identity;
+    use myctx_blobs::maintenance::{NewKeyCheck, rewrap_keys};
+
+    let mock = MockS3Server::start("saved").await?;
+    let store = TestStore {
+        name: "photos",
+        mock: &mock,
+        prefix: "archive",
+        id: StoreId::parse("01950a1b-0000-7000-8000-000000000001")?,
+        login: ("AKIAEXAMPLE", "SECRETEXAMPLE"),
+    };
+    let saved = include_str!("../../../myctx-blobs/tests/stores/saved/gen-7.age.base64");
+    let old = include_str!("../../../myctx-blobs/tests/stores/saved/key.txt");
+    let file = include_bytes!("../../../myctx-file-encryption/tests/saved/small.lcb2");
+    let blob = "01950a1b-0000-7000-8000-00000000a1b2";
+    let path = format!("archive/blobs/a1/b2/{blob}");
+    let envelope = B64_STD.decode(saved.trim())?;
+    let generation = "archive/keys/gen-7.age";
+    mock.put_raw_object(generation, envelope.clone());
+    mock.put_raw_object(&path, file.to_vec());
+
+    let commitment = "abeee73af2e9a29be16b897758443d5409e664424bd9eed8b46280c7da5cca93";
+    let (new, public) = new_identity()?;
+    let new = new.as_ref().expose();
+    let block = store.toml(7, 8, &[(7, commitment.to_owned())], &[public.as_str()]);
+    let name = StoreName::try_new("photos")?;
+    let load = |keys: &str| {
+        let settings =
+            format!("[files]\ndefault_store = 'photos'\n{block}\nstore_key = \"\"\"{keys}\"\"\"");
+        Config::from_toml_for_encrypted_cli(&settings, &name, true)
+    };
+    let during = load(&format!("{old}\n{new}"))?;
+    let options = stores::maintenance(&during)?;
+    let keys = during.identities.as_ref().context("missing keys")?;
+    let report = rewrap_keys(&options, None, keys, NewKeyCheck::SameIdentities).await?;
+    assert_eq!(report.rewrapped.len(), 1);
+    assert_ne!(
+        mock.get_raw_object(generation).context("envelope")?,
+        envelope
+    );
+    assert_eq!(mock.get_raw_object(&path).context("blob")?, file.as_slice());
+
+    let before = load(old)?;
+    let old_keys = before.identities.as_ref().context("old key")?;
+    assert!(
+        stores::open_encrypted_store(&before, old_keys)
+            .await
+            .is_err()
+    );
+    let after = load(new)?;
+    let dir = TestTempDir::new("saved-rewrap")?;
+    let output = dir.join("recovered");
+    let recovery = RecoverBlobFromStoreOptions {
+        blob_id: BlobId::parse(blob)?,
+        output_path: output.clone(),
+    };
+    recover_blob_from_store(
+        &stores::maintenance(&after)?,
+        after.identities.context("new key")?,
+        &recovery,
+    )
+    .await?;
+    assert_eq!(fs::read(output)?, b"deterministic LCB2 vector payload");
     Ok(())
 }

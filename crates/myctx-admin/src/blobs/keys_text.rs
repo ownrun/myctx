@@ -25,6 +25,7 @@ fn render_encryption_toml_snippet(
     let mut out = String::new();
     out.push_str(&format!("[files.stores.{store_name}.encryption]\n"));
     out.push_str("mode = \"encrypted\"\n");
+    out.push_str("# Keep your store_key setting here. Private keys are never printed.\n");
     out.push_str(&format!("store_id = \"{store_id}\"\n"));
     out.push_str(&format!("recipient_policy = \"{policy}\"\n"));
     out.push_str(&format!("active_gen = {gen_id}\n"));
